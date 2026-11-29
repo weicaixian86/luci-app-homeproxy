@@ -133,14 +133,50 @@ const PROBE_URL_ENC = 'https%3A%2F%2Fwww.google.com%2Fgenerate_204';
    故障，**不再触发全量评分**，改为进入一段退避窗（BACKOFF_SECS）：窗内 run() 直接
    返回、不做任何探测，等出站自行恢复（sing-box 重启/网络恢复通常十几秒到几分钟）。
    退避窗到期自动解除；期间若 quick 发现故障比例回落到阈值以下，说明已恢复，照常
-   工作。这样既阻断自激、又不影响「单节点偶发故障→正常即时切换」的日常路径。 */
-const BACKOFF_SECS = 600;        // 系统性故障退避窗（10 分钟，覆盖 238 那次 ~17 分钟的自激前段）
-const BACKOFF_FAIL_RATIO = 0.6;  // 故障比例 ≥60% 且样本 ≥BACKOFF_MIN_NODES 判为系统性故障
-const BACKOFF_MIN_NODES = 5;     // 至少 5 个参与节点才做比例判定（少节点时比例噪声大）
+    工作。这样既阻断自激、又不影响「单节点偶发故障→正常即时切换」的日常路径。
+
+    判定阈值（0.4.42 自适应，替代写死的「≥5 且 ≥60%」）：
+    - 全崩：bad_n == checked_n（所有参与节点全失败）→ 任意规模都触发。覆盖「只有
+      2~4 个评分组」的小设备，写死绝对数在那种场景会让保护静默失效。
+    - 大面积：checked_n ≥ BACKOFF_MIN_NODES(6) 且比例 ≥ BACKOFF_FAIL_RATIO(0.75)
+      → 常态零误触发，比旧的 60% 更能滤掉「7 样本里 3~4 个瞬抖」。
+    - 刚重启放宽：如果 sing-box 进程年龄 < BACKOFF_YOUNG_CORE_SECS(300s)，说明内核
+      刚被拉起（OOM 重启/订阅重连后的强先兆），放宽到比例 ≥ BACKOFF_YOUNG_RATIO(0.5)
+      即触发，提前出手防自激——但**不替代**上面的稳态判据：长时间运行后（进程年龄大）
+      的大面积故障仍由比例判据兜住（这是纯「内核年龄」方案最大的覆盖缺口）。
+    退避早解除：退避窗内某轮 quick 发现比例已回落到阈值以下，立即清 backoff_until，
+    把误退避代价从最长 10 分钟压到约一轮（3 分钟）。 */
+const BACKOFF_SECS = 600;              // 系统性故障退避窗（10 分钟）
+const BACKOFF_FAIL_RATIO = 0.75;       // 稳态大面积故障：比例 ≥75% 且样本 ≥6
+const BACKOFF_MIN_NODES = 6;           // 稳态比例判定至少 6 个参与节点（少节点用「全崩」兜）
+const BACKOFF_YOUNG_CORE_SECS = 300;   // 内核年龄 < 5 分钟视为「刚重启」
+const BACKOFF_YOUNG_RATIO = 0.5;       // 刚重启时放宽到 ≥50% 即触发（不再等全崩）
 
 function log(msg) {
 	system(sprintf('printf "%%s %%s\n" "$(date +%%Y-%%m-%%dT%%H:%%M:%%S)" %s >> %s 2>/dev/null',
 		shellQuote('[SCORE] ' + msg), shellQuote(LOG_FILE)));
+}
+
+/* 取 sing-box 客户端实例的进程年龄（秒）。用 /proc/<pid>/stat 第 22 字段（starttime，
+   以 CLK_TCK 为单位）配合 /proc/uptime 计算，busybox sh 下 `ps etimes/lstart` 多不支持，
+   此法在 238（busybox 1.37）实测可用、跨内核稳定。取不到进程时返回 -1（视为「年龄未知」，
+   退避判定按「非刚重启」处理，不放宽——宁可稳，不误退避）。 */
+function core_age_secs() {
+	const fd = popen("P=$(ps w | grep 'sing[-]box run' | awk '{print $1}' | head -1); " +
+		'[ -n "$P" ] && { ST=$(sed "s/.*) //" /proc/$P/stat | awk \'{print $20}\'); ' +
+		'UP=$(awk \'{print $1}\' /proc/uptime); HZ=$(getconf CLK_TCK 2>/dev/null || echo 100); ' +
+		'awk -v st="$ST" -v up="$UP" -v hz="$HZ" \'BEGIN{printf "%.0f", up - st/hz}\'; } 2>/dev/null');
+	if (!fd)
+		return -1;
+	let out = '';
+	for (let line = fd.read('line'); length(line); line = fd.read('line'))
+		out = out + line;
+	fd.close();
+	out = trim(out);
+	if (!length(out))
+		return -1;
+	const v = +out;
+	return (v >= 0) ? int(v) : -1;
 }
 
 function lock_acquire() {
@@ -985,14 +1021,39 @@ function quick_check() {
 		_checked_n++;
 		if (bad_nodes[_k]) _bad_n++;
 	}
-	if (_bad_n > 0 && _checked_n >= BACKOFF_MIN_NODES &&
-	    (_bad_n * 1.0 / _checked_n) >= BACKOFF_FAIL_RATIO) {
-		state.backoff_until = now_ts + BACKOFF_SECS;
-		save_state(state);
-		log(sprintf('[backoff] 检出系统性故障（%d/%d 节点故障，≥%d%%），判定出站链异常，进入 %d 秒退避、暂不触发全量评分（防自激）。',
-			_bad_n, _checked_n, int(BACKOFF_FAIL_RATIO * 100), BACKOFF_SECS));
-		/* 关键：不返回 need_full —— 阻断「全量评分」这次放大动作。 */
-		return false;
+	if (_checked_n > 0 && _bad_n > 0) {
+		const _ratio = _bad_n * 1.0 / _checked_n;
+		/* 退避早解除：若当前正处于退避窗，而本轮 quick 检出比例已回落到判定阈值以下
+		   （说明出站已恢复），立即清 backoff_until，把误退避代价从最长 10 分钟压到
+		   约一轮（3 分钟），不必干等窗口到期。全崩未解除时不早解除。 */
+		if ((state.backoff_until ?? 0) > now_ts) {
+			const _all_down0 = (_bad_n == _checked_n);
+			const _massive0 = (_checked_n >= BACKOFF_MIN_NODES && _ratio >= BACKOFF_FAIL_RATIO);
+			if (!_all_down0 && !_massive0 && _ratio < BACKOFF_FAIL_RATIO) {
+				state.backoff_until = 0;
+				save_state(state);
+				log(sprintf('[backoff] 检测到故障比例已回落（%d/%d = %d%%），出站已恢复，提前解除退避。',
+					_bad_n, _checked_n, int(_ratio * 100)));
+			}
+		}
+		const _all_down = (_bad_n == _checked_n);          /* 全崩：任意规模都算 */
+		const _massive = (_checked_n >= BACKOFF_MIN_NODES &&
+			_ratio >= BACKOFF_FAIL_RATIO);                  /* 稳态大面积 */
+		/* 刚重启（内核年龄 < 5 分钟）是 OOM 重启/订阅重连后的强先兆：放宽到 ≥50%
+		   即触发，提前出手防自激。年龄取不到（-1）时按「非刚重启」处理，不放宽。 */
+		const _age = core_age_secs();
+		const _young = (_age >= 0 && _age < BACKOFF_YOUNG_CORE_SECS);
+		const _young_hit = (_young && _ratio >= BACKOFF_YOUNG_RATIO);
+		if (_all_down || _massive || _young_hit) {
+			state.backoff_until = now_ts + BACKOFF_SECS;
+			save_state(state);
+			log(sprintf('[backoff] 检出系统性故障（%d/%d 节点故障 = %d%%，原因=%s，内核年龄=%ds），进入 %d 秒退避、暂不触发全量评分（防自激）。',
+				_bad_n, _checked_n, int(_ratio * 100),
+				_all_down ? '全崩' : (_massive ? '大面积' : '刚重启放宽'),
+				(_age >= 0 ? _age : -1), BACKOFF_SECS));
+			/* 关键：不返回 need_full —— 阻断「全量评分」这次放大动作。 */
+			return false;
+		}
 	}
 	return need_full;
 }

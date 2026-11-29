@@ -2789,6 +2789,20 @@ else
 	bad "scorer lacks systematic-outage backoff: a mass failure still triggers a full scoring storm"
 fi
 
+# 0.4.42：退避判据自适应化——旧「≥5 且 ≥60%」在 7 节点设备上 3~4 个瞬抖即误触发，
+# 且写死绝对数在小设备（≤4 组）永远够不到 → 保护静默失效。改为：
+# ① 全崩 bad_n==checked_n 任意规模都触发；② 稳态 ≥6 且 ≥75%；
+# ③ 刚重启（内核年龄<300s）放宽到 ≥50%；④ 退避窗内比例回落立即早解除。
+if grep -q 'core_age_secs' "$SN" \
+   && grep -q 'BACKOFF_YOUNG_CORE_SECS' "$SN" \
+   && grep -q 'BACKOFF_YOUNG_RATIO' "$SN" \
+   && grep -q '_bad_n == _checked_n' "$SN" \
+   && grep -q '提前解除退避' "$SN"; then
+	ok "scorer backoff is adaptive (all-down any scale + 75% steady + 50% on fresh core + early release)"
+else
+	bad "scorer backoff is not adaptive: fixed thresholds misfire on small devices / short node counts"
+fi
+
 CG="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
 if grep -q 'oom_score_adj' "$CG" \
    && grep -q 'protect_core_from_oom' "$CG" \
