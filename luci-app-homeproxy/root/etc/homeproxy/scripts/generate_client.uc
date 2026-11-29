@@ -1501,12 +1501,14 @@ if (!isEmpty(main_node)) {
 	});
 
 	/* 本地 .lan 域名交给系统解析器（dnsmasq），避免被送到公共 DoH 后
-	   NXDOMAIN 并泄露内网主机名。必须放在用户 DNS 规则之前。 */
-	push(config.dns.rules, {
-		domain_suffix: ['lan'],
-		action: 'route',
-		server: 'system-dns'
-	});
+	   NXDOMAIN 并泄露内网主机名。必须放在用户 DNS 规则之前。
+	   面板 routing.lan_system_dns=0 可关闭。 */
+	if (uci.get(uciconfig, uciroutingsetting, 'lan_system_dns') !== '0')
+		push(config.dns.rules, {
+			domain_suffix: ['lan'],
+			action: 'route',
+			server: 'system-dns'
+		});
 
 	/* DNS rules */
 	uci.foreach(uciconfig, ucidnsrule, (cfg) => {
@@ -2021,22 +2023,28 @@ if (isEmpty(config.endpoints))
 
 /* Routing rules start */
 /* Default settings */
+const default_route_rules = [
+	{
+		inbound: 'dns-in',
+		action: 'hijack-dns'
+	}
+];
+
+if (uci.get(uciconfig, uciroutingsetting, 'tcp53_hijack') !== '0')
+	push(default_route_rules, {
+		/* nft 只把 UDP/53 重定向到 dns-in；TCP/53 会走 eBPF/mixed，
+		   没有这条规则时 TCP DNS 会落到 final 出站而不是被劫持。
+		   面板 routing.tcp53_hijack=0 可关闭。 */
+		port: 53,
+		action: 'hijack-dns'
+	});
+
+push(default_route_rules, {
+	action: 'sniff'
+});
+
 config.route = {
-	rules: [
-		{
-			inbound: 'dns-in',
-			action: 'hijack-dns'
-		},
-		{
-			/* nft 只把 UDP/53 重定向到 dns-in；TCP/53 会走 eBPF/mixed，
-			   没有这条规则时 TCP DNS 会落到 final 出站而不是被劫持。 */
-			port: 53,
-			action: 'hijack-dns'
-		},
-		{
-			action: 'sniff'
-		}
-	],
+	rules: default_route_rules,
 	rule_set: [],
 	auto_detect_interface: isEmpty(default_interface) ? true : null,
 	default_interface: default_interface

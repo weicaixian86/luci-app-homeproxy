@@ -73,6 +73,10 @@ config homeproxy 'cache'
 
 config homeproxy 'routing'
 	option sniff_override '1'
+	# 新增开关：1=开启，0=关闭；默认开启
+	option lan_system_dns '1'
+	option tcp53_hijack '1'
+	option quic_reject '1'
 	option default_outbound 'direct-out'
 	option default_outbound_dns 'default-dns'
 

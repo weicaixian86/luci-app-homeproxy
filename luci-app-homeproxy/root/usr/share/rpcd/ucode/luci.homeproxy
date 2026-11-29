@@ -708,7 +708,10 @@ const methods = {
 					udp_timeout: '300',
 					bypass_cn_traffic: '0',
 					domain_strategy: 'prefer_ipv4',
-					sniff_override: '1'
+					sniff_override: '1',
+					lan_system_dns: '1',
+					tcp53_hijack: '1',
+					quic_reject: '1'
 				},
 				clash_api: {
 					external_ui: '/etc/homeproxy/run/ui',

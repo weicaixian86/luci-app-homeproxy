@@ -1285,6 +1285,21 @@ return view.extend({
 		so.default = so.enabled;
 		so.rmempty = false;
 
+		so = ss.option(form.Flag, 'lan_system_dns', _('.lan 走系统 DNS'),
+			_('把 .lan 查询交给系统解析器（dnsmasq），不送往代理 DNS。'));
+		so.default = so.enabled;
+		so.rmempty = false;
+
+		so = ss.option(form.Flag, 'tcp53_hijack', _('劫持 TCP/53 DNS'),
+			_('把 TCP 53 端口的 DNS 查询重定向到内置 DNS。'));
+		so.default = so.enabled;
+		so.rmempty = false;
+
+		so = ss.option(form.Flag, 'quic_reject', _('拒绝 QUIC'),
+			_('拒绝 QUIC，强制客户端回退 TCP。'));
+		so.default = so.enabled;
+		so.rmempty = false;
+
 		/* 这一项其实是「整个插件的总开关」，却被放在「流量怎么走」的下拉里：
 		   原来的文案 `Disable (the service)` 被读成「禁用漏网之鱼这条规则」，
 		   而它的真实行为是 start_service 直接 return 1 —— 插件完全不运行、
