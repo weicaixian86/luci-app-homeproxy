@@ -1,25 +1,22 @@
 # HomeProxy for OpenWrt
-适用于 OpenWrt 的 HomeProxy LuCI 管理界面，完美适配Clash API面板（基于 immortalwrt/homeproxy 修改）。
-
+适用于 OpenWrt 的 HomeProxy LuCI 管理界面，完美适配Clash API面板，增加eBPF技术、综合评分。
 ## 版本说明
 支持架构：amd64 / arm64  
 > OpenWrt **24.10 及更早不再提供安装包**：eBPF 透明代理需要 Linux 6.6+ 且内核编译带 `with_ebpf`，这些版本内核过低，装上也无法启用 eBPF，请升级到 25.12 后再安装。
-
 luci-app-homeproxy_<版本>-all.apk OpenWrt 25.12 版本 LUCI 安装包  
 sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（含 with_ebpf）  
 homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁内核）
-
+## 功能说明
+1. Sing-box内核的eBPF国内流量仍会进用户态，省的是 netfilter/TPROXY 那一段劫持开销，流量链路是：内核 eBPF → sing-box 用户态 inbound → 路由 → direct-out，目前无法达到dae内核效果，但两者相差极少用户已无法感知。
+2. 综合评分也是我最喜欢的，单靠ping测延迟不够，有些延迟低根本就不通，经过几十个版本的优化，自认为比honk的综合评分效果还要好。
 ### 系统要求（Linux eBPF 技术最小可运行配置）
-
 低于以下配置时 eBPF 透明代理无法正常运行（可退回 redirect/tproxy 模式）：
-
 | 项目 | 最小要求 |
 | --- | --- |
 | **Flash（存储）** | **最少 256 MB（overlay 可用 ≥ 100 MB）**；128 MB flash 装不下（sing-box 解压后约 78 MB），可用 U 盘 extroot 扩展 |
 | **RAM（运行内存）** | **最少 256 MB（建议 512 MB）**；sing-box 稳态约 120~200 MB，128 MB 会 OOM |
 | **系统** | **OpenWrt 25.12+（apk）**；24.10 及更早（opkg）不再支持 |
 | **内核** | **≥ 6.6**（eBPF 用；需编译带 `with_ebpf`） |
-
 ## 界面截图
 | 客户端设置 | 节点设置 |
 | --- | --- |
@@ -28,9 +25,7 @@ homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁�
 | ![配置文件](png/3.png) | ![客户端设置](png/4.png) |
 | 运行日志 | 控制面板 |
 | ![节点列表](png/5.png) | ![运行日志](png/6.png) |
-
 > 截图中的地址、节点与订阅信息均为示例环境。
-
 ## 一、安装
 ### 方式一：安装 APK，内核自动下载（推荐，在线）
 适合能联网、已配置软件源的路由器。装好面板后，打补丁的 reF1nd 内核会按设备架构自动下载并安装。
@@ -52,7 +47,6 @@ homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁�
    ```
 3. `install.sh` 会自动执行：停服务 → 安装 luci（apk 自动解决依赖，需联网或已配源）→ 铺设 `/usr/bin/sing-box` 内核 → 启动服务 → 刷新 LuCI。升级时重新跑本脚本即可（会再次覆盖内核并重装 luci）。
 > 两种方式下内核版本都钉死为 `1.14.4-reF1nd_<插件版本>`（打过补丁），因此 `ensure_core` 会判定「已是最新」并跳过下载，从而保留补丁。
-
 ## 二、卸载
 ### OpenWrt 24.10（`opkg`）
 ```sh
@@ -92,7 +86,6 @@ rm -rf /tmp/luci-modulecache/* 2>/dev/null
 /etc/init.d/rpcd restart
 /etc/init.d/uhttpd restart
 ```
-
 ### OpenWrt 25.12（`apk`）
 ```sh
 # 1) 停用并移除软件包
@@ -133,10 +126,8 @@ rm -rf /tmp/luci-modulecache/* 2>/dev/null
 ```
 > 说明：
 > - 卸载时**仅忽略面板（`/etc/homeproxy/run/ui`）与规则集（`/etc/homeproxy/ruleset`）**。
-
 ## 三 、备份配置
 备份 /etc/config/homeproxy
-
 ## 四 、常见问题
 1. **面板下载失败**
    - 客户端设置 → 点「更新面板」手动触发；
@@ -145,7 +136,6 @@ rm -rf /tmp/luci-modulecache/* 2>/dev/null
    面板查看，有即成功或者SSH 查看 `/etc/homeproxy/ruleset/`，否则检查规则集远程连接。
 3. **内核未安装或下载失败**
    服务状态 → 「内核管理」查看架构与目标版本；显示"未安装"则点「下载 / 更新内核」。若当前架构 reF1nd 暂未发布，请等作者更新。
-
 ## 五、感谢作者
 - immortalwrt：https://github.com/immortalwrt/homeproxy
 - reF1nd（sing-box 内核基础源码）：https://github.com/reF1nd/sing-box （v1.14.4-reF1nd）
