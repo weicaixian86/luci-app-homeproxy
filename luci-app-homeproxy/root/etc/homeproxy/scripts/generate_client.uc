@@ -2191,15 +2191,6 @@ if (!isEmpty(main_node)) {
 			action: 'reject'
 		});
 
-	/* 广告拦截：规则集启用时插在业务规则之前，避免 google/tiktok 等
-	   服务规则先把广告域名分走。关闭 ruleset_geosite_ads 即停用。 */
-	const ads_ruleset = uci.get_all(uciconfig, 'ruleset_geosite_ads');
-	if (ads_ruleset && isSectionEnabled(ads_ruleset.enabled))
-		push(config.route.rules, {
-			rule_set: ['geosite-ads'],
-			action: 'reject'
-		});
-
 	uci.foreach(uciconfig, uciroutingrule, (cfg) => {
 		if (!isSectionEnabled(cfg.enabled))
 			return null;
