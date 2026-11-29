@@ -77,7 +77,6 @@ config homeproxy 'routing'
 	option default_outbound_dns 'default-dns'
 
 config homeproxy 'dns'
-	option dns_strategy 'prefer_ipv4'
 	option default_server 'local-dns'
 	option disable_cache '0'
 	option disable_cache_expire '0'

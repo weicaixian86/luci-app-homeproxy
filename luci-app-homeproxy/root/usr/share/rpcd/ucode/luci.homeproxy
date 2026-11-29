@@ -730,7 +730,6 @@ const methods = {
 					interval: '30m'
 				},
 				dns: {
-					dns_strategy: 'prefer_ipv4',
 					default_server: 'default-dns',
 					default_strategy: 'ipv4_only'
 				},

@@ -88,6 +88,10 @@ if (!isEmpty(uci.get(uciconfig, uciinfra, 'tun_gso')))
 if (!isEmpty(uci.get(uciconfig, ucirouting, 'endpoint_independent_nat')))
 	uci.delete(uciconfig, ucirouting, 'endpoint_independent_nat');
 
+/* dns_strategy is no longer read; DNS strategy comes from default_strategy */
+if (!isEmpty(uci.get(uciconfig, ucidns, 'dns_strategy')))
+	uci.delete(uciconfig, ucidns, 'dns_strategy');
+
 /* direct outbound proxy_protocol was removed in sing-box 1.13 */
 uci.foreach(uciconfig, ucinode, (cfg) => {
 	if (cfg.type === 'direct' && !isEmpty(cfg.proxy_protocol))

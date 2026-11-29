@@ -117,8 +117,18 @@ function filter_check(name) {
 	   先 urldecode 再匹配，中文关键词才能真正生效。 */
 	let decoded = urldecode(name);
 
+	/* UCI 的 subscription.filter_keywords 历史上是 option（管道串），
+	   而分组规则里是 list。for...in 对字符串不迭代，必须先按 | 拆开，
+	   否则订阅解析阶段的过滤完全失效（238 现场：v6/垃圾节点漏进节点表）。 */
+	let keywords = filter_keywords;
+	if (type(keywords) === 'string')
+		keywords = split(keywords, '|');
+
 	let ret = false;
-	for (let i in filter_keywords) {
+	for (let i in keywords) {
+		i = trim(i);
+		if (isEmpty(i))
+			continue;
 		const patten = regexp(i);
 		if (match(decoded, patten) || match(name, patten))
 			ret = true;

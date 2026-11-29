@@ -1500,6 +1500,14 @@ if (!isEmpty(main_node)) {
 		});
 	});
 
+	/* 本地 .lan 域名交给系统解析器（dnsmasq），避免被送到公共 DoH 后
+	   NXDOMAIN 并泄露内网主机名。必须放在用户 DNS 规则之前。 */
+	push(config.dns.rules, {
+		domain_suffix: ['lan'],
+		action: 'route',
+		server: 'system-dns'
+	});
+
 	/* DNS rules */
 	uci.foreach(uciconfig, ucidnsrule, (cfg) => {
 		if (!isSectionEnabled(cfg.enabled))
@@ -2020,6 +2028,12 @@ config.route = {
 			action: 'hijack-dns'
 		},
 		{
+			/* nft 只把 UDP/53 重定向到 dns-in；TCP/53 会走 eBPF/mixed，
+			   没有这条规则时 TCP DNS 会落到 final 出站而不是被劫持。 */
+			port: 53,
+			action: 'hijack-dns'
+		},
+		{
 			action: 'sniff'
 		}
 	],
@@ -2027,6 +2041,13 @@ config.route = {
 	auto_detect_interface: isEmpty(default_interface) ? true : null,
 	default_interface: default_interface
 };
+
+/* 嗅探后覆盖目标地址：面板 sniff_override=1 时才生效。必须紧跟在 sniff
+   之后、业务规则之前；没有 SniffHost 的连接该动作自动跳过。 */
+if (sniff_override === '1')
+	push(config.route.rules, {
+		action: 'sniff-override-destination'
+	});
 
 /* Routing rules */
 if (!isEmpty(main_node)) {
@@ -2147,6 +2168,36 @@ if (!isEmpty(main_node)) {
 		push(config.route.rules, {
 			action: 'resolve',
 			strategy: domain_strategy
+		});
+
+	/* 面板「全局/直连」模式开关：没有这两条时 Clash API 的 mode 切换不生效。 */
+	push(config.route.rules, {
+		clash_mode: 'direct',
+		action: 'route',
+		outbound: get_outbound('direct-out')
+	});
+	push(config.route.rules, {
+		clash_mode: 'global',
+		action: 'route',
+		outbound: get_outbound(default_outbound)
+	});
+
+	/* QUIC 走 UDP，部分节点/UDP 转发不稳定；拒绝 QUIC 让客户端回退 TCP。
+	   放在 clash_mode 之后：direct 模式仍然直连 QUIC，只有代理模式才拒绝。
+	   面板 routing.quic_reject=0 可关闭。 */
+	if (uci.get(uciconfig, uciroutingsetting, 'quic_reject') !== '0')
+		push(config.route.rules, {
+			protocol: 'quic',
+			action: 'reject'
+		});
+
+	/* 广告拦截：规则集启用时插在业务规则之前，避免 google/tiktok 等
+	   服务规则先把广告域名分走。关闭 ruleset_geosite_ads 即停用。 */
+	const ads_ruleset = uci.get_all(uciconfig, 'ruleset_geosite_ads');
+	if (ads_ruleset && isSectionEnabled(ads_ruleset.enabled))
+		push(config.route.rules, {
+			rule_set: ['geosite-ads'],
+			action: 'reject'
 		});
 
 	uci.foreach(uciconfig, uciroutingrule, (cfg) => {
