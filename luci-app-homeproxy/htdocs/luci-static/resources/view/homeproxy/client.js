@@ -756,7 +756,7 @@ return view.extend({
 		]);
 	},
 
-	render(data) {
+	async render(data) {
 		let m, s, o, ss, so;
 
 		installKnownErrorTranslator();
@@ -1282,16 +1282,6 @@ return view.extend({
 
 		so = ss.option(form.Flag, 'sniff_override', _('Override destination'),
 			_('Override the connection destination address with the sniffed domain.'));
-		so.default = so.enabled;
-		so.rmempty = false;
-
-		so = ss.option(form.Flag, 'lan_system_dns', _('.lan 走系统 DNS'),
-			_('把 .lan 查询交给系统解析器（dnsmasq），不送往代理 DNS。'));
-		so.default = so.enabled;
-		so.rmempty = false;
-
-		so = ss.option(form.Flag, 'tcp53_hijack', _('劫持 TCP/53 DNS'),
-			_('把 TCP 53 端口的 DNS 查询重定向到内置 DNS。'));
 		so.default = so.enabled;
 		so.rmempty = false;
 
@@ -2615,6 +2605,20 @@ return view.extend({
 			_('Append a <code>edns0-subnet</code> OPT extra record with the specified IP prefix to every query by default.<br/>' +
 			'If value is an IP address instead of prefix, <code>/32</code> or <code>/128</code> will be appended automatically.'));
 		so.datatype = 'or(cidr, ipaddr)';
+
+		o = s.taboption('dns', form.SectionValue, '_dns_routing', form.NamedSection, 'routing', 'homeproxy');
+		o.depends('routing_mode', 'custom');
+
+		ss = o.subsection;
+		so = ss.option(form.Flag, 'lan_system_dns', _('.lan 走系统 DNS'),
+			_('把 .lan 查询交给系统解析器（dnsmasq），不送往代理 DNS。'));
+		so.default = so.enabled;
+		so.rmempty = false;
+
+		so = ss.option(form.Flag, 'tcp53_hijack', _('劫持 TCP/53 DNS'),
+			_('把 TCP 53 端口的 DNS 查询重定向到内置 DNS。'));
+		so.default = so.enabled;
+		so.rmempty = false;
 
 		/* DNS settings end */
 
@@ -4088,7 +4092,7 @@ return view.extend({
 		so.rmempty = false;
 		} /* Panel settings end (tab only registered for Clash-API-enabled routing modes) */
 
-		const node = m.render();
+		const node = await m.render();
 
 		/* 表格列文字统一居中：名称列原本左对齐，与「启用/节点/出站」等
 		   已居中的列不一致。只作用于本页表格单元格，弹窗（modal）在
@@ -4100,6 +4104,30 @@ return view.extend({
 				.homeproxy-client-form .cbi-section-table td { text-align: center; }
 				.homeproxy-client-form .cbi-section-table td input,
 				.homeproxy-client-form .cbi-section-table td select { text-align: center; }
+				.homeproxy-client-form .cbi-value {
+					padding: .2rem 1rem .1rem;
+					line-height: 1.6;
+				}
+				.homeproxy-client-form .cbi-value-title {
+					padding-top: .2rem;
+					padding-right: .75rem;
+				}
+				.homeproxy-client-form .cbi-value-description {
+					padding: .15rem .5rem .2rem;
+					line-height: 1.35;
+				}
+				.homeproxy-client-form .cbi-section-node {
+					padding: .2rem 0;
+				}
+				.homeproxy-client-form .cbi-section .cbi-section {
+					margin: 0;
+				}
+				.homeproxy-client-form .cbi-value > .cbi-section {
+					margin-left: -1rem;
+				}
+				.homeproxy-client-form .cbi-value-field > .cbi-checkbox > input[type="checkbox"] {
+					margin-top: .35rem !important;
+				}
 			` ]), node.firstChild);
 		}
 
