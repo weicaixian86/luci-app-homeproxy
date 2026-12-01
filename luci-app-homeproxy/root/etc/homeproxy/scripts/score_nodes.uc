@@ -57,11 +57,13 @@ const PROBE_TIMEOUT_MS = 4000;
    （远小于 2s，零误判）；卡住的坏节点 4s 超时白等 4 秒、双确认最坏 9 秒，
    2s 后最坏仅 5 秒（快 44%）。全量评分仍用 4s（给慢节点留余量）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
-const QUICK_LOCK_WAIT = 180;
+const QUICK_LOCK_WAIT = 20;     // quick 等锁只等 20s：等不到就放弃，交给下轮 cron
+const ROUND_DEADLINE = 100;     // 单轮评分总时限（秒），超时提前收尾，避免锁长占用
 
 /* ===== 第一档（借鉴 mihomo Smart Group）：多维评分 + 防抖 + 退化检测 ===== */
 const TOLERANCE = 0.10;          // 评分容差：最优分要优于现任 10% 才切换
 const SWITCH_COOLDOWN = 10 * 60;
+const FLAP_WINDOW_SECS = 6 * 60 * 60;
 const SWITCH_OVERRIDE_SCORE = 0.25;
 const MIN_SCORE_GAIN = 0.03;
 /* 权重（分数越低越好）——按 mihomo Smart Group 官方方案：
@@ -73,6 +75,7 @@ const W_LOSS = 0.30;
 const W_JITTER = 0.0;
 const W_SPEED = 0.40;
 const SPEED_SAMPLE_SECS = 6;            // 轮内两次采样间隔
+const SPEED_MIN_SAMPLE_BYTES = 64 * 1024; // 低于此增量的被动采样视为无意义
 const SPEED_REF_FLOOR = 512 * 1024;     // 速度参考地板 512KB/s
 const SPEED_REF_CEIL = 32 * 1024 * 1024;// 上限 32MB/s
 const SPEED_MIN_SAMPLES = 3;            // 组内至少 3 个样本才启用 P90 锚定
@@ -117,8 +120,9 @@ const DEGRADE_TIME_DECAY = 15 * 60; // 退化惩罚的时间衰减半衰期（15
 const SAMPLE_DECAY_HALF = 20 * 60;  // ④ 样本新鲜度衰减半衰期（20 分钟权重减半）
 /* 分阶段恢复：退化后第 1/2/3/4 次再探测的最小间隔（秒），递增，之后固定 30 分钟 */
 const RECOVER_STEPS = [5 * 60, 10 * 60, 15 * 60, 30 * 60];
-/* ① 快速检测：当前 now 节点延迟 > 基线×QUICK_FACTOR 或探测失败即判故障，触发全量评分 */
+/* ① 快速检测：当前 now 节点延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR，或探测失败即判故障，触发全量评分 */
 const QUICK_FACTOR = 1.5;
+const QUICK_MIN_BAD_DELAY = 500;
 /* 与 urltest 同口径：google.com/generate_204（别用 gstatic —— 它在 china_list 里，
    且实测有节点通 gstatic 却连不上 google.com，会选出口径上"最优"实则不通的节点，
    237 现场：台湾高速01 gstatic 158ms 最优，google.com 却 000。 */
@@ -213,6 +217,31 @@ function lock_acquire(wait_secs) {
 		return false;
 	}
 	return true;
+}
+
+function group_lock_dir(tag) {
+	return LOCK_DIR + '.g.' + tag;
+}
+
+/* 组级锁：只护「读状态→探组内→切换→写回」这段，不同组可并行。
+   state 已在 run() 入口用全局锁 load 进内存（全局锁只护状态文件读写），
+   因此组内不再读盘，锁住的只是「同一组不被两个进程同时改」。 */
+function group_lock_acquire(tag) {
+	const d = group_lock_dir(tag);
+	if (system('mkdir ' + shellQuote(d) + ' 2>/dev/null') == 0)
+		return d;
+	const st = stat(d);
+	if (!st || (time() - st.mtime) >= 600) {
+		system('rm -rf ' + shellQuote(d));
+		if (system('mkdir ' + shellQuote(d) + ' 2>/dev/null') == 0)
+			return d;
+	}
+	return null;
+}
+
+function group_lock_release(d) {
+	if (d != null)
+		system('rm -rf ' + shellQuote(d));
 }
 
 function lock_release() {
@@ -376,7 +405,7 @@ function sample_speeds() {
 	const t1 = sample_conn_bytes();
 	for (let leaf in t1) {
 		const d = t1[leaf] - (t0[leaf] ?? 0);
-		if (d > 0)
+		if (d >= SPEED_MIN_SAMPLE_BYTES)
 			out[leaf] = d / (SPEED_SAMPLE_SECS * 1.0);
 	}
 	return out;
@@ -650,6 +679,9 @@ function run(already_locked) {
 
 	const now_ts = time();
 	const state = load_state();
+	/* 整轮总时限：超过 ROUND_DEADLINE 就停止探测并收尾，避免任何一次异常
+	   运行把锁占到 180s 量级、把后续 quick/全量全部拖成「锁超时跳过」。 */
+	const round_deadline = now_ts + ROUND_DEADLINE;
 
 	/* 系统性故障退避：上一次 quick 判定整条出站链故障（见 BACKOFF_SECS 注释）后，
 	   退避窗内不做任何探测，直接返回。避免全量评分在出站未就绪时自激打满 CPU。 */
@@ -717,10 +749,31 @@ function run(already_locked) {
 	if (length(speed_vals) > 0)
 		log(sprintf('速度采样: %d 个节点有吞吐, P90参考=%d KB/s', length(speed_vals), int(speed_ref / 1024)));
 
+	/* 组间均分时间预算：把整轮可用时间平均分给本轮的评分组，
+	   每组都有「按时间」的上限，末尾组不再因前面组探测过多而被截断。
+	   真实耗时以实际 group_budget 为准，仍是软性的（仅在每次探测前检查）。 */
+	let _groups_left = length(score_groups);
+	const round_start = time();
+
 	for (let tag in score_groups) {
+		_groups_left--;
 		const score_proxy = proxies.proxies[tag];
 		if (type(score_proxy) !== 'object' || isEmpty(score_proxy.all))
 			continue;
+		const group_deadline = round_start + int((ROUND_DEADLINE - (time() - round_start)) / max(_groups_left + 1, 1));
+		/* 组级锁：另一进程正在评同一组则跳过本组（不阻塞其它组）。
+		   总时限到了也停止进入新组，尽快收尾释放全局锁。 */
+		const glock = group_lock_acquire(tag);
+		if (glock == null) {
+			log(sprintf('[skip] %s: 该组正被另一评分进程处理，跳过。', tag));
+			continue;
+		}
+		if (time() >= round_deadline) {
+			group_lock_release(glock);
+			log(sprintf('[skip] %s: 本轮总时限已到，跳过。', tag));
+			continue;
+		}
+		log(sprintf('[budget] %s: 组内预算至 %ds 后', tag, group_deadline - time()));
 
 		const members = expand_score_members(score_proxy.all, proxies.proxies, score_groups, 0);
 		const n = length(members);
@@ -804,7 +857,8 @@ function run(already_locked) {
 			   这里不再写，避免一个属于多个组的节点被重复计 N 次。 */
 			/* 需要探测时更新样本与基线 */
 			if (!(st && st.ok && (now_ts - st.ts) < DELAY_FRESH) &&
-			    (~index(probe_list, m) && probe_count < budget)) {
+			    (~index(probe_list, m) && probe_count < budget) &&
+			    time() < group_deadline) {
 				probe_count++;
 				const delay = probe_member(m);
 				const success = (delay != null);
@@ -881,6 +935,7 @@ function run(already_locked) {
 			} else {
 				log(sprintf('组「%s」无可用成员样本，维持现状（未配置兜底，不自动直连）。', tag));
 			}
+			group_lock_release(glock);
 			continue;
 		}
 
@@ -912,18 +967,30 @@ function run(already_locked) {
 			let fg = state.flap[tag];
 			if (type(fg) !== 'object')
 				fg = { prev_incumbent: '', flap: 0, switches: 0 };
+			if (type(fg.flap_events) !== 'array')
+				fg.flap_events = [];
 			fg.switches = (fg.switches ?? 0) + 1;
-			if (fg.prev_incumbent === best_tag)
+			if (fg.prev_incumbent === best_tag) {
 				fg.flap = (fg.flap ?? 0) + 1;
+				push(fg.flap_events, now_ts);
+			}
 			fg.prev_incumbent = incumbent;
 			fg.last_ts = now_ts;
+			let _flap_events = [];
+			for (let _ft in fg.flap_events)
+				if (_ft >= now_ts - FLAP_WINDOW_SECS)
+					push(_flap_events, _ft);
+			fg.flap_events = _flap_events;
+			fg.flap_window = length(_flap_events);
 			state.flap[tag] = fg;
-			log(sprintf('[switch] %s: %s -> %s score=%.2f incumbent_score=%.2f rc=%d (switches=%d flap=%d)',
-				tag, incumbent, best_tag, best_score, incumbent_score, rc, fg.switches, fg.flap));
-			if (fg.flap >= 2)
-				log(sprintf('[flap-warn] %s 已回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整', tag, fg.flap));
+			log(sprintf('[switch] %s: %s -> %s score=%.2f incumbent_score=%.2f rc=%d (switches=%d flap=%d flap_window=%d)',
+				tag, incumbent, best_tag, best_score, incumbent_score, rc, fg.switches, fg.flap, fg.flap_window));
+			if (fg.flap_window >= 2)
+				log(sprintf('[flap-warn] %s 近 %d 小时回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整',
+					tag, int(FLAP_WINDOW_SECS / 3600), fg.flap_window));
 			push(summary, sprintf('%s: %s -> %s', tag, incumbent, best_tag));
 		}
+		group_lock_release(glock);
 	}
 
 	state.updated = now_ts;
@@ -935,7 +1002,7 @@ function run(already_locked) {
 
 /* ① 实时故障切换的快速检测（--quick，由 cron 每 3 分钟调用，开销极小）：
    探每个 score 组「当前选中的 now 节点」，正常则立即退出；一旦发现当前节点
-   探测失败（不通）或延迟 > 基线×QUICK_FACTOR（明显劣化），立即触发一次完整
+   探测失败（不通）或延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR（明显劣化），立即触发一次完整
    评分把流量切走——不必等 30 分钟一轮的 cron。
 
    实现为两阶段（多个组常指向同一节点，如香港高速01 被 3 组共用）：
@@ -992,7 +1059,7 @@ function quick_check() {
 			delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
 		} else {
 			const st = state.members?.[node] ?? null;
-			if (st && st.base != null && delay > st.base * QUICK_FACTOR) {
+			if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR) {
 				system('sleep 1');
 				delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
 			}
@@ -1000,7 +1067,7 @@ function quick_check() {
 		node_delay[node] = delay;   /* null 表示确认故障 */
 	}
 
-	/* 阶段 2：按组判定。故障 = 探测确认失败(null)，或延迟 > 基线×QUICK_FACTOR。 */
+	/* 阶段 2：按组判定。故障 = 探测确认失败(null)，或延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR。 */
 	let bad_nodes = {};          /* 去重后的故障节点（按 node 名），用于系统性故障比例判定 */
 	let checked_nodes = {};      /* 去重后的已探测节点 */
 	for (let tag in group_now) {
@@ -1011,7 +1078,7 @@ function quick_check() {
 		let bad = false;
 		if (delay == null) {
 			bad = true;                                  /* 双确认后仍失败 */
-		} else if (st && st.base != null && delay > st.base * QUICK_FACTOR) {
+		} else if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR) {
 			bad = true;                                  /* 明显劣化 */
 		}
 		if (bad) {
