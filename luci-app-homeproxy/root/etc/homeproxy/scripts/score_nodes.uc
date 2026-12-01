@@ -57,9 +57,13 @@ const PROBE_TIMEOUT_MS = 4000;
    （远小于 2s，零误判）；卡住的坏节点 4s 超时白等 4 秒、双确认最坏 9 秒，
    2s 后最坏仅 5 秒（快 44%）。全量评分仍用 4s（给慢节点留余量）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
+const QUICK_LOCK_WAIT = 180;
 
 /* ===== 第一档（借鉴 mihomo Smart Group）：多维评分 + 防抖 + 退化检测 ===== */
 const TOLERANCE = 0.10;          // 评分容差：最优分要优于现任 10% 才切换
+const SWITCH_COOLDOWN = 10 * 60;
+const SWITCH_OVERRIDE_SCORE = 0.25;
+const MIN_SCORE_GAIN = 0.03;
 /* 权重（分数越低越好）——按 mihomo Smart Group 官方方案：
    score = 0.3×延迟 + 0.3×丢包 + 0.4×(1-速度) + 退化0.5
    抖动项 W_JITTER=0（mihomo 模型不含独立抖动维度；稳定性由丢包 +
@@ -179,17 +183,35 @@ function core_age_secs() {
 	return (v >= 0) ? int(v) : -1;
 }
 
-function lock_acquire() {
-	if (access(LOCK_DIR)) {
+function lock_acquire(wait_secs) {
+	const wait_s = wait_secs ?? 0;
+	const deadline = time() + wait_s;
+	let notified = false;
+	while (access(LOCK_DIR)) {
 		const st = stat(LOCK_DIR);
-		if (st && (time() - st.mtime) < 600) {
+		if (!st || (time() - st.mtime) >= 600) {
+			log('发现陈旧评分锁（mtime 超过 10 分钟），清理。');
+			system('rm -rf ' + shellQuote(LOCK_DIR));
+			break;
+		}
+		if (wait_s <= 0) {
 			log('已有评分任务在跑（锁 mtime 在 10 分钟内），本轮跳过。');
 			return false;
 		}
-		log('发现陈旧评分锁（mtime 超过 10 分钟），清理。');
-		system('rm -rf ' + shellQuote(LOCK_DIR));
+		if (!notified) {
+			log(sprintf('评分锁占用中，等待当前评分结束（最多 %d 秒）...', wait_s));
+			notified = true;
+		}
+		if (time() >= deadline) {
+			log(sprintf('评分锁等待超时（%d 秒），本轮跳过。', wait_s));
+			return false;
+		}
+		system('sleep 2');
 	}
-	system('mkdir -p ' + shellQuote(LOCK_DIR));
+	if (system('mkdir ' + shellQuote(LOCK_DIR) + ' 2>/dev/null') != 0) {
+		log('评分锁已被其他任务获取，本轮跳过。');
+		return false;
+	}
 	return true;
 }
 
@@ -622,8 +644,8 @@ function score_fallback_outbound(group_tag) {
 	return fb;
 }
 
-function run() {
-	if (!lock_acquire())
+function run(already_locked) {
+	if (!already_locked && !lock_acquire())
 		return { result: false, error: 'already_running' };
 
 	const now_ts = time();
@@ -866,11 +888,19 @@ function run() {
 		const inc_st = state.members?.[incumbent] ?? null;
 		const incumbent_score = (inc_st && inc_st.ok) ? compute_score(inc_st, speeds[incumbent] ?? null, speed_ref, now_ts) : 9999;
 
+		const score_gain = incumbent_score - best_score;
+		const required_gain = (incumbent_score * TOLERANCE > MIN_SCORE_GAIN) ? incumbent_score * TOLERANCE : MIN_SCORE_GAIN;
+		const prev_fg = state.flap?.[tag] ?? null;
+		const cooldown_active = prev_fg && prev_fg.last_ts && (now_ts - prev_fg.last_ts) < SWITCH_COOLDOWN;
+
 		if (best_tag === incumbent) {
 			log(sprintf('[keep] %s: incumbent %s score=%.2f', tag, incumbent, best_score));
-		} else if (incumbent_score < 9999 && best_score >= incumbent_score * (1 - TOLERANCE)) {
-			log(sprintf('[hold] %s: challenger %s score=%.2f vs incumbent %s score=%.2f (within tolerance %.0f%%)',
-				tag, best_tag, best_score, incumbent, incumbent_score, TOLERANCE * 100));
+		} else if (incumbent_score < 9999 && score_gain < required_gain) {
+			log(sprintf('[hold] %s: challenger %s score=%.2f vs incumbent %s score=%.2f (gain %.2f < %.2f)',
+				tag, best_tag, best_score, incumbent, incumbent_score, score_gain, required_gain));
+		} else if (incumbent_score < 9999 && cooldown_active && incumbent_score <= SWITCH_OVERRIDE_SCORE) {
+			log(sprintf('[hold] %s: challenger %s score=%.2f vs incumbent %s score=%.2f (cooldown %ds)',
+				tag, best_tag, best_score, incumbent, incumbent_score, now_ts - prev_fg.last_ts));
 		} else {
 			const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: best_tag });
 			/* ④ 切换回切统计（对齐 honk 的 switchFlap）：记录本组「上一次切换的
@@ -914,6 +944,10 @@ function run() {
      阶段2：按组判定，分摊阶段1 的探测结果。
    故障节点卡满超时时，去重把「N 组各探一次」压成「1 次」。
    借鉴 mihomo Smart「握手超历史平均 1.5 倍即怀疑 → 立即切换」。 */
+let quick_failures = [];
+let quick_backoff_until = 0;
+let quick_backoff_clear = false;
+
 function quick_check() {
 	const raw = api_get('/proxies');
 	const proxies = isEmpty(raw) ? null : json(raw);
@@ -923,6 +957,9 @@ function quick_check() {
 	const state = load_state();
 	const now_ts = time();
 	let need_full = false;
+	quick_failures = [];
+	quick_backoff_until = 0;
+	quick_backoff_clear = false;
 
 	/* 阶段 0：先收集「冷却已过」的组各自的当前节点 now，按节点去重。
 	   多个组常指向同一节点（238 实测：香港高速01 被香港/全球/亚洲 3 组共用），
@@ -953,6 +990,12 @@ function quick_check() {
 			/* 单次失败做二次确认，过滤瞬时抖动。两测皆失败才算真故障。 */
 			system('sleep 1');
 			delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
+		} else {
+			const st = state.members?.[node] ?? null;
+			if (st && st.base != null && delay > st.base * QUICK_FACTOR) {
+				system('sleep 1');
+				delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
+			}
 		}
 		node_delay[node] = delay;   /* null 表示确认故障 */
 	}
@@ -973,37 +1016,8 @@ function quick_check() {
 		}
 		if (bad) {
 			bad_nodes[now] = true;
-			/* ⚠ 关键：把探测结果【写回 state】再触发全量评分。否则全量评分
-			   看到 incumbent 的 state 还是「样本新鲜、ok=true」（上次成功的旧
-			   值，10 分钟内不重探），会判定 keep 不切 —— quick 每分钟报故障、
-			   全量每分钟 keep，永远切不掉（237 现场：香港高速05 delay 端点
-			   3/3 超时，但全量 keep 用旧样本 0.03）。写回 ok=false/fail_cnt++
-			   后，全量评分就会把它当失败样本（999）并切到真正可用的节点。 */
-			const bad_st = state.members?.[now] ?? { ok_cnt: 0, fail_cnt: 0 };
-			bad_st.ok = false;
-			bad_st.delay = null;
-			bad_st.fail_cnt = (bad_st.fail_cnt ?? 0) + 1;
-			/* quick 判故障同样计入业务可靠性的「近期失败」：先按半衰期衰减，再 +1。
-			   与全量评分同口径，避免「quick 报故障但可靠性样本不动」两套账。 */
-			{
-				let rok = (bad_st.rel_ok ?? 0), rfail = (bad_st.rel_fail ?? 0);
-				const rls = (bad_st.rel_ts ?? 0);
-				if (rls > 0) {
-					const w = math_pow(0.5, (now_ts - rls) / HALF_LIFE);
-					rok = rok * w;
-					rfail = rfail * w;
-				}
-				bad_st.rel_ok = rok;
-				bad_st.rel_fail = rfail + 1;
-				bad_st.rel_ts = now_ts;
-			}
-			bad_st.ts = now_ts;
-			state.members[now] = bad_st;
-			if (type(state.quick_cd) !== 'object')
-				state.quick_cd = {};
-			state.quick_cd[tag] = now_ts + 300;   /* 5 分钟冷却，防每分钟空转 */
-			save_state(state);   /* 落盘，供随后触发的全量评分读取 */
-			log(sprintf('[quick] %s 当前节点 %s 异常（delay=%s base=%s），已标记失败并触发即时评分切换',
+			push(quick_failures, { tag: tag, node: now, ts: now_ts });
+			log(sprintf('[quick] %s 当前节点 %s 异常（delay=%s base=%s），触发即时评分切换',
 				tag, now, delay == null ? '失败' : sprintf('%d', delay),
 				st && st.base != null ? sprintf('%d', int(st.base)) : '-'));
 			need_full = true;
@@ -1030,8 +1044,7 @@ function quick_check() {
 			const _all_down0 = (_bad_n == _checked_n);
 			const _massive0 = (_checked_n >= BACKOFF_MIN_NODES && _ratio >= BACKOFF_FAIL_RATIO);
 			if (!_all_down0 && !_massive0 && _ratio < BACKOFF_FAIL_RATIO) {
-				state.backoff_until = 0;
-				save_state(state);
+				quick_backoff_clear = true;
 				log(sprintf('[backoff] 检测到故障比例已回落（%d/%d = %d%%），出站已恢复，提前解除退避。',
 					_bad_n, _checked_n, int(_ratio * 100)));
 			}
@@ -1045,8 +1058,7 @@ function quick_check() {
 		const _young = (_age >= 0 && _age < BACKOFF_YOUNG_CORE_SECS);
 		const _young_hit = (_young && _ratio >= BACKOFF_YOUNG_RATIO);
 		if (_all_down || _massive || _young_hit) {
-			state.backoff_until = now_ts + BACKOFF_SECS;
-			save_state(state);
+			quick_backoff_until = now_ts + BACKOFF_SECS;
 			log(sprintf('[backoff] 检出系统性故障（%d/%d 节点故障 = %d%%，原因=%s，内核年龄=%ds），进入 %d 秒退避、暂不触发全量评分（防自激）。',
 				_bad_n, _checked_n, int(_ratio * 100),
 				_all_down ? '全崩' : (_massive ? '大面积' : '刚重启放宽'),
@@ -1056,6 +1068,40 @@ function quick_check() {
 		}
 	}
 	return need_full;
+}
+
+function apply_quick_updates() {
+	if (length(quick_failures) == 0 && quick_backoff_until == 0 && !quick_backoff_clear)
+		return;
+	const state = load_state();
+	if (type(state.members) !== 'object')
+		state.members = {};
+	if (type(state.quick_cd) !== 'object')
+		state.quick_cd = {};
+	for (let rec in quick_failures) {
+		const st = state.members[rec.node] ?? { ok_cnt: 0, fail_cnt: 0 };
+		st.ok = false;
+		st.delay = null;
+		st.fail_cnt = (st.fail_cnt ?? 0) + 1;
+		let rok = st.rel_ok ?? 0, rfail = st.rel_fail ?? 0;
+		const rls = st.rel_ts ?? 0;
+		if (rls > 0) {
+			const w = math_pow(0.5, (rec.ts - rls) / HALF_LIFE);
+			rok = rok * w;
+			rfail = rfail * w;
+		}
+		st.rel_ok = rok;
+		st.rel_fail = rfail + 1;
+		st.rel_ts = rec.ts;
+		st.ts = rec.ts;
+		state.members[rec.node] = st;
+		state.quick_cd[rec.tag] = rec.ts + 300;
+	}
+	if (quick_backoff_until > 0)
+		state.backoff_until = quick_backoff_until;
+	if (quick_backoff_clear)
+		state.backoff_until = 0;
+	save_state(state);
 }
 
 /* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；否则直接完整评分 */
@@ -1069,9 +1115,20 @@ let quick_mode = false;
 
 let result;
 if (quick_mode) {
-	if (quick_check()) {
-		result = run();
-		log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+	const detected = quick_check();
+	if (detected || quick_backoff_until > 0 || quick_backoff_clear) {
+		if (!lock_acquire(QUICK_LOCK_WAIT)) {
+			result = { result: false, error: 'already_running', changes: 0, summary: [] };
+		} else {
+			apply_quick_updates();
+			if (detected) {
+				result = run(true);
+				log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+			} else {
+				lock_release();
+				result = { result: true, backoff: true, changes: 0, summary: [] };
+			}
+		}
 	}
 	else
 		result = { result: true, changes: 0, summary: [] };
