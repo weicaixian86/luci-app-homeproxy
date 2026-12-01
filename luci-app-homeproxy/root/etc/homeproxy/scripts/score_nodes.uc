@@ -749,18 +749,20 @@ function run(already_locked) {
 	if (length(speed_vals) > 0)
 		log(sprintf('速度采样: %d 个节点有吞吐, P90参考=%d KB/s', length(speed_vals), int(speed_ref / 1024)));
 
-	/* 组间均分时间预算：把整轮可用时间平均分给本轮的评分组，
-	   每组都有「按时间」的上限，末尾组不再因前面组探测过多而被截断。
-	   真实耗时以实际 group_budget 为准，仍是软性的（仅在每次探测前检查）。 */
+	/* 组间均分时间预算：把剩余可用时间按剩余评分组数均分，每组从
+	   当前时刻起获得自己的软性上限；前面组提前结束，后面组自动继承
+	   剩余时间。预算必须基于「当前时刻」而不是整轮起点，否则前面的
+	   组一耗时，后面组的截止时间会直接落到过去（0s / 负预算），导致
+	   该组不探测却继续用旧样本做切换判断。 */
 	let _groups_left = length(score_groups);
-	const round_start = time();
 
 	for (let tag in score_groups) {
 		_groups_left--;
 		const score_proxy = proxies.proxies[tag];
 		if (type(score_proxy) !== 'object' || isEmpty(score_proxy.all))
 			continue;
-		const group_deadline = round_start + int((ROUND_DEADLINE - (time() - round_start)) / max(_groups_left + 1, 1));
+		const remaining_time = max(round_deadline - time(), 0);
+		const group_deadline = time() + int(remaining_time / max(_groups_left + 1, 1));
 		/* 组级锁：另一进程正在评同一组则跳过本组（不阻塞其它组）。
 		   总时限到了也停止进入新组，尽快收尾释放全局锁。 */
 		const glock = group_lock_acquire(tag);
@@ -771,6 +773,11 @@ function run(already_locked) {
 		if (time() >= round_deadline) {
 			group_lock_release(glock);
 			log(sprintf('[skip] %s: 本轮总时限已到，跳过。', tag));
+			continue;
+		}
+		if (group_deadline <= time()) {
+			group_lock_release(glock);
+			log(sprintf('[skip] %s: 组内时间预算不足，跳过。', tag));
 			continue;
 		}
 		log(sprintf('[budget] %s: 组内预算至 %ds 后', tag, group_deadline - time()));
