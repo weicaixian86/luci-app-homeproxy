@@ -34,9 +34,13 @@ import { readfile, writefile, access, popen, stat } from 'fs';
 import { log as math_log, pow as math_pow } from 'math';
 import { cursor } from 'uci';
 import { sqrt } from 'math';
+import { md5 } from 'digest';
 import { isEmpty, shellQuote, HP_DIR, RUN_DIR } from 'homeproxy';
 
+const STATE_SCHEMA = 2;
+const REUSE_MAX_SECS = 30 * 60;
 const STATE_FILE = HP_DIR + '/score_state.json';
+const VERSION_FILE = '/usr/share/homeproxy/version';
 const LOCK_DIR = RUN_DIR + '/score_nodes.lock';
 const LOG_FILE = RUN_DIR + '/homeproxy.log';
 /* ⚠ 业务失败观测读的是**内核**日志 sing-box-c.log（generate_client.uc 的
@@ -303,7 +307,75 @@ function load_state() {
 }
 
 function save_state(st) {
-	writefile(STATE_FILE, sprintf('%.J\n', st));
+	const data = sprintf('%.J\n', st);
+	const tmp = STATE_FILE + '.tmp';
+	writefile(tmp, data);
+	if (system(sprintf('mv -f %s %s', shellQuote(tmp), shellQuote(STATE_FILE))) != 0)
+		writefile(STATE_FILE, data);
+}
+
+function score_state_fingerprint(score_groups, group_members, all_members) {
+	const uci = cursor();
+	uci.load('homeproxy');
+	let cfg_by_label = {};
+	uci.foreach('homeproxy', 'routing_node', (cfg) => {
+		if (!isEmpty(cfg.label))
+			cfg_by_label[cfg.label] = cfg;
+	});
+
+	let groups = [];
+	for (let g in score_groups) {
+		const cfg = cfg_by_label[g] ?? {};
+		let ms = [];
+		for (let m in (group_members[g] ?? []))
+			push(ms, m);
+		sort(ms);
+		push(groups, sprintf('%s|%s|%s|%s', g, cfg.score_fallback ?? '',
+			cfg.enabled ?? '', join(',', ms)));
+	}
+	sort(groups);
+
+	let nodes = [];
+	for (let m in all_members) {
+		const cfg = cfg_by_label[m];
+		if (type(cfg) !== 'object')
+			continue;
+		let fields = [];
+		for (let k in cfg) {
+			if (substr(k, 0, 1) === '.')
+				continue;
+			push(fields, sprintf('%s=%J', k, cfg[k]));
+		}
+		sort(fields);
+		push(nodes, sprintf('%s|%s', m, join(',', fields)));
+	}
+	sort(nodes);
+
+	return md5(trim(readfile(VERSION_FILE) || '') + '\n' +
+		join('\n', groups) + '\n--\n' + join('\n', nodes));
+}
+
+function reuse_window_secs() {
+	const uci = cursor();
+	uci.load('homeproxy');
+	let interval = int(uci.get('homeproxy', 'config', 'score_update_interval') ?? '');
+	if (interval <= 0)
+		interval = 30;
+	return min(interval * 60, REUSE_MAX_SECS);
+}
+
+function can_reuse_fresh(state, now_ts, fingerprint) {
+	if (int(state.schema ?? 0) !== STATE_SCHEMA)
+		return false;
+	const finished = int(state.finished ?? 0);
+	if (finished <= 0 || finished > now_ts + 300)
+		return false;
+	if (now_ts < 1600000000)
+		return false;
+	const age = now_ts - finished;
+	if (age < 0 || age >= reuse_window_secs())
+		return false;
+	return (state.fingerprint ?? '') === fingerprint;
 }
 
 /* ===== ① 业务失败观测（可用性 ≠ 可达性，零增量流量）=====
@@ -673,7 +745,7 @@ function score_fallback_outbound(group_tag) {
 	return fb;
 }
 
-function run(already_locked) {
+function run(already_locked, reuse_fresh) {
 	if (!already_locked && !lock_acquire())
 		return { result: false, error: 'already_running' };
 
@@ -708,21 +780,32 @@ function run(already_locked) {
 	   属于多个评分组的节点，同一批日志会被重复计 N 次（实测 3 组节点 3 条
 	   日志被记成 biz_n=9）。故先对全部评分组成员取并集、用并集归因统计一次，
 	   在组循环前写入 state；组循环内只读该值参与评分，不再累加。 */
-	const biz_lines = read_core_log_tail();
 	if (type(state.members) !== 'object')
 		state.members = {};
-	let _all_members = [], _mseen = {};
+	let _all_members = [], _mseen = {}, _group_members = {};
 	for (let _g in score_groups) {
 		const _sp = proxies.proxies[_g];
 		if (type(_sp) !== 'object' || isEmpty(_sp.all))
 			continue;
-		for (let _m in expand_score_members(_sp.all, proxies.proxies, score_groups, 0)) {
+		const _gm = expand_score_members(_sp.all, proxies.proxies, score_groups, 0);
+		_group_members[_g] = _gm;
+		for (let _m in _gm) {
 			if (_mseen[_m])
 				continue;
 			_mseen[_m] = true;
 			push(_all_members, _m);
 		}
 	}
+
+	const state_fp = score_state_fingerprint(score_groups, _group_members, _all_members);
+	if (reuse_fresh && can_reuse_fresh(state, now_ts, state_fp)) {
+		log(sprintf('[reuse] 上次综合评分完成于 %d 秒前，配置未变，跳过本轮全量评分。',
+			now_ts - int(state.finished)));
+		lock_release();
+		return { result: true, reused: true, changes: 0, summary: [] };
+	}
+
+	const biz_lines = read_core_log_tail();
 	const biz_fail_global = count_business_failures(biz_lines, _all_members);
 	if (length(_all_members) > 0) {
 		let _gb = 0;
@@ -1001,6 +1084,9 @@ function run(already_locked) {
 	}
 
 	state.updated = now_ts;
+	state.schema = STATE_SCHEMA;
+	state.finished = time();
+	state.fingerprint = state_fp;
 	save_state(state);
 	lock_release();
 
@@ -1179,12 +1265,15 @@ function apply_quick_updates() {
 }
 
 /* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；否则直接完整评分 */
-let quick_mode = false;
+let quick_mode = false, reuse_fresh = false;
 {
 	/* ucode 用全局 ARGV 读命令行参数（ucode -S script.uc --quick） */
-	for (let a in ARGV)
+	for (let a in ARGV) {
 		if (a == '--quick')
 			quick_mode = true;
+		else if (a == '--reuse-fresh')
+			reuse_fresh = true;
+	}
 }
 
 let result;
@@ -1208,8 +1297,9 @@ if (quick_mode) {
 		result = { result: true, changes: 0, summary: [] };
 }
 else {
-	result = run();
-	log(sprintf('==== 综合评分完成：变更 %d 项 ====', length(result.summary ?? [])));
+	result = run(false, reuse_fresh);
+	if (!result.reused)
+		log(sprintf('==== 综合评分完成：变更 %d 项 ====', length(result.summary ?? [])));
 }
 for (let line in result.summary ?? [])
 	log(line);

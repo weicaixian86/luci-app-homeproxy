@@ -1703,8 +1703,8 @@ start_service() {
 			#    再评分。
 			( exec 1000>&- 2>/dev/null; ensure_panel ) &
 			if [ "$boot_score_ready" = "1" ]; then
-				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
-				log "订阅更新已完成（内核已重启）：面板准备已触发，综合评分已触发（15 秒后后台运行）。"
+				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
+				log "订阅更新已完成（内核已重启）：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
 			else
 				log "订阅更新已完成（内核已重启）：面板准备已触发。"
 			fi ;;
@@ -1725,8 +1725,8 @@ start_service() {
 			else
 				( exec 1000>&- 2>/dev/null; ensure_panel ) &
 				if [ "$boot_score_ready" = "1" ]; then
-					( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
-					log "无订阅需拉取：面板准备已触发，综合评分已触发（15 秒后后台运行）。"
+					( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
+					log "无订阅需拉取：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
 				else
 					log "无订阅需拉取：面板准备已触发。"
 				fi
