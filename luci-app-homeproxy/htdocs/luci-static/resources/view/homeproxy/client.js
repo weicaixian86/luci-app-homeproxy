@@ -523,6 +523,7 @@ function getDnsServerAddressPlaceholder(type) {
 }
 
 function validateDnsServerAddress(type, value) {
+	value = String(value ?? '').trim();
 	if (!value)
 		return false;
 
@@ -1095,13 +1096,14 @@ return view.extend({
 		o.rmempty = false;
 		o.depends({'routing_mode': 'custom', '!reverse': true});
 		o.validate = function(section_id, value) {
+			value = String(value ?? '').trim();
 			if (section_id && !['wan'].includes(value)) {
 				if (!value)
 					return _('Expecting: %s').format(_('non-empty value', 'homeproxy'));
 
 				let ipv6_support = this.section.formvalue(section_id, 'ipv6_support');
 				try {
-					let url = new URL(value.replace(/^.*:\/\//, 'http://'));
+					let url = new URL(value.includes('://') ? value.replace(/^.*:\/\//, 'http://') : 'http://' + value);
 					if (stubValidator.apply('hostname', url.hostname))
 						return true;
 					else if (stubValidator.apply('ip4addr', url.hostname))
@@ -1129,12 +1131,13 @@ return view.extend({
 		o.default = 'https://dns.alidns.com/dns-query';
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
+			value = String(value ?? '').trim();
 			if (section_id && !['wan'].includes(value)) {
 				if (!value)
 					return _('Expecting: %s').format(_('non-empty value', 'homeproxy'));
 
 				try {
-					let url = new URL(value.replace(/^.*:\/\//, 'http://'));
+					let url = new URL(value.includes('://') ? value.replace(/^.*:\/\//, 'http://') : 'http://' + value);
 					if (stubValidator.apply('hostname', url.hostname))
 						return true;
 					else if (stubValidator.apply('ip4addr', url.hostname))
@@ -2070,7 +2073,7 @@ return view.extend({
 			_('Drop/keep nodes that contain the specific keywords. <a target="_blank" href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_Expressions">Regex</a> is supported.'));
 		so.validate = function(section_id, value) {
 			let items = (typeof(value) === 'string') ? [ value ] : (Array.isArray(value) ? value : []);
-			for (let item in items) {
+			for (let item of items) {
 				let s = (item ?? '').toString();
 				if (!s)
 					continue;
@@ -2733,7 +2736,7 @@ return view.extend({
 			_('Additional headers to be sent to the DNS server.'));
 		so.validate = function(section_id, value) {
 			let items = (typeof(value) === 'string') ? [ value ] : (Array.isArray(value) ? value : []);
-			for (let item in items) {
+			for (let item of items) {
 				let s = (item ?? '').toString().trim();
 				if (!s || !/[=:]/.test(s))
 					return _('Each header must be in "Name: Value" form');
