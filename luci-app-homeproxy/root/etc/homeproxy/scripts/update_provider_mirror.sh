@@ -86,6 +86,10 @@ printf '%s\n' "$URLS" | while IFS= read -r url; do
 	[ -n "$hash" ] || { log "md5 计算失败（url=${url_clean}），跳过。"; continue; }
 	mirror="$MIRROR_DIR/$hash.sub"
 	seed="$HP_DIR/providers/$hash.sub"
+	# 修复历史/旧包留下的 0600 镜像文件：uhttpd 以非 root 身份读取时
+	# 会直接 403，导致 provider 刷新失败（238 现场）。缓存命中也要修。
+	[ -f "$mirror" ] && chmod 644 "$mirror" 2>/dev/null
+	[ -f "$HP_DIR/$hash.sub" ] && chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null
 
 	now="$(date +%s 2>/dev/null)"; case "$now" in ''|*[!0-9]*) now=0 ;; esac
 	mt="$(stat -c %Y "$mirror" 2>/dev/null)"; case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
@@ -154,6 +158,7 @@ if (j && (j.total || j.download || j.expire))
 		log "$hash: ucode 过滤助手无输出，原样透传不过滤。"
 		{ [ -n "$ui" ] && printf '%s\n' "$ui"; printf '%s\n' "$body"; } > "$mirror.tmp" 2>/dev/null
 		mv "$mirror.tmp" "$mirror" 2>/dev/null
+		chmod 644 "$mirror" 2>/dev/null
 		continue
 	fi
 
@@ -167,6 +172,7 @@ if (j && (j.total || j.download || j.expire))
 		printf '%s\n' "$b64"
 	} > "$mirror.tmp" 2>/dev/null
 	mv "$mirror.tmp" "$mirror" 2>/dev/null
+	chmod 644 "$mirror" 2>/dev/null
 
 	mkdir -p "$HP_DIR/providers" 2>/dev/null
 	{
@@ -183,6 +189,7 @@ if (j && (j.total || j.download || j.expire))
 		printf '%s\n' "$b64"
 	} > "$HP_DIR/$hash.sub.tmp" 2>/dev/null
 	mv "$HP_DIR/$hash.sub.tmp" "$HP_DIR/$hash.sub" 2>/dev/null
+	chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null
 
 	# local provider 专用：纯订阅正文（无 userinfo 头）。内核的 local provider
 	# 会把首行当 JSON/YAML/SIP008 解析，userinfo（upload=…）会导致
