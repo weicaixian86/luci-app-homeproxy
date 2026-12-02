@@ -61,8 +61,10 @@ const PROBE_TIMEOUT_MS = 4000;
    （远小于 2s，零误判）；卡住的坏节点 4s 超时白等 4 秒、双确认最坏 9 秒，
    2s 后最坏仅 5 秒（快 44%）。全量评分仍用 4s（给慢节点留余量）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
-const QUICK_LOCK_WAIT = 20;     // quick 等锁只等 20s：等不到就放弃，交给下轮 cron
 const ROUND_DEADLINE = 100;     // 单轮评分总时限（秒），超时提前收尾，避免锁长占用
+/* quick 等锁要覆盖一整轮全量评分（实测 90–105s）；等不到再放弃。
+   等锁结束后必须复测当前节点，避免用陈旧故障记录误切。 */
+const QUICK_LOCK_WAIT = ROUND_DEADLINE + 30;
 
 /* ===== 第一档（借鉴 mihomo Smart Group）：多维评分 + 防抖 + 退化检测 ===== */
 const TOLERANCE = 0.10;          // 评分容差：最优分要优于现任 10% 才切换
@@ -1283,13 +1285,22 @@ if (quick_mode) {
 		if (!lock_acquire(QUICK_LOCK_WAIT)) {
 			result = { result: false, error: 'already_running', changes: 0, summary: [] };
 		} else {
-			apply_quick_updates();
-			if (detected) {
-				result = run(true);
-				log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+			/* 等锁期间全量可能已经切走故障节点；锁到手后重新探一遍当前节点，
+			   只按复测结果决定是否触发全量，避免陈旧 quick_failures 误切。 */
+			const recheck = quick_check();
+			if (recheck || quick_backoff_until > 0 || quick_backoff_clear) {
+				apply_quick_updates();
+				if (recheck) {
+					result = run(true);
+					log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+				} else {
+					lock_release();
+					result = { result: true, backoff: true, changes: 0, summary: [] };
+				}
 			} else {
+				log('[quick] 等锁后复测当前节点已恢复，本轮不切换。');
 				lock_release();
-				result = { result: true, backoff: true, changes: 0, summary: [] };
+				result = { result: true, changes: 0, summary: [] };
 			}
 		}
 	}
