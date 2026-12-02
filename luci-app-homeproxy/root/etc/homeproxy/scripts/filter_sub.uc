@@ -45,6 +45,22 @@ try {
 if (!text || index(text, '://') < 0)
 	text = body;
 
+/* Clash YAML 不是「一行一个链接」：按行删关键词会拆坏 proxies 结构。
+   这里原样输出（只重新 base64），宁可不对 YAML 做关键词过滤，也不能把
+   订阅改成内核解析不了的坏 YAML。 */
+let is_yaml = false;
+for (let line in split(replace(text, /\r/g, ''), '\n')) {
+	const t = trim(line);
+	if (match(t, /^(proxies|proxy-groups)\s*:/)) {
+		is_yaml = true;
+		break;
+	}
+}
+if (is_yaml) {
+	print(b64enc(replace(text, /\r/g, '')));
+	exit(0);
+}
+
 /* 关键词：按行读，管道串也拆成多个 */
 let keywords = [];
 const kw_raw = readfile(kw_file) || '';

@@ -1285,8 +1285,8 @@ return view.extend({
 		so.default = so.enabled;
 		so.rmempty = false;
 
-		so = ss.option(form.Flag, 'quic_reject', _('拒绝 QUIC'),
-			_('拒绝 QUIC，强制客户端回退 TCP。'));
+		so = ss.option(form.Flag, 'quic_reject', _('Reject QUIC'),
+			_('Reject QUIC and force clients to fall back to TCP.'));
 		so.default = so.enabled;
 		so.rmempty = false;
 
@@ -2610,13 +2610,13 @@ return view.extend({
 		o.depends('routing_mode', 'custom');
 
 		ss = o.subsection;
-		so = ss.option(form.Flag, 'lan_system_dns', _('.lan 走系统 DNS'),
-			_('把 .lan 查询交给系统解析器（dnsmasq），不送往代理 DNS。'));
+		so = ss.option(form.Flag, 'lan_system_dns', _('.lan via system DNS'),
+			_('Send .lan queries to the system resolver (dnsmasq) instead of the proxy DNS.'));
 		so.default = so.enabled;
 		so.rmempty = false;
 
-		so = ss.option(form.Flag, 'tcp53_hijack', _('劫持 TCP/53 DNS'),
-			_('把 TCP 53 端口的 DNS 查询重定向到内置 DNS。'));
+		so = ss.option(form.Flag, 'tcp53_hijack', _('Hijack TCP/53 DNS'),
+			_('Redirect DNS queries on TCP port 53 to the built-in DNS.'));
 		so.default = so.enabled;
 		so.rmempty = false;
 

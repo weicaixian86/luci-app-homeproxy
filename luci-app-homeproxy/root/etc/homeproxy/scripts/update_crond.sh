@@ -42,7 +42,9 @@ log "==== 定时任务开始：内置资源 + 订阅（cron）===="
 # 手动按钮和 cron，日志里就只能含糊地写「更新开始」。文件用 trap 兜底删除，
 # 脚本被中断也不会留下过期标记把下一次手动更新标错。
 printf '%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$RUN_DIR/schedule-run" 2>/dev/null
-trap 'rm -f "$RUN_DIR/schedule-run" 2>/dev/null' EXIT INT TERM
+trap 'rm -f "$RUN_DIR/schedule-run" 2>/dev/null' EXIT
+trap 'rm -f "$RUN_DIR/schedule-run" 2>/dev/null; exit 130' INT
+trap 'rm -f "$RUN_DIR/schedule-run" 2>/dev/null; exit 143' TERM
 
 for i in "china_ip4" "china_ip6" "gfw_list" "china_list"; do
 	log "更新内置资源：$i"

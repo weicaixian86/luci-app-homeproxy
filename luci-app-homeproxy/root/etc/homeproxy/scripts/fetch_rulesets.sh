@@ -671,7 +671,9 @@ elif ! lock_acquire 0; then
 	exit 75
 fi
 
-trap 'lock_release' EXIT INT TERM
+trap 'lock_release' EXIT
+trap 'lock_release; exit 130' INT
+trap 'lock_release; exit 143' TERM
 
 # 下载磁盘空间预检：规则集虽单条不大，但一次性拉取 N 条仍需要余量。
 # 可用空间拿不到（df 缺失）时放行，不阻断下载。

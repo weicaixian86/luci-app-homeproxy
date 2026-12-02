@@ -259,17 +259,50 @@ function api_secret() {
 	return trim(uci.get('homeproxy', 'clash_api', 'secret') || '');
 }
 
+/* 把敏感头写进 0600 临时 curl 配置，避免 secret 出现在 curl/sh 的 argv
+   （本机任意用户都能通过 ps 看到）。配置由 mktemp 创建后立即收紧权限。 */
+function api_config(sec, content_type) {
+	const fd = popen('umask 077; mktemp ' + shellQuote(RUN_DIR + '/score_api.XXXXXX') + ' 2>/dev/null');
+	if (!fd)
+		return null;
+	const path = trim(fd.read('line') || '');
+	fd.close();
+	if (isEmpty(path))
+		return null;
+
+	let auth = 'Authorization: Bearer ' + sec;
+	auth = replace(auth, /[\r\n]/g, '');
+	auth = replace(auth, /\\/g, '\\\\');
+	auth = replace(auth, /"/g, '\\"');
+
+	let cfg = sprintf('header = "%s"\n', auth);
+	if (!isEmpty(content_type)) {
+		let value = replace(content_type, /[\r\n]/g, '');
+		value = replace(value, /\\/g, '\\\\');
+		value = replace(value, /"/g, '\\"');
+		cfg = cfg + sprintf('header = "%s"\n', value);
+	}
+	writefile(path, cfg);
+	return path;
+}
+
 function api_get(path) {
 	const sec = api_secret();
-	const fd = popen(sprintf('curl -s -m 8 -H %s %s 2>/dev/null',
-		shellQuote('Authorization: Bearer ' + sec),
-		shellQuote('http://127.0.0.1:9095' + path)));
-	if (!fd)
+	const cfg = api_config(sec, null);
+	if (!cfg)
 		return '';
+	const fd = popen(sprintf('curl -s -m 8 --config %s %s 2>/dev/null',
+		shellQuote(cfg),
+		shellQuote('http://127.0.0.1:9095' + path)));
+	if (!fd) {
+		system('rm -f ' + shellQuote(cfg));
+		return '';
+	}
 	let out = '';
 	for (let line = fd.read('line'); length(line); line = fd.read('line'))
 		out = out + line;
 	fd.close();
+	system('rm -f ' + shellQuote(cfg));
 	return out;
 }
 
@@ -277,12 +310,16 @@ function api_put(path, body) {
 	const sec = api_secret();
 	const tmp = RUN_DIR + '/score_put.json';
 	writefile(tmp, sprintf('%J\n', body));
-	const rc = system(sprintf('curl -s -o /dev/null -m 8 -X PUT -H %s -H %s --data-binary @%s %s',
-		shellQuote('Authorization: Bearer ' + sec),
-		shellQuote('Content-Type: application/json'),
+	const cfg = api_config(sec, 'Content-Type: application/json');
+	if (!cfg) {
+		system('rm -f ' + shellQuote(tmp));
+		return 1;
+	}
+	const rc = system(sprintf('curl -s -o /dev/null -m 8 -X PUT --config %s --data-binary @%s %s',
+		shellQuote(cfg),
 		shellQuote(tmp),
 		shellQuote('http://127.0.0.1:9095' + path)));
-	system('rm -f ' + shellQuote(tmp));
+	system('rm -f ' + shellQuote(cfg) + ' ' + shellQuote(tmp));
 	return rc;
 }
 

@@ -96,6 +96,25 @@ function httpClient() {
 	return null;
 }
 
+/* 敏感请求头不能直接进 curl/wget 的 argv（本机用户 ps 就能看到 secret）。
+   写进 0600 临时文件：curl 用 `--header @file`，wget 用 WGETRC；两者都只把
+   文件路径放进命令行。调用命令末尾追加 rm，正常/失败退出都会清掉。 */
+function writeHeaderFile(header, client_kind) {
+	const fd = popen('umask 077; mktemp /tmp/homeproxy-api.XXXXXX 2>/dev/null');
+	if (!fd)
+		return null;
+	const path = trim(fd.read('line') || '');
+	fd.close();
+	if (isEmpty(path))
+		return null;
+
+	const content = client_kind === 'wget'
+		? sprintf('header = %s\n', header)
+		: sprintf('%s\n', header);
+	writefile(path, content);
+	return path;
+}
+
 function httpCommand(url, timeout, header, post) {
 	const client = httpClient();
 
@@ -103,20 +122,32 @@ function httpCommand(url, timeout, header, post) {
 		return null;
 
 	const t = timeout || 10;
-	const auth = header ? sprintf('--header %s ', shellquote(header)) : '';
+	let auth = '', env = '', cleanup = '';
+	if (header) {
+		const hf = writeHeaderFile(header, client.kind);
+		if (hf) {
+			if (client.kind === 'curl')
+				auth = sprintf('--header @%s ', shellquote(hf));
+			else
+				env = sprintf('WGETRC=%s ', shellquote(hf));
+			cleanup = '; rm -f ' + shellquote(hf);
+		} else {
+			auth = sprintf('--header %s ', shellquote(header));
+		}
+	}
 
 	if (client.kind === 'curl')
 		/* 不加 -f：Clash API 在 4xx/5xx 时也会返回带 message 的 JSON，
 		   这正是上层用来区分「超时 / 无效 outbound / 未知错误」的依据。 */
-		return sprintf(`%s -sS --connect-timeout 5 --max-time %d %s%s%s 2>"/dev/null"`,
+		return sprintf(`%s -sS --connect-timeout 5 --max-time %d %s%s%s 2>"/dev/null"%s`,
 			client.path, t, auth,
 			post ? "--request POST --data '' " : '',
-			shellquote(url));
+			shellquote(url), cleanup);
 
-	return sprintf(`%s -qO- -T %d %s%s%s 2>"/dev/null"`,
-		client.path, t, auth,
+	return sprintf(`%s%s -qO- -T %d %s%s%s 2>"/dev/null"%s`,
+		env, client.path, t, auth,
 		post ? "--post-data='' " : '',
-		shellquote(url));
+		shellquote(url), cleanup);
 }
 
 function clashAPIRequest(api, method, path, timeout) {
@@ -2808,16 +2839,9 @@ const methods = {
 			/* 通过 Clash API 读各组的成员与当前选中 */
 			let proxies = null;
 			try {
-				const sec = trim(uci.get('homeproxy', 'clash_api', 'secret') || '');
-				const fd = popen(sprintf('curl -s -m 6 -H %s %s 2>/dev/null',
-					shellquote('Authorization: Bearer ' + sec),
-					shellquote('http://127.0.0.1:9095/proxies')));
-				if (fd) {
-					let buf = '';
-					for (let line = fd.read('line'); length(line); line = fd.read('line'))
-						buf += line;
-					fd.close();
-					const pd = json(buf);
+				const payload = clashAPIRequest(getClashAPIConfig(uci), 'GET', '/proxies', 6);
+				if (payload) {
+					const pd = json(payload);
 					if (type(pd) === 'object') proxies = pd.proxies;
 				}
 			} catch (e) { proxies = null; }
@@ -2941,13 +2965,13 @@ const methods = {
 				if (cfg.node === 'score' && cfg.enabled !== '0' && cfg.label != null && cfg.label !== '')
 					push(score_tags, cfg.label);
 			});
-			const sec = trim(uci.get('homeproxy', 'clash_api', 'secret') || '');
 			let proxies = null;
 			try {
-				const fd = popen(sprintf('curl -s -m 6 -H %s %s 2>/dev/null',
-					shellquote('Authorization: Bearer ' + sec),
-					shellquote('http://127.0.0.1:9095/proxies')));
-				if (fd) { let buf = ''; for (let line = fd.read('line'); length(line); line = fd.read('line')) buf += line; fd.close(); const pd = json(buf); if (type(pd) === 'object') proxies = pd.proxies; }
+				const payload = clashAPIRequest(getClashAPIConfig(uci), 'GET', '/proxies', 6);
+				if (payload) {
+					const pd = json(payload);
+					if (type(pd) === 'object') proxies = pd.proxies;
+				}
 			} catch (e) {}
 
 			const p = proxies ? proxies[tag] : null;

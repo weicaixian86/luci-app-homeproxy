@@ -560,6 +560,22 @@ function parse_mihomo_proxy(proxy) {
 	case 'ssr':
 		log(sprintf('Skipping unsupported ssr node: %s.', proxy.name || proxy.server));
 		return null;
+	case 'shadowtls':
+		config = {
+			label: proxy.name,
+			type: 'shadowtls',
+			address: proxy.server,
+			port: to_string(proxy.port),
+			password: proxy.password,
+			shadowtls_version: to_string(proxy.version || proxy['shadow-tls-version'] || 1),
+			tls: '1',
+			tls_sni,
+			tls_alpn: normalize_alpn(proxy.alpn),
+			tls_insecure,
+			tls_utls: sing_features.with_utls ? tls_fingerprint : null,
+			tcp_fast_open: (proxy.tfo === true) ? '1' : null
+		};
+		break;
 	case 'socks5':
 	case 'socks':
 	case 'socks4':
@@ -864,6 +880,17 @@ function parse_sing_box_outbound(outbound) {
 			shadowsocks_plugin_opts: outbound.plugin_opts
 		};
 		break;
+	case 'shadowtls':
+		config = {
+			label: outbound.tag,
+			type: 'shadowtls',
+			address: outbound.server,
+			port,
+			password: outbound.password,
+			shadowtls_version: to_string(outbound.version || 1),
+			tls: '1'
+		};
+		break;
 	case 'hysteria':
 		config = {
 			label: outbound.tag,
@@ -1102,6 +1129,7 @@ function parse_uri(uri) {
 		case 'socks':
 		case 'socks4':
 		case 'socks4a':
+		case 'socks5':
 		case 'socsk5':
 		case 'socks5h':
 			url = parseURL('http://' + uri[1]) || {};
@@ -1113,7 +1141,7 @@ function parse_uri(uri) {
 				port: url.port,
 				username: url.username ? urldecode(url.username) : null,
 				password: url.password ? urldecode(url.password) : null,
-				socks_version: (match(uri[0], /4/)) ? '4' : '5'
+				socks_version: (uri[0] === 'socks4a') ? '4a' : ((match(uri[0], /4/)) ? '4' : '5')
 			};
 
 			break;
@@ -1772,7 +1800,7 @@ function fetch_with_dns_retry(url, ua, proxy) {
 		return response;
 
 	log(sprintf('Transient failure for %s (%s: %s), retrying once in 1s.',
-		url, reason, describe_fetch_failure(response)));
+		url_log_label(url), reason, describe_fetch_failure(response)));
 
 	system('sleep 1');
 
@@ -1780,9 +1808,9 @@ function fetch_with_dns_retry(url, ua, proxy) {
 
 	if (isEmpty(retried?.body))
 		log(sprintf('Retry after transient failure failed for %s (%s).',
-			url, describe_fetch_failure(retried)));
+			url_log_label(url), describe_fetch_failure(retried)));
 	else
-		log(sprintf('Retry after transient failure succeeded for %s.', url));
+		log(sprintf('Retry after transient failure succeeded for %s.', url_log_label(url)));
 
 	return retried;
 }
@@ -1805,9 +1833,9 @@ function fetch_subscription(url, ua) {
 			proxied.via_proxy = true;
 
 		if (isEmpty(proxied?.body))
-			log(sprintf('Proxy fetch failed for %s (%s).', url, describe_fetch_failure(proxied)));
+			log(sprintf('Proxy fetch failed for %s (%s).', url_log_label(url), describe_fetch_failure(proxied)));
 		else
-			log(sprintf('Fetched %s via %s.', url, proxy_url));
+			log(sprintf('Fetched %s via %s.', url_log_label(url), proxy_url));
 
 		return proxied;
 	}
@@ -1856,6 +1884,12 @@ function url_host_part(url) {
 	host = replace(host, /^[^@]*@/, '');
 	host = replace(host, /[\/?#].*$/, '');
 	return host;
+}
+
+/* 日志里只保留主机名 + URL 指纹，绝不写完整订阅地址（含 token/查询参数）。 */
+function url_log_label(url) {
+	const clean = replace(url, /#.*$/, '');
+	return sprintf('%s#%s', url_host_part(clean), substr(md5(clean), 0, 8));
 }
 
 /*
@@ -2051,7 +2085,7 @@ function main() {
 				? (proxy_url ? 'throttled by airport (429)' : 'direct-only, throttled by airport (429)')
 				: (proxy_url ? 'proxy-only mode' : 'direct-only mode');
 
-			log(sprintf('Failed to fetch resources from %s (%s%s).', url,
+			log(sprintf('Failed to fetch resources from %s (%s%s).', url_log_label(url),
 				length(hops) ? hops + ': ' : '', why));
 			failed_groups[groupHash] = true;
 			failed++;
@@ -2061,7 +2095,7 @@ function main() {
 		/* 正文超过采集上限（16 MiB）时会被截断：必须显式告警，否则用户只
 		   看到「节点少了」，却不知道是响应太大而不是订阅本身的问题。 */
 		if (response.truncated)
-			log(sprintf('Warning: the response from %s exceeded the 16 MiB limit and was truncated; the node list may be incomplete.', url));
+			log(sprintf('Warning: the response from %s exceeded the 16 MiB limit and was truncated; the node list may be incomplete.', url_log_label(url)));
 
 		/* 默认格式（base64 / YAML）常常比 sing-box 专用格式少一批节点。
 		   开关打开时按需补抓一次带 ?flag=singbox 的正文，只有**解析出的节点
@@ -2086,7 +2120,7 @@ function main() {
 				try {
 					config = parse_uri(node);
 				} catch (e) {
-					log(sprintf('Skipping unparsable node entry in %s: %s', url, trim(sprintf('%s', e))));
+					log(sprintf('Skipping unparsable node entry in %s: %s', url_log_label(url), trim(sprintf('%s', e))));
 					config = null;
 				}
 			}
@@ -2131,11 +2165,11 @@ function main() {
 		   掉了」。为排查服务，不要删。 */
 		let type_parts = [];
 		map(keys(type_tally), (t) => push(type_parts, sprintf('%s=%d', t, type_tally[t])));
-		log(sprintf('Node types from %s: %s.', url, length(type_parts) ? join(' ', type_parts) : 'none'));
+		log(sprintf('Node types from %s: %s.', url_log_label(url), length(type_parts) ? join(' ', type_parts) : 'none'));
 
 		/* 安全降级必须留痕：这些节点的证书 sing-box 验不了（旧式 CN），只能不验。 */
 		if (pinned_node_count > 0)
-			log(sprintf('%d node(s) in %s carry pinSHA256: their certificate cannot be checked by sing-box (legacy CN), certificate verification is disabled for them.', pinned_node_count, url));
+			log(sprintf('%d node(s) in %s carry pinSHA256: their certificate cannot be checked by sing-box (legacy CN), certificate verification is disabled for them.', pinned_node_count, url_log_label(url)));
 
 		/* 需要 QUIC 的节点被跳过的原因只有一个：内核不支持，或者内核根本没装
 		   （features 读不到任何 tag）。这里一次说清，不再每个节点写两行 ——
@@ -2152,7 +2186,7 @@ function main() {
 		}
 
 		if (count == 0) {
-			log(sprintf('No valid node found in %s.', url));
+			log(sprintf('No valid node found in %s.', url_log_label(url)));
 			failed_groups[groupHash] = true;
 			failed++;
 		}
@@ -2210,7 +2244,7 @@ function main() {
 			write_provider_seed(groupHash, res, subscription_info);
 			uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', subscription_info));
 
-			log(sprintf('Successfully fetched %s nodes of total %s from %s.', count, length(nodes), url));
+			log(sprintf('Successfully fetched %s nodes of total %s from %s.', count, length(nodes), url_log_label(url)));
 			succeeded++;
 		}
 	}

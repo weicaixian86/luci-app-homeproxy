@@ -64,9 +64,8 @@ validate_file() {
 	[ -f "$src" ] || { printf '文件不存在\n'; return 1; }
 	[ -s "$src" ] || { printf '文件是空的\n'; return 1; }
 
-	tmpdir="/tmp/homeproxy_profile_check.$$"
-	rm -rf "$tmpdir"
-	mkdir -p "$tmpdir" || { printf '无法创建校验临时目录\n'; return 1; }
+	tmpdir="$(umask 077; mktemp -d /tmp/homeproxy_profile_check.XXXXXX 2>/dev/null)"
+	[ -n "$tmpdir" ] || { printf '无法创建校验临时目录\n'; return 1; }
 	cp "$src" "$tmpdir/homeproxy" 2>/dev/null || { rm -rf "$tmpdir"; printf '无法读取配置文件\n'; return 1; }
 
 	# 不能用 `uci -q`：-q 会把解析错误一起吞掉，只剩一句「格式错误」。
@@ -144,6 +143,10 @@ switch)
 	# marker 让 start_service 里的 sync 在这段时间内让路（见文件头注释）。
 	mkdir -p "${SWITCH_MARKER%/*}" 2>/dev/null
 	: > "$SWITCH_MARKER" 2>/dev/null
+	# 任何退出/中断路径都清掉 marker，否则 sync 会一直以为切换未完成。
+	trap 'rm -f "$SWITCH_MARKER"' EXIT
+	trap 'rm -f "$SWITCH_MARKER"; exit 130' INT
+	trap 'rm -f "$SWITCH_MARKER"; exit 143' TERM
 
 	# 先换 active、再写 state：反过来的话，「state 已指新文件、active 还是旧的」
 	# 那一刻若恰好有 start 进来，sync 会把旧 active 反向写回新 profile。

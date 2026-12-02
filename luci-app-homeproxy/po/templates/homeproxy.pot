@@ -4464,3 +4464,27 @@ msgstr ""
 
 msgid "Cannot reach the management API. Please retry later."
 msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1288
+msgid "Reject QUIC"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1289
+msgid "Reject QUIC and force clients to fall back to TCP."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2613
+msgid ".lan via system DNS"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2614
+msgid "Send .lan queries to the system resolver (dnsmasq) instead of the proxy DNS."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2618
+msgid "Hijack TCP/53 DNS"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2619
+msgid "Redirect DNS queries on TCP port 53 to the built-in DNS."
+msgstr ""

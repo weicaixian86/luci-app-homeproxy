@@ -1052,7 +1052,7 @@ if [ -f "$GUARD" ]; then
 	GC="$WORK/guard"; rm -rf "$GC"; mkdir -p "$GC"
 	printf "config homeproxy 'config'\n\toption main_node 'n1'\n\nconfig node 'n1'\n\toption type 'vless'\n" >"$GC/good"
 	printf "config homeproxy 'config'\n\toption main_node 'n1'\n" >"$GC/default"
-	gc() { env HP_CONFIG="$GC/homeproxy" HP_CONFIG_BAK="$GC/config.uci.bak" HP_LOG="$GC/log" sh "$GUARD" "$1"; }
+	gc() { HP_CONFIG="$GC/homeproxy" HP_CONFIG_BAK="$GC/config.uci.bak" HP_LOG="$GC/log" sh "$GUARD" "$1"; }
 
 	cp "$GC/good" "$GC/homeproxy"
 	gc backup
@@ -1921,7 +1921,7 @@ fi
 # 抓到（exp1 改成 LOCK_DIR 后仍然 ALL PASSED）。
 RES_CLEANUP=$(sed -n '/^cleanup() {/,/^}/p' "$RES_SH")
 if printf '%s\n' "$RES_CLEANUP" | grep -qF 'if [ -n "$LOCK_HELD" ]' \
-   && ! printf '%s\n' "$RES_CLEANUP" | grep -qF '-n "$LOCK_DIR"'; then
+   && ! printf '%s\n' "$RES_CLEANUP" | grep -qF -- '-n "$LOCK_DIR"'; then
 	ok "the resource update lock is only released by the process that actually took it"
 else
 	bad "the losing side of the resource lock deletes the winner's lock on exit (mutual exclusion collapses: two updates run at once and one reports 'Update failed.')"
@@ -2559,7 +2559,7 @@ fi
 
 # ucode 的 `for (x in array)` 遍历元素而非下标：写成 lines[i] 会拿到 null，
 # 导致 helper 永远返回 null、上面那行永不生效（实测踩过）。
-if ! grep -q 'lines\[i\]' "$GC"; then
+if ! awk '/function default_route_interface/{f=1} f{print} f&&/^}/{exit}' "$GC" | grep -q 'lines\[i\]'; then
 	ok "default_route_interface iterates array values (ucode for-in yields elements)"
 else
 	bad "default_route_interface uses lines[i]: in ucode that is null, the helper never matches"
@@ -4818,6 +4818,25 @@ if awk '/ensure_outbound_refs\(config\);/{f=1} /writefile\(RUN_DIR \+ .\/sing-bo
 	ok "the repair runs before the config is written to /var/run"
 else
 	bad "the repair runs after the config was already written"
+fi
+
+# 订阅分享链接：socks5:// 是标准写法，不能只认 socks5h://；socks4a 也不能被
+# 归成 socks4（生成器会按 4 而不是 4a 下发）。
+if grep -q "case 'socks5':" "$SUB_UC" \
+   && grep -q "uri\[0\] === 'socks4a'" "$SUB_UC"; then
+	ok "standard socks5:// links parse, and socks4a keeps its 4a version"
+else
+	bad "socks5:// is not recognized or socks4a is downgraded to socks4"
+fi
+
+# ShadowTLS 是节点页已有的类型，订阅解析也必须覆盖 Clash/Mihomo 和 sing-box
+# 两种来源；否则机场下发的 ShadowTLS 节点会被静默丢弃。
+if [ "$(grep -c "case 'shadowtls':" "$SUB_UC")" -ge 2 ] \
+   && grep -q "shadowtls_version: to_string(proxy.version || proxy\['shadow-tls-version'\] || 1)" "$SUB_UC" \
+   && grep -q "shadowtls_version: to_string(outbound.version || 1)" "$SUB_UC"; then
+	ok "ShadowTLS nodes import from both Clash/Mihomo and sing-box JSON"
+else
+	bad "ShadowTLS nodes are still dropped by the subscription parser"
 fi
 
 

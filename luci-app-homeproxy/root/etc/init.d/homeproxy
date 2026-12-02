@@ -535,6 +535,19 @@ ensure_panel_worker() {
 	base_url="http://127.0.0.1:${port}"
 	tmp="/tmp/homeproxy_panel_upgrade.res"
 
+	# Secret 不能进 curl/wget 的 argv（同机用户 ps 可见）。放进 0700 临时目录，
+	# curl 用 --header @file，wget 用 WGETRC；本函数在后台子 shell 里运行，
+	# EXIT trap 只影响该子 shell。
+	api_tmp_dir=""
+	if [ -n "$secret" ]; then
+		api_tmp_dir="$(umask 077; mktemp -d /tmp/homeproxy_api.XXXXXX 2>/dev/null)"
+		if [ -n "$api_tmp_dir" ]; then
+			(umask 077; printf '%s\n' "Authorization: Bearer ${secret}" > "$api_tmp_dir/header") 2>/dev/null
+			(umask 077; printf 'header = %s\n' "Authorization: Bearer ${secret}" > "$api_tmp_dir/wgetrc") 2>/dev/null
+			trap 'rm -rf "$api_tmp_dir"' EXIT
+		fi
+	fi
+
 	# Wait for the core's clash API to come up (procd launches it asynchronously).
 	#
 	# 300 tries (~10 min), not 30/90: on startup the core initialises its
@@ -558,12 +571,17 @@ ensure_panel_worker() {
 	# 全部静默失败，日志只会显示「clash API 未就绪」，看不出是缺下载器。
 	api_get() {		# api_get <url> <timeout>
 		if command -v curl >/dev/null 2>&1; then
-			if [ -n "$secret" ]; then
+			if [ -n "$secret" ] && [ -f "$api_tmp_dir/header" ]; then
+				curl -fsS --connect-timeout 5 --max-time "$2" \
+					--header @"$api_tmp_dir/header" "$1" 2>/dev/null
+			elif [ -n "$secret" ]; then
 				curl -fsS --connect-timeout 5 --max-time "$2" \
 					-H "Authorization: Bearer ${secret}" "$1" 2>/dev/null
 			else
 				curl -fsS --connect-timeout 5 --max-time "$2" "$1" 2>/dev/null
 			fi
+		elif [ -n "$secret" ] && [ -f "$api_tmp_dir/wgetrc" ]; then
+			WGETRC="$api_tmp_dir/wgetrc" wget -qO- -T "$2" "$1" 2>/dev/null
 		elif [ -n "$secret" ]; then
 			wget -qO- -T "$2" --header "Authorization: Bearer ${secret}" "$1" 2>/dev/null
 		else
@@ -575,12 +593,17 @@ ensure_panel_worker() {
 		# 这里刻意不加 -f：失败时内核返回 {"error":"..."} 的 JSON，正是下面
 		# 用来给用户看具体原因的来源；-f 会把响应体丢掉，只剩一句笼统失败。
 		if command -v curl >/dev/null 2>&1; then
-			if [ -n "$secret" ]; then
+			if [ -n "$secret" ] && [ -f "$api_tmp_dir/header" ]; then
+				curl -sS --connect-timeout 5 --max-time "$2" -X POST --data '' \
+					--header @"$api_tmp_dir/header" "$1" 2>/dev/null
+			elif [ -n "$secret" ]; then
 				curl -sS --connect-timeout 5 --max-time "$2" -X POST --data '' \
 					-H "Authorization: Bearer ${secret}" "$1" 2>/dev/null
 			else
 				curl -sS --connect-timeout 5 --max-time "$2" -X POST --data '' "$1" 2>/dev/null
 			fi
+		elif [ -n "$secret" ] && [ -f "$api_tmp_dir/wgetrc" ]; then
+			WGETRC="$api_tmp_dir/wgetrc" wget -qO- -T "$2" --post-data='' "$1" 2>/dev/null
 		elif [ -n "$secret" ]; then
 			wget -qO- -T "$2" --post-data='' --header "Authorization: Bearer ${secret}" "$1" 2>/dev/null
 		else

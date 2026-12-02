@@ -27,10 +27,6 @@ if command -v apk >/dev/null 2>&1; then
   PKG_INSTALL="apk add --allow-untrusted"
   PKG_REMOVE="apk del"
 elif command -v opkg >/dev/null 2>&1; then
-  PKG=opkg
-  PKG_INSTALL="opkg install"
-  PKG_REMOVE="opkg remove"
-elif command -v opkg >/dev/null 2>&1; then
   echo ":: 错误：检测到 opkg（OpenWrt 24.10 及更早）。本版本已不再提供 .ipk 安装包。"
   echo "   eBPF 透明代理需要 Linux 6.6+ 且内核带 with_ebpf，24.10 内核过低，装上也启用不了。"
   echo "   请升级到 OpenWrt 25.12（apk）后再安装。"
@@ -56,8 +52,8 @@ case "$PKG" in
 esac
 PKG_FILE=""
 if [ -n "$PKG_EXT" ]; then
-  # 兼容 luci-app-homeproxy_<版本>-all.ipk / 不带版本号的旧命名
-  PKG_FILE="$(ls ./luci-app-homeproxy*.${PKG_EXT} 2>/dev/null | head -n1)"
+  # 多个版本共存时取最新（按 mtime；BusyBox 的 sort 没有 -V）
+  PKG_FILE="$(ls -1t ./luci-app-homeproxy*.${PKG_EXT} 2>/dev/null | head -n1)"
 fi
 if [ -z "$PKG_FILE" ]; then
   echo ":: 错误：当前目录缺少 luci-app-homeproxy*.${PKG_EXT}"
@@ -67,8 +63,9 @@ fi
 # 已安装则先卸载（apk 默认保留 conffiles，配置不丢），保证可重复执行=升级
 $PKG_REMOVE luci-app-homeproxy 2>/dev/null || true
 if ! $PKG_INSTALL "$PKG_FILE"; then
-  echo ":: 警告：luci 安装失败（多半是软件源不可用或依赖缺失）。"
-  echo "   请确认 apk 源可用后重试；内核仍会照常部署，但 LuCI 页面可能缺失。"
+  echo ":: 错误：luci 安装失败（多半是软件源不可用或依赖缺失）。"
+  echo "   请确认 apk 源可用后重试；本次未部署内核，避免出现半安装状态。"
+  exit 1
 fi
 
 # ---- 4. 部署打补丁的 sing-box 内核 ------------------------------------------

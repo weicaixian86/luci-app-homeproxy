@@ -19,6 +19,9 @@ import sys
 
 IMPORT_RE = re.compile(r"^\s*import\b")
 IMPORT_END_RE = re.compile(r"\bfrom\s+['\"][^'\"]*['\"]\s*;?\s*$")
+# ucode supports `export const/function/...`; Node's script parser does not.
+# Strip only the keyword, leaving the declaration (not `export default`).
+EXPORT_DECL_RE = re.compile(r"^(\s*)export\s+(?=(?:const|let|var|function|class)\b)")
 
 
 def wrap(src):
@@ -54,6 +57,7 @@ def wrap(src):
             continue
         if line.strip() in ("'use strict';", '"use strict";'):
             continue
+        line = EXPORT_DECL_RE.sub(r'\1', line)
         out.append(line)
     return 'function __ucode_wrap() {\n' + '\n'.join(out) + '\n}\n'
 

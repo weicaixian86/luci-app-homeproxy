@@ -131,7 +131,16 @@ check_list_update() {
 	# （--connect-timeout 20 / --speed-limit 6144 --speed-time 60）。
 	# --http1.1 同 fetch_rulesets.sh：musl 上 HTTP/2 偶发握手失败。
 	local API_RESP API_REASON API_SNIP
-	API_RESP=$(curl -sL --http1.1 --connect-timeout 10 --max-time 30 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "https://api.github.com/repos/$REPO_NAME/releases/latest" 2>"/dev/null")
+	# Token 不能进 curl 的 argv（ps 可见）。curl 支持 `-H @-` 从 stdin 读头，
+	# 这里用 printf 内建把 Authorization 头喂进去；没有 token 时走普通请求。
+	if [ -n "$GITHUB_TOKEN" ]; then
+		API_RESP=$(printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" | \
+			curl -sL --http1.1 --connect-timeout 10 --max-time 30 -H @- \
+			"https://api.github.com/repos/$REPO_NAME/releases/latest" 2>"/dev/null")
+	else
+		API_RESP=$(curl -sL --http1.1 --connect-timeout 10 --max-time 30 \
+			"https://api.github.com/repos/$REPO_NAME/releases/latest" 2>"/dev/null")
+	fi
 	local NEW_VER=$(printf '%s' "$API_RESP" | jsonfilter -e "@.tag_name")
 	if [ -z "$NEW_VER" ]; then
 		API_REASON=$(printf '%s' "$API_RESP" | jsonfilter -e "@.message" 2>"/dev/null")
@@ -168,7 +177,7 @@ check_list_update() {
 	# 用 `<list>.<repo_file>` 做前缀，四个 type 各自独立，互不干扰。
 	local TMP_FILE="$RUN_DIR/$LIST_FILE.${REPO_FILE}"
 
-	if ! curl -sL --http1.1 --connect-timeout 20 --max-time 120 \
+	if ! curl -fsSL --http1.1 --connect-timeout 20 --max-time 120 \
 			--speed-limit 6144 --speed-time 60 \
 			-o "$TMP_FILE" "https://cdn.jsdelivr.net/gh/$REPO_NAME@$REPO_BRANCH/$REPO_FILE" \
 		|| [ ! -s "$TMP_FILE" ]; then
@@ -178,8 +187,21 @@ check_list_update() {
 		return 1
 	fi
 
-	mv -f "$TMP_FILE" "$RESOURCES_DIR/$LIST_FILE.${REPO_FILE##*.}"
-	echo -e "$NEW_VER" > "$RESOURCES_DIR/$LIST_FILE.ver"
+	local TARGET="$RESOURCES_DIR/$LIST_FILE.${REPO_FILE##*.}"
+	local VER_FILE="$RESOURCES_DIR/$LIST_FILE.ver"
+	local VER_TMP="$VER_FILE.tmp"
+	if ! mv -f "$TMP_FILE" "$TARGET"; then
+		rm -f "$TMP_FILE"
+		log "[$(to_upper "$LIST_FILE")] Update failed: cannot replace $TARGET."
+
+		return 1
+	fi
+	if ! printf '%s\n' "$NEW_VER" > "$VER_TMP" || ! mv -f "$VER_TMP" "$VER_FILE"; then
+		rm -f "$VER_TMP"
+		log "[$(to_upper "$LIST_FILE")] Update failed: cannot record version $NEW_VER."
+
+		return 1
+	fi
 	# 权限必须显式归一到 644。rpcd 的 umask 是 0077（/proc/<rpcd pid>/status
 	# 实测 `Umask: 0077`），它派生的 shell 里 curl 建出来的临时文件是 0600，
 	# `mv` 之后这个模式就跟着落到了 resources/*.txt 上；而安装基线（包内

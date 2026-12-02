@@ -57,12 +57,24 @@ config_list_foreach subscription subscription_url handle_url
 # 里面设置的 LAST_UI 不会传回父 shell。改为写固定文件，调用方从文件读。
 FETCH_BODY="$RUN_DIR/mirror-body.$$"
 FETCH_UI="$RUN_DIR/mirror-ui.$$"
+CURRENT_TMP=""
+cleanup() {
+	rm -f "$FETCH_BODY" "$FETCH_UI" "$CURRENT_TMP" \
+		"$RUN_DIR/mirror-hdr.$$" "$RUN_DIR/mirror-kw.$$" \
+		"$RUN_DIR/mirror-subinfo.$$" \
+		"$MIRROR_DIR"/*.$$.tmp "$HP_DIR"/*.$$.tmp \
+		"$HP_DIR/providers"/*.$$.tmp "$HP_DIR/providers-local"/*.$$.tmp \
+		2>/dev/null
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fetch_sub() {
 	local u="$1" hdr="$RUN_DIR/mirror-hdr.$$"
 	: > "$FETCH_BODY"; : > "$FETCH_UI"
-	curl -sS -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+	curl -fsSL -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
 	if [ ! -s "$FETCH_BODY" ]; then
-		curl -sS -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+		curl -fsSL -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
 	fi
 	if [ -s "$FETCH_BODY" ]; then
 		# 从响应头提取 subscription-userinfo（去掉 CR）写到文件
@@ -156,9 +168,15 @@ if (j && (j.total || j.download || j.expire))
 
 	if [ -z "$b64" ]; then
 		log "$hash: ucode 过滤助手无输出，原样透传不过滤。"
-		{ [ -n "$ui" ] && printf '%s\n' "$ui"; printf '%s\n' "$body"; } > "$mirror.tmp" 2>/dev/null
-		mv "$mirror.tmp" "$mirror" 2>/dev/null
-		chmod 644 "$mirror" 2>/dev/null
+		CURRENT_TMP="$mirror.$$.tmp"
+		{ [ -n "$ui" ] && printf '%s\n' "$ui"; printf '%s\n' "$body"; } > "$mirror.$$.tmp" 2>/dev/null
+		if ! mv "$mirror.$$.tmp" "$mirror" 2>/dev/null; then
+			log "$hash: 无法写入镜像 $mirror，保留旧文件。"
+			rm -f "$mirror.$$.tmp" 2>/dev/null
+			continue
+		fi
+		chmod 644 "$mirror" 2>/dev/null || log "$hash: 警告：无法把镜像权限设为 644。"
+		CURRENT_TMP=""
 		continue
 	fi
 
@@ -167,36 +185,64 @@ if (j && (j.total || j.download || j.expire))
 	#   ② providers/<hash>.sub —— provider 的 initial_path 缓存。内核启动优先
 	#      读缓存，若这里还是旧的未过滤内容，垃圾节点就会直达面板；同时缓存
 	#      首行的 userinfo 是面板流量/到期的唯一来源，必须保留。
+	CURRENT_TMP="$mirror.$$.tmp"
 	{
 		[ -n "$ui" ] && printf '%s\n' "$ui"
 		printf '%s\n' "$b64"
-	} > "$mirror.tmp" 2>/dev/null
-	mv "$mirror.tmp" "$mirror" 2>/dev/null
-	chmod 644 "$mirror" 2>/dev/null
+	} > "$mirror.$$.tmp" 2>/dev/null
+	if ! mv "$mirror.$$.tmp" "$mirror" 2>/dev/null; then
+		log "$hash: 无法写入镜像 $mirror，保留旧文件。"
+		rm -f "$mirror.$$.tmp" 2>/dev/null
+		CURRENT_TMP=""
+		continue
+	fi
+	chmod 644 "$mirror" 2>/dev/null || log "$hash: 警告：无法把镜像权限设为 644。"
+	CURRENT_TMP=""
 
 	mkdir -p "$HP_DIR/providers" 2>/dev/null
+	CURRENT_TMP="$seed.$$.tmp"
 	{
 		[ -n "$ui" ] && printf '%s\n' "$ui"
 		printf '%s\n' "$b64"
-	} > "$seed.tmp" 2>/dev/null
-	mv "$seed.tmp" "$seed" 2>/dev/null
+	} > "$seed.$$.tmp" 2>/dev/null
+	if ! mv "$seed.$$.tmp" "$seed" 2>/dev/null; then
+		log "$hash: 无法写入 provider 种子 $seed，镜像已更新但种子保持旧内容。"
+		rm -f "$seed.$$.tmp" 2>/dev/null
+		CURRENT_TMP=""
+		continue
+	fi
+	CURRENT_TMP=""
 
 	# uhttpd docroot（/etc/homeproxy）根也写一份：provider url = /<hash>.sub
 	# 直接命中这里。procd 缓存了旧实例参数（docroot 从 providers-mirror 变不回
 	# 来），以实际 docroot 为准，确保内核拉到的是过滤后内容。
+	CURRENT_TMP="$HP_DIR/$hash.sub.$$.tmp"
 	{
 		[ -n "$ui" ] && printf '%s\n' "$ui"
 		printf '%s\n' "$b64"
-	} > "$HP_DIR/$hash.sub.tmp" 2>/dev/null
-	mv "$HP_DIR/$hash.sub.tmp" "$HP_DIR/$hash.sub" 2>/dev/null
-	chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null
+	} > "$HP_DIR/$hash.sub.$$.tmp" 2>/dev/null
+	if ! mv "$HP_DIR/$hash.sub.$$.tmp" "$HP_DIR/$hash.sub" 2>/dev/null; then
+		log "$hash: 无法写入 uhttpd 根目录副本 $HP_DIR/$hash.sub。"
+		rm -f "$HP_DIR/$hash.sub.$$.tmp" 2>/dev/null
+		CURRENT_TMP=""
+		continue
+	fi
+	chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null || log "$hash: 警告：无法把 $HP_DIR/$hash.sub 权限设为 644。"
+	CURRENT_TMP=""
 
 	# local provider 专用：纯订阅正文（无 userinfo 头）。内核的 local provider
 	# 会把首行当 JSON/YAML/SIP008 解析，userinfo（upload=…）会导致
 	# "no servers found" 启动失败。只需 base64 payload 即可被正确解析成节点。
 	mkdir -p "$HP_DIR/providers-local" 2>/dev/null
-	printf '%s\n' "$b64" > "$HP_DIR/providers-local/$hash.sub.tmp" 2>/dev/null
-	mv "$HP_DIR/providers-local/$hash.sub.tmp" "$HP_DIR/providers-local/$hash.sub" 2>/dev/null
+	CURRENT_TMP="$HP_DIR/providers-local/$hash.sub.$$.tmp"
+	printf '%s\n' "$b64" > "$HP_DIR/providers-local/$hash.sub.$$.tmp" 2>/dev/null
+	if ! mv "$HP_DIR/providers-local/$hash.sub.$$.tmp" "$HP_DIR/providers-local/$hash.sub" 2>/dev/null; then
+		log "$hash: 无法写入 local provider 副本 $HP_DIR/providers-local/$hash.sub。"
+		rm -f "$HP_DIR/providers-local/$hash.sub.$$.tmp" 2>/dev/null
+		CURRENT_TMP=""
+		continue
+	fi
+	CURRENT_TMP=""
 
 	log "$hash: 镜像+缓存+local文件已刷新（ucode 过滤完成，userinfo=$( [ -n "$ui" ] && echo 保留 || echo 无)，mode=$MODE）。"
 done

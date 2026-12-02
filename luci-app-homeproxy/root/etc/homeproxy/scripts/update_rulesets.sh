@@ -1,13 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Copyright (C) 2025 ImmortalWrt.org
+#
 # 生效时机（2026-11-21 用户决定）：**单条定时更新只落盘、不重载内核**——
 # sing-box 只在启动时读 local rule-set，新 .srs 待下次「重载服务」或重启服务
 # 时生效，定时更新全程零断流。手动「重载服务」走 rpcd caller → init.d 风暴
 # 守卫 force=1 永远执行（「用户在界面点按钮 → 永远执行」），不会被「配置没变」
 # 判定跳过；cron/触发器 caller 才受 mtime 判定——那正是旧 touch+reload 方案
 # 的由来，现已废弃。
-#!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
-#
-# Copyright (C) 2025 ImmortalWrt.org
 
 # cron 在登录 shell 之外运行，PATH 只有最小集合；少了 /usr/sbin 时 uci 直接
 # command not found，而它的 stderr 常被引走，于是「缓存清不掉」看起来和
@@ -44,7 +45,7 @@ log() {
 mkdir -p "$RUN_DIR" 2>/dev/null
 log "==== 规则集定时更新开始（cron #homeproxy_autosetup${CRON_EXPR:+，表达式=}${CRON_EXPR}${RULESET_SECTION:+，规则集=}${RULESET_SECTION}）===="
 
-if [ -x "$HP_DIR/scripts/fetch_rulesets.sh" ]; then
+if [ -f "$HP_DIR/scripts/fetch_rulesets.sh" ]; then
 	if [ -n "$RULESET_SECTION" ]; then
 		# 单条模式：只下这一条。--only 支持段名或 tag（tag 多义时报错退出 2），
 		# --force 忽略「本地副本仍有效」的缓存判断 —— 定时更新的语义就是拉新版。
@@ -58,7 +59,8 @@ if [ -x "$HP_DIR/scripts/fetch_rulesets.sh" ]; then
 			--source "定时更新（cron #homeproxy_autosetup）" \
 			>>"$LOG_FILE" 2>&1
 	fi
-	log "规则集定时更新：下载阶段结束（rc=$?）。"
+	rc=$?
+	log "规则集定时更新：下载阶段结束（rc=$rc）。"
 else
 	log "规则集定时更新：下载脚本 $HP_DIR/scripts/fetch_rulesets.sh 缺失，跳过（内核将按 remote 方式自行下载）。"
 fi

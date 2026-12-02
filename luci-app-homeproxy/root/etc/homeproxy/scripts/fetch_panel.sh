@@ -380,11 +380,13 @@ unzip_cmd() {
 # 下载盘预检：面板先下载到临时目录再解压，临时目录默认在 /tmp（内存盘）。
 # 内存盘空间有限（尤其是小内存路由器），不足时改到 /etc/homeproxy（overlay 闪存）。
 if [ "$(disk_free_bytes /tmp)" -lt 31457280 ]; then
-	work="${HP_DIR}/run/panel_tmp.$$"
+	mkdir -p "${HP_DIR}/run" 2>/dev/null
+	work="$(umask 077; mktemp -d "${HP_DIR}/run/panel_tmp.XXXXXX" 2>/dev/null)"
 	log_msg "面板：/tmp 可用空间不足 30MB，临时目录改用 ${work}。"
 else
-	work="/tmp/homeproxy_panel.$$"
+	work="$(umask 077; mktemp -d /tmp/homeproxy_panel.XXXXXX 2>/dev/null)"
 fi
+[ -n "$work" ] || { log_msg "下载失败：无法创建临时目录（/tmp 或 ${HP_DIR}/run）。"; exit 1; }
 zip="$work/dist.zip"
 extract="$work/extract"
 stage="$work/stage"
@@ -437,9 +439,26 @@ stop_service_for_direct() {
 	return 0
 }
 
+# 有没有别的 init.d start 正在跑（不要和自己、自己的父进程混淆）。
+# rc.common 的 start 会拿 procd 锁且没有超时，两个 start 撞在一起会互等。
+other_start_running() {
+	local p
+	for p in $(pgrep -f 'init\.d/homeproxy start' 2>/dev/null); do
+		[ "$p" = "$$" ] && continue
+		[ "$p" = "$PPID" ] && continue
+		return 0
+	done
+	return 1
+}
+
 restore_service_after_direct() {
 	[ -n "$panel_stopped" ] || return 0
 	panel_stopped=""
+
+	if other_start_running; then
+		log_msg "已有启动流程在跑，跳过自动重启（面板已就绪，对方那次启动会把它用起来）。"
+		return 0
+	fi
 
 	if /etc/init.d/homeproxy start >/dev/null 2>&1; then
 		log_msg "已重新启动 homeproxy。"
@@ -456,8 +475,7 @@ cleanup() {
 	return 0
 }
 
-rm -rf "$work" 2>/dev/null
-mkdir -p "$work" "$extract" "$stage" 2>/dev/null || { log_msg "下载失败：无法创建临时目录 $work"; exit 1; }
+mkdir -p "$work" "$extract" "$stage" 2>/dev/null || { log_msg "下载失败：无法创建临时目录 $work"; rm -rf "$work" 2>/dev/null; exit 1; }
 trap cleanup EXIT INT TERM
 
 # 拿到锁之后再开始下载。抢不到说明另一个进程正在下载同一份面板：它做的

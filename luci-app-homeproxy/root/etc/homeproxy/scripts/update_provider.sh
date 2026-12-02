@@ -24,6 +24,7 @@ else
 fi
 
 NAME="homeproxy"
+HP_DIR="/etc/$NAME"
 RUN_DIR="/var/run/$NAME"
 REQUEST_FILE="$RUN_DIR/provider-update-id"
 LOCK_DIR="$RUN_DIR/provider-update.lock"
@@ -79,7 +80,7 @@ mkdir -p "$RUN_DIR" 2>/dev/null
 # 就是「面板上那个刷新按钮点了没反应」。所以：绝不能用外部 lock 命令，
 # 出错也绝不能静默，每一步都要留痕。
 lock_acquire() {
-	local waited=0 holder
+	local waited=0 holder empty_seen=0
 
 	# 旧版（≤0.1.24）用**同名文件**当锁，且从不释放；升级后它还留在 /var/run
 	# 里，正好挡住新版要建的**同名目录** —— 不处理的话「点了没反应」会一直
@@ -91,10 +92,24 @@ lock_acquire() {
 
 	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
 		holder="$(cat "$LOCK_DIR/pid" 2>/dev/null)"
-		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-			log "清理陈旧的更新锁（pid $holder 已不存在）。"
-			rm -rf "$LOCK_DIR" 2>/dev/null
-			continue
+		if [ -z "$holder" ]; then
+			# mkdir 成功到写 pid 之间有一个极短窗口；持锁进程若正好在此
+			# 被 kill，锁目录会永远没有 pid，旧逻辑就会一直等到超时。
+			# 连续几次都读不到 pid 才判定为陈旧锁，避免误删刚建好的锁。
+			empty_seen=$((empty_seen + 1))
+			if [ "$empty_seen" -ge 3 ]; then
+				log "清理没有 pid 的陈旧更新锁（$LOCK_DIR）。"
+				rm -rf "$LOCK_DIR" 2>/dev/null
+				empty_seen=0
+				continue
+			fi
+		else
+			empty_seen=0
+			if ! kill -0 "$holder" 2>/dev/null; then
+				log "清理陈旧的更新锁（pid $holder 已不存在）。"
+				rm -rf "$LOCK_DIR" 2>/dev/null
+				continue
+			fi
 		fi
 		if [ "$waited" -ge "$LOCK_WAIT" ]; then
 			log "另一个更新任务已运行超过 ${LOCK_WAIT} 秒，放弃本次更新。"

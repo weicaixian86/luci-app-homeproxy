@@ -4652,3 +4652,27 @@ msgstr "未找到"
 
 msgid "Cannot reach the management API. Please retry later."
 msgstr "无法连接管理接口，请稍后重试。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1288
+msgid "Reject QUIC"
+msgstr "拒绝 QUIC"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1289
+msgid "Reject QUIC and force clients to fall back to TCP."
+msgstr "拒绝 QUIC，强制客户端回退 TCP。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2613
+msgid ".lan via system DNS"
+msgstr ".lan 走系统 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2614
+msgid "Send .lan queries to the system resolver (dnsmasq) instead of the proxy DNS."
+msgstr "把 .lan 查询交给系统解析器（dnsmasq），不送往代理 DNS。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2618
+msgid "Hijack TCP/53 DNS"
+msgstr "劫持 TCP/53 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2619
+msgid "Redirect DNS queries on TCP port 53 to the built-in DNS."
+msgstr "把 TCP 53 端口的 DNS 查询重定向到内置 DNS。"
