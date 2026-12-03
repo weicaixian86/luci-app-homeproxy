@@ -4681,8 +4681,8 @@ msgstr "劫持 TCP/53 DNS"
 msgid "Redirect DNS queries on TCP port 53 to the built-in DNS."
 msgstr "把 TCP 53 端口的 DNS 查询重定向到内置 DNS。"
 
-msgid "Auto UPX compression"
-msgstr "自动 UPX 压缩"
+msgid "Enable UPX compression"
+msgstr "启用 UPX 压缩"
 
-msgid "When the uncompressed core does not fit in the available space, automatically download and install a UPX-compressed core. If it still does not fit, the update fails and keeps the current core. Some older kernels may fail to start a UPX-compressed core; disable this option if that happens."
-msgstr "未压缩内核空间不足时，自动下载并安装 UPX 压缩版内核；仍无法安装时更新失败并保留当前内核。部分老旧内核可能无法启动 UPX 压缩内核，如遇问题请关闭此选项。"
+msgid "When you click Save & Apply, download and install the UPX-compressed core if this option is checked, or the uncompressed core if it is unchecked. The switch happens even when the installed version is already current. The default is unchecked (uncompressed). If the download or installation fails, the current core is kept."
+msgstr "勾选后，点击「保存并应用」会自动下载并安装 UPX 压缩内核；不勾选时会改为下载并安装未压缩内核。即使当前版本已是最新也会切换。默认不勾选（使用未压缩内核）。下载或安装失败时会保留当前内核。"

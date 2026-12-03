@@ -928,7 +928,7 @@ return view.extend({
 			if (routingMode === 'custom' || routingMode === 'bypass_mainland_china') {
 				actions.push(
 					E('button', {
-						'class': 'btn cbi-button cbi-button-positive',
+						'class': 'btn cbi-button cbi-button-action',
 						'click': ui.createHandlerFn(this, updateDashboard)
 					}, [ _('Update Panel') ]),
 					/* 「上传面板 ZIP」「打开面板」用 cbi-button-action（与「重载服务」
@@ -1335,9 +1335,9 @@ return view.extend({
 		so.default = 'default-dns';
 		so.rmempty = false;
 
-		o = s.taboption('routing', form.Flag, 'core_upx', _('Auto UPX compression'),
-			_('When the uncompressed core does not fit in the available space, automatically download and install a UPX-compressed core. If it still does not fit, the update fails and keeps the current core. Some older kernels may fail to start a UPX-compressed core; disable this option if that happens.'));
-		o.default = o.enabled;
+		o = s.taboption('routing', form.Flag, 'core_upx', _('Enable UPX compression'),
+			_('When you click Save & Apply, download and install the UPX-compressed core if this option is checked, or the uncompressed core if it is unchecked. The switch happens even when the installed version is already current. The default is unchecked (uncompressed). If the download or installation fails, the current core is kept.'));
+		o.default = o.disabled;
 		o.rmempty = false;
 		/* Routing settings end */
 

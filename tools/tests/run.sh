@@ -4312,19 +4312,19 @@ else
 	bad "a failed core download reports only a bare 'download failed'"
 fi
 
-# 空间不足时自动用 UPX 压缩内核，默认开启；用户仍可在路由设置最下方关闭，
-# 以规避个别老旧内核对 UPX 的兼容问题。老配置没有该选项时也按开启处理。
-if grep -q "option core_upx '1'" "$PKG/root/etc/config/homeproxy" \
+# 「启用 UPX 压缩」默认关闭；关闭 -> 未压缩，开启 -> UPX。保存并应用时
+# 按开关切换形态，即使版本相同也切换；老配置缺项仍按关闭处理。
+if grep -q "option core_upx '0'" "$PKG/root/etc/config/homeproxy" \
    && grep -q "form.Flag, 'core_upx'" "$CJS" \
-   && sed -n "/form.Flag, 'core_upx'/,+3p" "$CJS" | grep -q 'o.default = o.enabled' \
-   && sed -n '/^core_upx_enabled()/,/^}/p' "$UC" | grep -q '\[ -z "\$v" \] && v=1'; then
-	ok "auto UPX compression is enabled by default and can be explicitly turned off"
+   && sed -n "/form.Flag, 'core_upx'/,+3p" "$CJS" | grep -q 'o.default = o.disabled' \
+   && sed -n '/^core_upx_enabled()/,/^}/p' "$UC" | grep -q '\[ -z "\$v" \] && v=0'; then
+	ok "UPX compression is unchecked by default and defaults to the uncompressed core"
 else
-	bad "auto UPX compression is not enabled by default, not exposed, or ignores explicit 0"
+	bad "UPX compression is not disabled by default, not exposed, or ignores explicit 1"
 fi
 
-# 安装必须同目录暂存再 mv，且空间不足时返回 2 供下载层切换 UPX；不能再把
-# /tmp 里的解压文件直接跨文件系统 mv 到 overlay（234 现场就是这样把内核截断的）。
+# 安装必须同目录暂存再 mv，且空间不足时返回 2；不能再把 /tmp 里的解压文件
+# 直接跨文件系统 mv 到 overlay（234 现场就是这样把内核截断的）。
 if grep -q '^CORE_INSTALL_MARGIN=' "$UC" \
    && sed -n '/^extract_and_install()/,/^}/p' "$UC" | grep -q 'return 2' \
    && ! sed -n '/^extract_and_install()/,/^}/p' "$UC" | grep -q 'mv -f "$bin" "$CORE_BIN"'; then
@@ -4333,12 +4333,27 @@ else
 	bad "core install can still truncate the existing core when the target filesystem is full"
 fi
 
-if grep -q '^core_upx_enabled()' "$UC" \
-   && grep -q 'upx_asset_for_asset' "$UC" \
-   && grep -q '自动改用 UPX 压缩内核' "$UC"; then
-	ok "a space failure switches to the same-version UPX asset when the setting is enabled"
+# 开关是“选哪个内核形态”，不是“空间不足时才回退 UPX”：关闭只下未压缩，
+# 开启只下 -upx，失败保留现有内核。
+if grep -q '^core_variant_wanted()' "$UC" \
+   && grep -q '^core_installed_variant()' "$UC" \
+   && sed -n '/^download_and_install_impl()/,/^}/p' "$UC" | grep -q 'upx_asset_for_asset' \
+   && grep -q '未压缩内核安装成功' "$UC" \
+   && grep -q 'UPX 压缩内核安装成功' "$UC" \
+   && ! grep -q '自动改用 UPX 压缩内核' "$UC"; then
+	ok "the checkbox selects the downloaded core variant instead of only falling back on low space"
 else
-	bad "the core updater has no automatic UPX fallback"
+	bad "the core updater still treats UPX as a fallback instead of the selected variant"
+fi
+
+# 版本已就绪但形态不符时，check 必须能区分；只有保存并应用/手动重载才切换，
+# 避免默认关闭时每次开机都重下未压缩内核。
+if grep -q 'core=variant' "$UC" \
+   && grep -q 'HP_CORE_SYNC_VARIANT' "$INIT" \
+   && grep -q 'start_core_download_in_background "保存并应用（切换内核压缩形态）" 1' "$INIT"; then
+	ok "Save & Apply forces a same-version core variant switch without retrying on every boot"
+else
+	bad "core variant changes are not tied to Save & Apply / manual reload"
 fi
 
 if sed -n '/^download_and_install()/,/^}/p' "$UC" | grep -q 'clear_cache'; then

@@ -4493,8 +4493,8 @@ msgstr ""
 msgid "Redirect DNS queries on TCP port 53 to the built-in DNS."
 msgstr ""
 
-msgid "Auto UPX compression"
+msgid "Enable UPX compression"
 msgstr ""
 
-msgid "When the uncompressed core does not fit in the available space, automatically download and install a UPX-compressed core. If it still does not fit, the update fails and keeps the current core. Some older kernels may fail to start a UPX-compressed core; disable this option if that happens."
+msgid "When you click Save & Apply, download and install the UPX-compressed core if this option is checked, or the uncompressed core if it is unchecked. The switch happens even when the installed version is already current. The default is unchecked (uncompressed). If the download or installation fails, the current core is kept."
 msgstr ""

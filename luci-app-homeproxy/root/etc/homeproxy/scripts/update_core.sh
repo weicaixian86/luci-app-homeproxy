@@ -603,14 +603,40 @@ builtin_sha256_for_asset() {
 	esac
 }
 
-# 「自动 UPX 压缩」开关（默认开启）。只有空间不足时才走压缩包；
-# 普通设备仍下载未压缩内核，避免把 eBPF 等未验证路径默认带进来。
+# 「启用 UPX 压缩」开关（默认关闭）。开启后下载/安装 UPX 压缩内核，关闭后
+# 下载/安装未压缩内核；这正是「保存并应用」时切换内核形态的依据。
 core_upx_enabled() {
 	local v
 	v="$(uci -q get homeproxy.config.core_upx 2>/dev/null)"
-	# 默认开启；只有用户明确保存为 0 才关闭。老配置没有这个选项时也按开启处理。
-	[ -z "$v" ] && v=1
+	# 默认关闭；只有用户明确保存为 1 才开启。老配置没有这个选项时也按关闭处理。
+	[ -z "$v" ] && v=0
 	[ "$v" = "1" ]
+}
+
+core_variant_wanted() {
+	if core_upx_enabled; then
+		printf '%s\n' "upx"
+	else
+		printf '%s\n' "normal"
+	fi
+}
+
+# UPX 压缩过的 ELF 会保留 "UPX!" 标记；用实际文件判断，避免 core.state 与
+# 手工替换后的二进制不一致。grep -q 命中即停，29MB 内核在设备上开销很小。
+core_installed_variant() {
+	[ -x "$CORE_BIN" ] || return 1
+	if LC_ALL=C grep -q 'UPX!' "$CORE_BIN" 2>/dev/null; then
+		printf '%s\n' "upx"
+	else
+		printf '%s\n' "normal"
+	fi
+}
+
+core_variant_matches() {
+	local wanted installed
+	wanted="$(core_variant_wanted)"
+	installed="$(core_installed_variant)" || return 1
+	[ "$installed" = "$wanted" ]
 }
 
 # 普通资产 -> 同版本的 UPX 压缩资产。CI 只发布 -musl.tar.gz 的压缩副本。
@@ -765,8 +791,8 @@ extract_and_install() {
 		log_download "复制内核到目标分区失败（空间不足或只读文件系统）"
 		rm -f "$staged"
 		rm -rf "$tmp_dir"
-		# 旧内核已经为了让位被删除：按“空间不足”返回，让下载层尝试更小的
-		# UPX 压缩包；否则调用方只会看到普通安装失败。
+		# 旧内核已经为了让位被删除：按“空间不足”返回 2，让调用方明确
+		# 记录空间不足；否则调用方只会看到普通安装失败。
 		[ "$old_removed" = 1 ] && return 2
 		return 1
 	fi
@@ -926,42 +952,46 @@ fetch_core_asset() {
 	return 0
 }
 
-# Download and install the matching reF1nd core for the given arch/asset.
-# 空间不足且开启了「自动 UPX 压缩」时，改下同版本 -upx 压缩包；仍装不下就
-# 保留现有内核，只写日志，绝不让旧内核半途被截断。
+# Download and install the core variant selected by the UI switch.
+#   开关关闭 -> 只下载未压缩资产；开关开启 -> 只下载同版本 -upx 资产。
+# 不再把「空间不足」当成自动改下 UPX 的触发条件：用户勾了什么就装什么，
+# 失败时保留现有内核，绝不让旧内核半途被截断。
 download_and_install_impl() {
 	local arch="$1" asset="$2"
-	local upx_asset rc
+	local wanted selected rc
 
-	fetch_core_asset "$asset" || return 1
+	wanted="$(core_variant_wanted)"
+	if [ "$wanted" = "upx" ]; then
+		selected="$(upx_asset_for_asset "$asset")" || {
+			log_download "没有与 ${asset} 对应的 UPX 压缩资产，保留现有内核"
+			return 1
+		}
+	else
+		selected="$asset"
+	fi
 
-	extract_and_install "${CACHE_DIR}/${asset}"
+	fetch_core_asset "$selected" || return 1
+
+	extract_and_install "${CACHE_DIR}/${selected}"
 	rc=$?
 	if [ "$rc" -eq 0 ]; then
 		record_state "$REFIND_VERSION" "$arch"
-		log_download "reF1nd 内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
+		if [ "$wanted" = "upx" ]; then
+			log_download "UPX 压缩内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
+		else
+			log_download "未压缩内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
+		fi
 		return 0
 	fi
 
-	if [ "$rc" -eq 2 ] && core_upx_enabled; then
-		upx_asset="$(upx_asset_for_asset "$asset")" || {
-			log_download "没有与 ${asset} 对应的 UPX 压缩资产，放弃安装"
-			return 1
-		}
-		log_download "未压缩内核空间不足，自动改用 UPX 压缩内核：${upx_asset}"
-		if fetch_core_asset "$upx_asset" && extract_and_install "${CACHE_DIR}/${upx_asset}"; then
-			record_state "$REFIND_VERSION" "$arch"
-			log_download "UPX 压缩内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
-			return 0
-		fi
-		log_download "UPX 压缩内核仍无法安装（空间不足、校验失败或下载失败），保留现有内核"
-		return 1
-	fi
-
 	if [ "$rc" -eq 2 ]; then
-		log_download "空间不足，且未启用「自动 UPX 压缩」；保留现有内核。可在「路由设置」底部打开该选项后重试"
+		if [ "$wanted" = "upx" ]; then
+			log_download "空间不足：UPX 压缩内核 ${selected} 无法安装，保留现有内核"
+		else
+			log_download "空间不足：未压缩内核 ${selected} 无法安装，保留现有内核。如设备空间确实不足，可勾选「启用 UPX 压缩」后重试"
+		fi
 	else
-		log_download "安装失败：${asset}"
+		log_download "安装失败：${selected}"
 	fi
 	return 1
 }
@@ -1017,9 +1047,12 @@ ensure_core() {
 	#   · 旧版内核、或纯 "<base>" 串，都能被正确识别为「已是目标版本」；
 	#   · 需要升级到 1.14.4 时（base 不同）会正常触发下载。
 	cur_base="${cur_ver%%_*}"
-	if [ -x "$CORE_BIN" ] && [ "$cur_base" = "$REFIND_VERSION" ]; then
+	if [ -x "$CORE_BIN" ] && [ "$cur_base" = "$REFIND_VERSION" ] && core_variant_matches; then
 		log_download "reF1nd 内核已是最新版本：${cur_ver}"
 		return 0
+	fi
+	if [ -x "$CORE_BIN" ] && [ "$cur_base" = "$REFIND_VERSION" ]; then
+		log_download "内核版本已是最新，但压缩形态为 $(core_installed_variant)，设置要求 $(core_variant_wanted)，开始切换"
 	fi
 
 	for asset in $candidates; do
@@ -1102,6 +1135,12 @@ print_status() {
 	if candidates="$(asset_candidates_for_arch "$arch")"; then
 		asset_available="1"
 		asset="${candidates%% *}"
+		if core_upx_enabled; then
+			if ! asset="$(upx_asset_for_asset "$asset")"; then
+				asset_available="0"
+				asset=""
+			fi
+		fi
 	else
 		asset_available="0"
 		asset=""
@@ -1111,6 +1150,8 @@ print_status() {
 	echo "asset_available=${asset_available}"
 	echo "asset=${asset}"
 	echo "installed_version=${cur_ver}"
+	echo "installed_variant=$(core_installed_variant 2>/dev/null)"
+	echo "wanted_variant=$(core_variant_wanted)"
 	echo "refind_version=${REFIND_VERSION}"
 	echo "target_version=${CORE_TARGET_VERSION}"
 }
@@ -1173,12 +1214,18 @@ main() {
 		status)  print_status ;;
 		check)
 			# 只回答「本地内核是否已就绪」，**不联网**。
-			#   0 = 就绪，可以继续启动
+			#   0 = 版本与压缩形态都匹配，可以继续启动
 			#   1 = 缺失/版本不匹配，需要下载（调用方转后台）
 			#   2 = 当前架构没有可下载的内核（转后台也没用，直接报错）
+			#   3 = 版本就绪但压缩形态与设置不一致（可先启动旧内核，再由
+			#       调用方决定是否在后台切换；保存并应用会触发切换）
 			if core_ready; then
-				echo "core=ready version=$(installed_core_version)"
-				exit 0
+				if core_variant_matches; then
+					echo "core=ready version=$(installed_core_version) variant=$(core_installed_variant)"
+					exit 0
+				fi
+				echo "core=variant version=$(installed_core_version) installed_variant=$(core_installed_variant) wanted_variant=$(core_variant_wanted)"
+				exit 3
 			fi
 
 			arch="$(detect_arch_name)"

@@ -1140,7 +1140,7 @@ firewall_teardown() {
 # 所以后台下载的进度天然可见，不需要另做一套接口。--start-after 让它
 # 下完后自己把服务拉起来，用户不必再点一次。
 start_core_download_in_background() {
-	local src="$1" launcher holder rc_file rc_mtime rc_age
+	local src="$1" force="${2:-0}" launcher holder rc_file rc_mtime rc_age
 
 	launcher="$(dirname "$CORE_SCRIPT")/update_core_async.sh"
 	if [ ! -f "$launcher" ]; then
@@ -1163,7 +1163,7 @@ start_core_download_in_background() {
 	# 手动「更新内核」按钮不经过本函数（rpcd 直接 --detach 并自己清 rc），
 	# 因此这条退避挡不住用户主动重试。
 	rc_file="$RUN_DIR/core_update.rc"
-	if [ -f "$rc_file" ] && [ "$(cat "$rc_file" 2>/dev/null)" != "0" ]; then
+	if [ "$force" != "1" ] && [ -f "$rc_file" ] && [ "$(cat "$rc_file" 2>/dev/null)" != "0" ]; then
 		rc_mtime="$(stat -c %Y "$rc_file" 2>/dev/null)"
 		case "$rc_mtime" in
 			''|*[!0-9]*) rc_mtime='' ;;
@@ -1283,6 +1283,18 @@ start_service() {
 
 		case "$core_state" in
 			core=ready*)
+				;;
+			core=variant*)
+				# 版本没问题，只是「启用 UPX 压缩」开关要求的内核形态与当前
+				# 二进制不同。只有保存并应用/用户手动重载（HP_CORE_SYNC_VARIANT=1）
+				# 才主动切换，避免每次开机都因为默认关闭而重下 83MB 未压缩内核。
+				if [ "${HP_CORE_SYNC_VARIANT:-0}" = "1" ]; then
+					log "内核版本已就绪，但压缩形态与设置不一致（${core_state#core=variant }）：已转入后台切换，本次先用现有内核启动；切换完成后会自动重启服务。"
+					panel_log "内核压缩形态与设置不一致，已在后台切换（服务状态页可见进度）。"
+					start_core_download_in_background "保存并应用（切换内核压缩形态）" 1
+				else
+					log "内核压缩形态与设置不一致（${core_state#core=variant }）：本次按现有内核启动；在面板点「保存并应用」后会自动切换。"
+				fi
 				;;
 			core=unsupported*)
 				# 架构没有可下载的内核：转后台也没用，直接说清楚。
@@ -1859,6 +1871,17 @@ reload_service() {
 		*rpcd*|*uhttpd*|*SSH*|*"service/rc"*|*终端手动执行*) force=1 ;;
 		*) force=0 ;;
 	esac
+
+	# 只有「保存并应用」和用户手动重载才主动切换内核压缩形态；WAN 触发器、
+	# 开机等被动 reload 不为了一个默认关闭的选项去重下 83MB 未压缩内核。
+	HP_CORE_SYNC_VARIANT=0
+	if [ "$force" = "1" ]; then
+		HP_CORE_SYNC_VARIANT=1
+	else
+		case "$reason" in
+			保存并应用*) HP_CORE_SYNC_VARIANT=1 ;;
+		esac
+	fi
 
 	# 重入保护：上一次 reload 还没走完时又来了一个触发器。标记里存的是开始时
 	# 刻（epoch），超过 300 秒就当陈旧（进程被 kill / 断电）；标记读不出数字
