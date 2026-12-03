@@ -19,6 +19,9 @@ LUCI_DEPENDS:= \
 	+ip \
 	+kmod-tun \
 	+kmod-nft-tproxy \
+	+kmod-veth \
+	+kmod-sched-core \
+	+kmod-sched-bpf \
 	+ca-bundle \
 	+curl \
 	+jsonfilter \

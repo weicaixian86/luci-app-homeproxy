@@ -307,6 +307,17 @@ function _hp_bpffs_ready() {
 	return false;
 }
 
+/* 内核模块是否已加载或可加载。已加载的走 /sys/module 快速判断；未加载的
+   直接查模块文件。不能用 modprobe 的 -n（dry-run）：BusyBox 不认这个选项
+   （235 实测打印 unrecognized option: n）；也不能只查 modules.dep：
+   ImmortalWrt 25.12 的 /lib/modules/<release>/ 下并没有 modules.dep，模块
+   是扁平存放的。 */
+function _hp_kmod_ready(name) {
+	if (access('/sys/module/' + name))
+		return true;
+	return system(sprintf('[ -e /lib/modules/"$(uname -r)"/%s.ko ] || ls /lib/modules/"$(uname -r)"/%s.ko.* >/dev/null 2>&1', name, name)) === 0;
+}
+
 let ebpf_fallback = null;   // 记录回退原因（供状态页展示）
 if (ebpf_spec) {
 	let feat = {};
@@ -332,6 +343,24 @@ if (ebpf_spec) {
 	/* ④ bpffs */
 	if (!_hp_bpffs_ready())
 		push(problems, 'bpffs 不可用（/sys/fs/bpf 无法挂载或不可写）。eBPF 程序无法加载，请确认内核编译了 CONFIG_BPF_SYSCALL 且可 mount -t bpf');
+
+	/* ⑤ TC 调度器与 eBPF 分类器。sing-box 挂 TC 前先建 clsact qdisc，
+	   再挂 cls_bpf filter；235 实测只装 kmod-veth 时，实际启动在 clsact
+	   处返回 netlink ENOENT（内核日志里只有一句 no such file or directory），
+	   预检却仍显示 PASS。对应 OpenWrt 包：kmod-sched-core 提供
+	   sch_ingress（clsact），kmod-sched-bpf 提供 cls_bpf。 */
+	if (!_hp_kmod_ready('sch_ingress'))
+		push(problems, '缺少 TC clsact 调度器（内核模块 sch_ingress，安装 kmod-sched-core）。eBPF 的 TC 入口无法创建');
+	if (!_hp_kmod_ready('cls_bpf'))
+		push(problems, '缺少 TC eBPF 分类器（内核模块 cls_bpf，安装 kmod-sched-bpf）。eBPF 程序无法挂到网卡');
+
+	/* ⑥ socket_assign 需要私有网络命名空间 + veth 回程链路；packet_rewrite
+	   不需要 veth，因此只在 socket_assign 模式下检查。 */
+	const needs_veth = ebpf_spec.local === 'socket_assign' || ebpf_spec.shared === 'socket_assign';
+	if (needs_veth && !access('/proc/self/ns/net'))
+		push(problems, '缺少 network namespace 支持（/proc/self/ns/net 不存在）。socket_assign 模式无法创建私有监听命名空间');
+	if (needs_veth && !_hp_kmod_ready('veth'))
+		push(problems, '缺少 veth 内核模块（安装 kmod-veth）。socket_assign 模式无法创建隔离回程链路');
 
 	if (length(problems) > 0) {
 		ebpf_fallback = problems;
@@ -363,7 +392,7 @@ if (ebpf_spec) {
 		writefile(RUN_DIR + '/ebpf_fallback',
 			sprintf('%.J\n', { mode: 'redirect_tproxy', reasons: problems }));
 	} else {
-		_hp_log(sprintf('eBPF 模式「%s」能力自检通过（内核 %s、with_ebpf、cgroup、bpffs 均满足）。',
+		_hp_log(sprintf('eBPF 模式「%s」能力自检通过（内核 %s、with_ebpf、cgroup、bpffs、veth/TC 所需模块均满足）。',
 			proxy_mode, (kv ? kv.raw : '?')));
 		/* 自检通过：清掉可能残留的回退标记（上一次回退留下的）。 */
 		system('rm -f ' + shellQuote(RUN_DIR + '/ebpf_fallback'));

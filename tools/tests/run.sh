@@ -2543,6 +2543,31 @@ else
 	bad "cgroup_path can leak into a socket_assign config (kernel refuses to start)"
 fi
 
+# 235 现场（6.12.103）：只补 kmod-veth 后，eBPF 预检仍 PASS，但实际启动在
+# `tc qdisc add ... clsact` 处收到 netlink ENOENT（日志只有 no such file or
+# directory）。根因是缺少 sch_ingress（clsact）和 cls_bpf；三个模块都必须由
+# 包依赖保证，且生成配置前的自检要能提前发现，而不是让内核 FATAL。
+missing_kmod=""
+for dep in kmod-veth kmod-sched-core kmod-sched-bpf; do
+	grep -q "+$dep" "$PKG/Makefile" || missing_kmod="$missing_kmod $dep"
+done
+if [ -z "$missing_kmod" ]; then
+	ok "Makefile depends on veth and TC eBPF kernel modules"
+else
+	bad "Makefile is missing kernel module dependencies:$missing_kmod"
+fi
+
+if grep -q 'function _hp_kmod_ready' "$GC" \
+   && grep -q "_hp_kmod_ready('sch_ingress')" "$GC" \
+   && grep -q "_hp_kmod_ready('cls_bpf')" "$GC" \
+   && grep -q "_hp_kmod_ready('veth')" "$GC" \
+   && grep -q "access('/proc/self/ns/net')" "$GC" \
+   && ! grep -q 'modprobe -n' "$GC"; then
+	ok "eBPF preflight checks clsact, cls_bpf, veth and netns before starting"
+else
+	bad "eBPF preflight can pass without clsact/cls_bpf/veth/netns (235 startup would FATAL)"
+fi
+
 # shared 数据面：内核 activeSharedInterfaces() 会把「默认路由接口」从
 # shared.interface 里删掉，除非 default_interface=true。单网口设备（LAN/WAN 同为
 # eth0）因此永远挂不上 shared —— 237 实测日志
@@ -2822,6 +2847,17 @@ fi
 #   ③ 定稿：**remote + 本机回环镜像 url**——镜像由 filter_sub.uc 过滤并保留
 #      userinfo 首行，内核既拿到过滤后节点，又能解析出完整流量信息。
 UPD="$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc"
+
+# ucode 的函数声明不像 JavaScript 那样整体提升：url_log_label 必须先定义再被
+# fetch_with_dns_retry 调用，否则真实错误路径抛
+# `access to undeclared variable url_log_label`，整轮订阅更新失败（235 实测）。
+url_def_line=$(grep -n '^function url_log_label' "$UPD" | head -1 | cut -d: -f1)
+url_use_line=$(grep -n 'url_log_label(url)' "$UPD" | awk -F: -v d="$url_def_line" '$1 != d { print $1; exit }')
+if [ -n "$url_def_line" ] && [ -n "$url_use_line" ] && [ "$url_def_line" -lt "$url_use_line" ]; then
+	ok "url_log_label is defined before its first use (ucode has no function hoisting)"
+else
+	bad "url_log_label is used before its definition: subscription retry path dies at runtime"
+fi
 
 if grep -q "type: 'remote'" "$GC" \
    && grep -q 'url: provider_mirror_exists(group_hash) ? provider_mirror_url(group_hash) : url' "$GC" \

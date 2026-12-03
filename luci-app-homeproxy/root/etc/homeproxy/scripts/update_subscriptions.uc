@@ -1792,6 +1792,23 @@ function rate_limited(response) {
 		&& length(match(response.headers ?? '', /error: 429/)) > 0;
 }
 
+/* 只用于日志里标明「是哪个机场」，不参与任何判断。 */
+function url_host_part(url) {
+	let host = replace(url, /^[a-z]+:\/\//, '');
+	host = replace(host, /^[^@]*@/, '');
+	host = replace(host, /[\/?#].*$/, '');
+	return host;
+}
+
+/* 日志里只保留主机名 + URL 指纹，绝不写完整订阅地址（含 token/查询参数）。
+ * 必须定义在 fetch_with_dns_retry 之前：ucode 的函数声明不是 JavaScript 那样
+ * 整体提升，运行到调用行时函数变量还没创建，会抛
+ * `access to undeclared variable url_log_label`，整轮订阅更新直接失败。 */
+function url_log_label(url) {
+	const clean = replace(url, /#.*$/, '');
+	return sprintf('%s#%s', url_host_part(clean), substr(md5(clean), 0, 8));
+}
+
 function fetch_with_dns_retry(url, ua, proxy) {
 	let response = wGETResponse(url, ua, proxy);
 	const reason = transient_failure(response);
@@ -1876,20 +1893,6 @@ function auto_flag_enabled() {
 		return false;
 
 	return true;
-}
-
-/* 只用于日志里标明「是哪个机场」，不参与任何判断。 */
-function url_host_part(url) {
-	let host = replace(url, /^[a-z]+:\/\//, '');
-	host = replace(host, /^[^@]*@/, '');
-	host = replace(host, /[\/?#].*$/, '');
-	return host;
-}
-
-/* 日志里只保留主机名 + URL 指纹，绝不写完整订阅地址（含 token/查询参数）。 */
-function url_log_label(url) {
-	const clean = replace(url, /#.*$/, '');
-	return sprintf('%s#%s', url_host_part(clean), substr(md5(clean), 0, 8));
 }
 
 /*
