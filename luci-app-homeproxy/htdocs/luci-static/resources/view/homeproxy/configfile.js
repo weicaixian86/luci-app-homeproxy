@@ -48,6 +48,9 @@ return view.extend({
 		const state = data || {};
 		const current = state.current || 'homeproxy-default';
 		const files = state.files || [];
+		const loadError = (state.result === false)
+			? (state.error || _('Failed to read configuration files.'))
+			: null;
 		const select = E('select', { 'class': 'cbi-input-select', 'style': 'min-width: 22em;' },
 			[ 'homeproxy-default' ].concat(files).map((name) => E('option', { value: name }, name)));
 
@@ -163,6 +166,7 @@ return view.extend({
 		};
 
 		const panel = E('div', { 'class': 'cbi-map' }, [
+			loadError ? E('div', { 'class': 'alert-message danger' }, loadError) : '',
 			E('h2', {}, _('Configuration File')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'class': 'cbi-value' }, [ E('div', { 'class': 'cbi-value-title' }, _('Select configuration file')), E('div', { 'class': 'cbi-value-field' }, [ select, ' ', apply ]) ]),

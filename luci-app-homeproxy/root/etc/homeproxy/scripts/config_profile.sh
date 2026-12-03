@@ -51,7 +51,9 @@ current_name() {
 atomic_copy() {
 	local src="$1" dst="$2" tmp
 	tmp="${dst}.tmp.$$"
-	cp "$src" "$tmp" 2>/dev/null || return 1
+	# cp 失败（最常见的是 overlay 写满）时也要把半截临时文件删掉；
+	# 否则它会被 list 当成一个合法的 homeproxy-* 配置列出来。
+	cp "$src" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
 	chmod 600 "$tmp" 2>/dev/null
 	mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp"; return 1; }
 	return 0
@@ -104,7 +106,7 @@ set_state() {
 
 case "${1:-}" in
 list)
-	ensure_default || fail '无法创建默认配置文件'
+	ensure_default || fail '无法创建默认配置文件（请检查 /etc/config 所在分区空间）'
 	printf 'current=%s\n' "$(current_name)"
 	printf '%s\n' homeproxy-default
 	for path in "$PROFILE_DIR"/homeproxy-*; do
@@ -112,6 +114,8 @@ list)
 		name="${path##*/}"
 		valid_name "$name" || continue
 		[ "$name" = "homeproxy-default" ] && continue
+		# 失败写入留下的 *.tmp.<pid> 不是用户配置，不能出现在下拉里。
+		case "$name" in *'.tmp.'*) continue ;; esac
 		printf '%s\n' "$name"
 	done
 	;;
@@ -188,7 +192,7 @@ upload)
 		exit 1
 	fi
 
-	atomic_copy "$UPLOAD_FILE" "$PROFILE_DIR/$name" || fail '无法保存配置文件'
+	atomic_copy "$UPLOAD_FILE" "$PROFILE_DIR/$name" || fail '无法保存配置文件（请检查 /etc/config 所在分区空间）'
 	rm -f "$UPLOAD_FILE"
 	printf '上传成功：%s\n' "$name"
 	;;

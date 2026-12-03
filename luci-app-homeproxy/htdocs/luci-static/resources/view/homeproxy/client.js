@@ -1334,6 +1334,11 @@ return view.extend({
 		}
 		so.default = 'default-dns';
 		so.rmempty = false;
+
+		o = s.taboption('routing', form.Flag, 'core_upx', _('Auto UPX compression'),
+			_('When the uncompressed core does not fit in the available space, automatically download and install a UPX-compressed core. If it still does not fit, the update fails and keeps the current core. Some older kernels may fail to start a UPX-compressed core; disable this option if that happens.'));
+		o.default = o.enabled;
+		o.rmempty = false;
 		/* Routing settings end */
 
 		/* Routing nodes start */

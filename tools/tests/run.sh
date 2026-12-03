@@ -3815,6 +3815,29 @@ else
 	bad "profile writes overwrite the target in place and can be left half-written"
 fi
 
+# 写入失败（典型是 overlay 写满）时，cp 留下的半截 .tmp.<pid> 必须清掉：
+# 否则下一次 list 会把它当成一个合法配置显示在下拉里。
+if sed -n '/^atomic_copy()/,/^}/p' "$PROFILE_SH" \
+   | grep -Fq 'cp "$src" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }'; then
+	ok "a failed profile copy removes its half-written temp file"
+else
+	bad "a failed profile copy leaves a homeproxy-*.tmp.* file behind"
+fi
+
+if grep -q 'isProfileName(line, false)' "$PKG/root/usr/share/rpcd/ucode/luci.homeproxy" \
+   && grep -q '无法读取配置文件列表' "$PKG/root/usr/share/rpcd/ucode/luci.homeproxy"; then
+	ok "profile list failures are reported as errors, not as fake configuration files"
+else
+	bad "profile list still turns its own error text into a selectable profile"
+fi
+
+if grep -q 'state.result === false' "$PROFILE_VIEW" \
+   && grep -q 'loadError' "$PROFILE_VIEW"; then
+	ok "the configuration page shows a profile-list failure instead of a fake entry"
+else
+	bad "the configuration page does not render profile-list errors"
+fi
+
 for method in config_profile_list config_profile_read config_profile_check \
               config_profile_switch config_profile_upload config_profile_delete; do
 	if ! grep -q "${method}:" "$PKG/root/usr/share/rpcd/ucode/luci.homeproxy"; then
@@ -4287,6 +4310,44 @@ if grep -q 'DOWNLOAD_ATTEMPTS' "$UC" \
 	ok "a failed core download lists every source with its return code"
 else
 	bad "a failed core download reports only a bare 'download failed'"
+fi
+
+# 空间不足时自动用 UPX 压缩内核，默认开启；用户仍可在路由设置最下方关闭，
+# 以规避个别老旧内核对 UPX 的兼容问题。老配置没有该选项时也按开启处理。
+if grep -q "option core_upx '1'" "$PKG/root/etc/config/homeproxy" \
+   && grep -q "form.Flag, 'core_upx'" "$CJS" \
+   && sed -n "/form.Flag, 'core_upx'/,+3p" "$CJS" | grep -q 'o.default = o.enabled' \
+   && sed -n '/^core_upx_enabled()/,/^}/p' "$UC" | grep -q '\[ -z "\$v" \] && v=1'; then
+	ok "auto UPX compression is enabled by default and can be explicitly turned off"
+else
+	bad "auto UPX compression is not enabled by default, not exposed, or ignores explicit 0"
+fi
+
+# 安装必须同目录暂存再 mv，且空间不足时返回 2 供下载层切换 UPX；不能再把
+# /tmp 里的解压文件直接跨文件系统 mv 到 overlay（234 现场就是这样把内核截断的）。
+if grep -q '^CORE_INSTALL_MARGIN=' "$UC" \
+   && sed -n '/^extract_and_install()/,/^}/p' "$UC" | grep -q 'return 2' \
+   && ! sed -n '/^extract_and_install()/,/^}/p' "$UC" | grep -q 'mv -f "$bin" "$CORE_BIN"'; then
+	ok "core install prechecks space and stages the binary on the target filesystem before replacing"
+else
+	bad "core install can still truncate the existing core when the target filesystem is full"
+fi
+
+if grep -q '^core_upx_enabled()' "$UC" \
+   && grep -q 'upx_asset_for_asset' "$UC" \
+   && grep -q '自动改用 UPX 压缩内核' "$UC"; then
+	ok "a space failure switches to the same-version UPX asset when the setting is enabled"
+else
+	bad "the core updater has no automatic UPX fallback"
+fi
+
+if grep -q 'CORE_SHA256_AMD64_UPX' "$UC" \
+   && grep -q '\*-linux-amd64-musl-upx.tar.gz' "$UC" \
+   && grep -q 'musl-upx.tar.gz' .github/workflows/build-deploy.yml \
+   && grep -q 'upx -9 --no-progress' .github/workflows/build-deploy.yml; then
+	ok "release builds a checksummed UPX core so devices do not need a local upx binary"
+else
+	bad "UPX core assets or their built-in checksums are not wired into the release"
 fi
 
 # 「默认出站（漏网之鱼）」下拉里那个 nil 选项其实是整个插件的总开关：选它

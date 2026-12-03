@@ -1268,6 +1268,10 @@ msgstr ""
 msgid "Failed to read %s: %s"
 msgstr ""
 
+#: htdocs/luci-static/resources/view/homeproxy/configfile.js:52
+msgid "Failed to read configuration files."
+msgstr ""
+
 #: htdocs/luci-static/resources/view/homeproxy/log.js:255
 msgid "Failed to save the log settings: %s"
 msgstr ""
@@ -4487,4 +4491,10 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2619
 msgid "Redirect DNS queries on TCP port 53 to the built-in DNS."
+msgstr ""
+
+msgid "Auto UPX compression"
+msgstr ""
+
+msgid "When the uncompressed core does not fit in the available space, automatically download and install a UPX-compressed core. If it still does not fit, the update fails and keeps the current core. Some older kernels may fail to start a UPX-compressed core; disable this option if that happens."
 msgstr ""

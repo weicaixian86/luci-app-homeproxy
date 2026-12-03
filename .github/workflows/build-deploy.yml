@@ -163,6 +163,18 @@ jobs:
             if [ "$arch" = "amd64" ]; then
               sed -i "s|^CORE_SHA256_AMD64V3=\".*\"|CORE_SHA256_AMD64V3=\"${digest}\"|" "$script"
             fi
+
+            upx_f="sha256-${arch}-upx.txt"
+            [ -f "$upx_f" ] || { echo "::error::missing UPX checksum artifact for ${arch} (${upx_f})"; exit 1; }
+            upx_digest="$(awk '{print $1}' "$upx_f")"
+            if [ "${#upx_digest}" -ne 64 ]; then
+              echo "::error::bad UPX checksum for ${arch}: ${upx_digest}"
+              exit 1
+            fi
+            sed -i "s|^CORE_SHA256_${key}_UPX=\".*\"|CORE_SHA256_${key}_UPX=\"${upx_digest}\"|" "$script"
+            if [ "$arch" = "amd64" ]; then
+              sed -i "s|^CORE_SHA256_AMD64V3_UPX=\".*\"|CORE_SHA256_AMD64V3_UPX=\"${upx_digest}\"|" "$script"
+            fi
           done
           grep -E '^CORE_SHA256_' "$script"
 
@@ -363,6 +375,13 @@ jobs:
           ver="${ver#v}"; ver="${ver#V}"
           [ -n "$ver" ] || ver="dev"
           VER="1.14.4-reF1nd"
+
+          # 同一份内核打两个包：普通包 + UPX 压缩包。设备空间不足且用户打开
+          # 「自动 UPX 压缩」时下后者；这样 234 这类没有 upx 命令的官方固件
+          # 也能用，不必在运行时依赖一个额外的可执行文件。
+          sudo apt-get update
+          sudo apt-get install -y upx-ucl
+
           cp -f "sing-box-${arch}" sing-box
           tar -czf "sing-box-${VER}_${ver}-linux-${arch}-musl.tar.gz" sing-box
           rm -f sing-box
@@ -372,8 +391,22 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$digest" > "sha256-${arch}.txt"
+
+          cp -f "sing-box-${arch}" sing-box
+          upx -9 --no-progress sing-box >/dev/null
+          upx -t sing-box >/dev/null
+          tar -czf "sing-box-${VER}_${ver}-linux-${arch}-musl-upx.tar.gz" sing-box
+          rm -f sing-box
+          upx_digest="$(sha256sum "sing-box-${VER}_${ver}-linux-${arch}-musl-upx.tar.gz" | awk '{print $1}')"
+          if [ "${#upx_digest}" -ne 64 ]; then
+            echo "::error::unexpected sha256 output for ${arch} UPX: ${upx_digest}"
+            exit 1
+          fi
+          printf '%s\n' "$upx_digest" > "sha256-${arch}-upx.txt"
           echo "${arch} tarball sha256: ${digest}"
-          ls -la "sing-box-${VER}_${ver}-linux-${arch}-musl.tar.gz"
+          echo "${arch} UPX tarball sha256: ${upx_digest}"
+          ls -la "sing-box-${VER}_${ver}-linux-${arch}-musl.tar.gz" \
+                 "sing-box-${VER}_${ver}-linux-${arch}-musl-upx.tar.gz"
 
       - name: Upload core binary artifact
         uses: actions/upload-artifact@v4
@@ -385,13 +418,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: core-tar-${{ matrix.arch }}
-          path: sing-box-1.14.4-reF1nd_*-linux-${{ matrix.arch }}-musl.tar.gz
+          path: sing-box-1.14.4-reF1nd_*-linux-${{ matrix.arch }}-musl*.tar.gz
 
       - name: Upload core checksum artifact
         uses: actions/upload-artifact@v4
         with:
           name: core-sha-${{ matrix.arch }}
-          path: sha256-${{ matrix.arch }}.txt
+          path: sha256-${{ matrix.arch }}*.txt
 
   # ===========================================================================
   # 3) 打包 zip + 独立 APK + 内核 tar.gz，并发布到 Release
@@ -446,14 +479,21 @@ jobs:
             src="artifacts/core-tar-${arch}/sing-box-${VER}_${version}-linux-${arch}-musl.tar.gz"
             [ -f "$src" ] || { echo "::error::missing core tarball: $src"; exit 1; }
             cp -f "$src" "./sing-box-${VER}_${version}-linux-${arch}-musl.tar.gz"
+            upx_src="artifacts/core-tar-${arch}/sing-box-${VER}_${version}-linux-${arch}-musl-upx.tar.gz"
+            [ -f "$upx_src" ] || { echo "::error::missing UPX core tarball: $upx_src"; exit 1; }
+            cp -f "$upx_src" "./sing-box-${VER}_${version}-linux-${arch}-musl-upx.tar.gz"
           done
           # amd64v3 候选：字节副本，与 amd64 校验值相同（update_core.sh 优先试 v3 名，失败回退 amd64）
           cp -f "sing-box-${VER}_${version}-linux-amd64-musl.tar.gz" "sing-box-${VER}_${version}-linux-amd64v3-musl.tar.gz"
+          cp -f "sing-box-${VER}_${version}-linux-amd64-musl-upx.tar.gz" "sing-box-${VER}_${version}-linux-amd64v3-musl-upx.tar.gz"
           # 顺手把校验值汇总成一个文件随 Release 发布，便于手工核对
           : > "sha256sums-${version}.txt"
           for arch in amd64 arm64; do
             printf '%s  sing-box-%s_%s-linux-%s-musl.tar.gz\n' \
               "$(awk '{print $1}' "artifacts/core-sha-${arch}/sha256-${arch}.txt")" \
+              "$VER" "$version" "$arch" >> "sha256sums-${version}.txt"
+            printf '%s  sing-box-%s_%s-linux-%s-musl-upx.tar.gz\n' \
+              "$(awk '{print $1}' "artifacts/core-sha-${arch}/sha256-${arch}-upx.txt")" \
               "$VER" "$version" "$arch" >> "sha256sums-${version}.txt"
           done
           cat "sha256sums-${version}.txt"

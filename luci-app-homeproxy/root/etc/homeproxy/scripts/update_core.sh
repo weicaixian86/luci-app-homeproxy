@@ -89,7 +89,13 @@ CORE_SHA256_AMD64V3=""
 CORE_SHA256_ARM64=""
 CORE_SHA256_ARMV7=""
 CORE_SHA256_MIPSLE=""
+CORE_SHA256_AMD64_UPX=""
+CORE_SHA256_AMD64V3_UPX=""
+CORE_SHA256_ARM64_UPX=""
 CORE_SHA256_MISSING="${CORE_SHA256_MISSING:-warn}"   # warn=放行并告警；fail=拒绝安装
+# 安装前要求的最小剩余空间。多留 2MB 给 chmod/chown、目录项和文件系统元数据，
+# 避免刚好卡在 ENOSPC 边缘把刚下好的内核写坏。
+CORE_INSTALL_MARGIN=2097152
 
 # Accelerator prefixes. Order matters: a reachable-but-slow source still burns
 # its whole --max-time before we fail over, so the fastest wins the front slot.
@@ -585,12 +591,34 @@ download_file() {
 builtin_sha256_for_asset() {
 	local asset="$1"
 	case "$asset" in
-		*-linux-amd64v3-musl.tar.gz) printf '%s' "$CORE_SHA256_AMD64V3" ;;
-		*-linux-amd64-musl.tar.gz)   printf '%s' "$CORE_SHA256_AMD64" ;;
-		*-linux-arm64-musl.tar.gz)   printf '%s' "$CORE_SHA256_ARM64" ;;
-		*-linux-armv7-musl.tar.gz)   printf '%s' "$CORE_SHA256_ARMV7" ;;
-		*-linux-mipsle-musl.tar.gz)  printf '%s' "$CORE_SHA256_MIPSLE" ;;
+		*-linux-amd64v3-musl-upx.tar.gz) printf '%s' "$CORE_SHA256_AMD64V3_UPX" ;;
+		*-linux-amd64-musl-upx.tar.gz)   printf '%s' "$CORE_SHA256_AMD64_UPX" ;;
+		*-linux-arm64-musl-upx.tar.gz)   printf '%s' "$CORE_SHA256_ARM64_UPX" ;;
+		*-linux-amd64v3-musl.tar.gz)     printf '%s' "$CORE_SHA256_AMD64V3" ;;
+		*-linux-amd64-musl.tar.gz)       printf '%s' "$CORE_SHA256_AMD64" ;;
+		*-linux-arm64-musl.tar.gz)       printf '%s' "$CORE_SHA256_ARM64" ;;
+		*-linux-armv7-musl.tar.gz)       printf '%s' "$CORE_SHA256_ARMV7" ;;
+		*-linux-mipsle-musl.tar.gz)      printf '%s' "$CORE_SHA256_MIPSLE" ;;
 		*) printf '%s' "" ;;
+	esac
+}
+
+# 「自动 UPX 压缩」开关（默认开启）。只有空间不足时才走压缩包；
+# 普通设备仍下载未压缩内核，避免把 eBPF 等未验证路径默认带进来。
+core_upx_enabled() {
+	local v
+	v="$(uci -q get homeproxy.config.core_upx 2>/dev/null)"
+	# 默认开启；只有用户明确保存为 0 才关闭。老配置没有这个选项时也按开启处理。
+	[ -z "$v" ] && v=1
+	[ "$v" = "1" ]
+}
+
+# 普通资产 -> 同版本的 UPX 压缩资产。CI 只发布 -musl.tar.gz 的压缩副本。
+upx_asset_for_asset() {
+	local asset="$1"
+	case "$asset" in
+		*-musl.tar.gz) printf '%s\n' "${asset%-musl.tar.gz}-musl-upx.tar.gz" ;;
+		*) return 1 ;;
 	esac
 }
 
@@ -674,7 +702,7 @@ installed_core_version() {
 }
 
 extract_and_install() {
-	local archive="$1" tmp_dir bin rc
+	local archive="$1" tmp_dir bin bin_size free old_size dest_dir staged old_removed=0
 
 	tmp_dir="$(mktemp -d "${CACHE_DIR}/extract.XXXXXX")" || return 1
 	tar -xzf "$archive" -C "$tmp_dir" >/dev/null 2>&1 || { rm -rf "$tmp_dir"; return 1; }
@@ -700,12 +728,56 @@ extract_and_install() {
 		return 1
 	fi
 
-	if ! mv -f "$bin" "$CORE_BIN"; then
+	bin_size="$(wc -c <"$bin" 2>/dev/null | tr -d ' ')"
+	case "$bin_size" in ''|*[!0-9]*) bin_size=0 ;; esac
+	dest_dir="$(dirname "$CORE_BIN")"
+	free="$(disk_free_bytes "$dest_dir")"
+	case "$free" in ''|*[!0-9]*) free=0 ;; esac
+	old_size=0
+	if [ -f "$CORE_BIN" ]; then
+		old_size="$(wc -c <"$CORE_BIN" 2>/dev/null | tr -d ' ')"
+		case "$old_size" in ''|*[!0-9]*) old_size=0 ;; esac
+	fi
+
+	# 同目录 cp + mv 才不会跨文件系统截断。原先直接 `mv "$bin" "$CORE_BIN"`：
+	# 缓存通常在 /tmp(tmpfs)，目标在 overlay，跨设备时 BusyBox mv 先拷贝再删除，
+	# 中途 ENOSPC 会把旧内核覆盖成半截文件（234 现场 core 从 83M 变 78.1M，
+	# 之后每次 version 都 SIGSEGV）。这里先确认空间；不够但旧内核腾出来够时，
+	# 明确记录后移除旧内核再复制。
+	if [ "$free" -gt 0 ] && [ "$free" -lt "$((bin_size + CORE_INSTALL_MARGIN))" ]; then
+		if [ "$old_size" -gt 0 ] && [ "$((free + old_size))" -ge "$((bin_size + CORE_INSTALL_MARGIN))" ]; then
+			log_download "目标分区可用空间 $(human_size "$free") 不足以安装 $(human_size "$bin_size")，先移除旧内核 $(human_size "$old_size") 再写入新内核"
+			if ! rm -f "$CORE_BIN"; then
+				log_download "移除旧内核失败，放弃本次安装（未改动其他文件）"
+				rm -rf "$tmp_dir"
+				return 1
+			fi
+			old_removed=1
+		else
+			log_download "空间不足：新内核 $(human_size "$bin_size")，目标分区仅剩 $(human_size "$free")；未改动现有内核"
+			rm -rf "$tmp_dir"
+			return 2
+		fi
+	fi
+
+	staged="${CORE_BIN}.new.$$"
+	if ! cp -f "$bin" "$staged"; then
+		log_download "复制内核到目标分区失败（空间不足或只读文件系统）"
+		rm -f "$staged"
 		rm -rf "$tmp_dir"
+		# 旧内核已经为了让位被删除：按“空间不足”返回，让下载层尝试更小的
+		# UPX 压缩包；否则调用方只会看到普通安装失败。
+		[ "$old_removed" = 1 ] && return 2
 		return 1
 	fi
-	chmod 0755 "$CORE_BIN" 2>/dev/null
-	chown root:root "$CORE_BIN" 2>/dev/null
+	chmod 0755 "$staged" 2>/dev/null
+	chown root:root "$staged" 2>/dev/null
+	if ! mv -f "$staged" "$CORE_BIN"; then
+		log_download "替换内核失败，保留临时文件 ${staged}"
+		rm -rf "$tmp_dir"
+		[ "$old_removed" = 1 ] && return 2
+		return 1
+	fi
 	rm -rf "$tmp_dir"
 	return 0
 }
@@ -813,10 +885,9 @@ core_direct_restore() {
 	return 0
 }
 
-# Download and install the matching reF1nd core for the given arch/asset.
-download_and_install() {
-	local arch="$1" asset="$2"
-	local asset_url rc
+# 下载单个发布资产到缓存并校验。普通内核与 UPX 压缩内核共用这一条路径。
+fetch_core_asset() {
+	local asset="$1" asset_url detail
 
 	setup_cache_dir
 	clear_cache
@@ -824,7 +895,7 @@ download_and_install() {
 	DOWNLOAD_ATTEMPTS=""
 	DOWNLOAD_ATTEMPTS_PROXIED=""
 	asset_url="https://github.com/${REFIND_REPO}/releases/download/${REFIND_TAG}/${asset}"
-	log_download "开始下载 reF1nd 内核：${asset}（架构 ${arch}）"
+	log_download "开始下载 reF1nd 内核：${asset}"
 
 	if ! download_file "$asset_url" "${CACHE_DIR}/${asset}" asset auto; then
 		core_direct_retry "$asset_url" "${CACHE_DIR}/${asset}"
@@ -835,7 +906,7 @@ download_and_install() {
 		# 一行收口，并且把每个源的返回码带上：6=域名解析不了，
 		# 28=超时，22=HTTP 4xx/5xx。没有这串数字，用户只能看到
 		# 「下载失败」四个字，分不清是自己的网络问题还是镜像失效。
-		local detail=""
+		detail=""
 		if [ -n "$DOWNLOAD_ATTEMPTS_PROXIED" ]; then
 			detail="经代理：${DOWNLOAD_ATTEMPTS_PROXIED}"
 		fi
@@ -847,21 +918,52 @@ download_and_install() {
 		return 1
 	fi
 
-	log_download "下载完成，开始校验与安装"
-
+	log_download "下载完成，开始校验"
 	if ! verify_sha256 "$asset" "${CACHE_DIR}/${asset}"; then
 		rm -f "${CACHE_DIR}/${asset}"
 		return 1
 	fi
+	return 0
+}
 
-	if ! extract_and_install "${CACHE_DIR}/${asset}"; then
-		log_download "安装失败：${asset}"
+# Download and install the matching reF1nd core for the given arch/asset.
+# 空间不足且开启了「自动 UPX 压缩」时，改下同版本 -upx 压缩包；仍装不下就
+# 保留现有内核，只写日志，绝不让旧内核半途被截断。
+download_and_install() {
+	local arch="$1" asset="$2"
+	local upx_asset rc
+
+	fetch_core_asset "$asset" || return 1
+
+	extract_and_install "${CACHE_DIR}/${asset}"
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		record_state "$REFIND_VERSION" "$arch"
+		log_download "reF1nd 内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
+		return 0
+	fi
+
+	if [ "$rc" -eq 2 ] && core_upx_enabled; then
+		upx_asset="$(upx_asset_for_asset "$asset")" || {
+			log_download "没有与 ${asset} 对应的 UPX 压缩资产，放弃安装"
+			return 1
+		}
+		log_download "未压缩内核空间不足，自动改用 UPX 压缩内核：${upx_asset}"
+		if fetch_core_asset "$upx_asset" && extract_and_install "${CACHE_DIR}/${upx_asset}"; then
+			record_state "$REFIND_VERSION" "$arch"
+			log_download "UPX 压缩内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
+			return 0
+		fi
+		log_download "UPX 压缩内核仍无法安装（空间不足、校验失败或下载失败），保留现有内核"
 		return 1
 	fi
 
-	record_state "$REFIND_VERSION" "$arch"
-	log_download "reF1nd 内核安装成功：$($CORE_BIN version 2>/dev/null | head -n1)"
-	return 0
+	if [ "$rc" -eq 2 ]; then
+		log_download "空间不足，且未启用「自动 UPX 压缩」；保留现有内核。可在「路由设置」底部打开该选项后重试"
+	else
+		log_download "安装失败：${asset}"
+	fi
+	return 1
 }
 
 # Ensure a usable reF1nd core is present. Returns 0 when /usr/bin/sing-box

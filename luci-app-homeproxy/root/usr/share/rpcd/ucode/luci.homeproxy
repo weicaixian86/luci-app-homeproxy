@@ -803,14 +803,24 @@ const methods = {
 	config_profile_list: {		call: function() {
 			const fd = popen(`/bin/sh ${shellquote(HP_DIR + '/scripts/config_profile.sh')} list 2>&1`),
 			      output = fd ? trim(readProcess(fd) || '') : '';
-			let current = '', files = [];
+			let current = '', files = [], listed = false;
 
 			for (let line in split(output, '\n')) {
-				if (substr(line, 0, 8) === 'current=')
+				if (substr(line, 0, 8) === 'current=') {
 					current = substr(line, 8);
-				else if (length(line) && line !== 'homeproxy-default')
+					listed = true;
+				}
+				/* 脚本失败时 stderr 会被 2>&1 并进 output；它不是配置文件名。
+				   以前这里把所有非 default 行都当文件，磁盘满时下拉里就出现
+				   「无法创建默认配置文件」，点它还会去切换一个不存在的文件。 */
+				else if (length(line) && line !== 'homeproxy-default'
+				         && isProfileName(line, false))
 					push(files, line);
 			}
+
+			if (!listed)
+				return { result: false, current: 'homeproxy-default', files: [], output: output,
+				         error: output || '无法读取配置文件列表' };
 
 			return { result: true, current: current || 'homeproxy-default', files: files, output: output };
 		}
