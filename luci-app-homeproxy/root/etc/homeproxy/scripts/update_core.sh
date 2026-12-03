@@ -929,7 +929,7 @@ fetch_core_asset() {
 # Download and install the matching reF1nd core for the given arch/asset.
 # 空间不足且开启了「自动 UPX 压缩」时，改下同版本 -upx 压缩包；仍装不下就
 # 保留现有内核，只写日志，绝不让旧内核半途被截断。
-download_and_install() {
+download_and_install_impl() {
 	local arch="$1" asset="$2"
 	local upx_asset rc
 
@@ -964,6 +964,14 @@ download_and_install() {
 		log_download "安装失败：${asset}"
 	fi
 	return 1
+}
+
+download_and_install() {
+	local rc
+	download_and_install_impl "$@"
+	rc=$?
+	clear_cache
+	return "$rc"
 }
 
 # Ensure a usable reF1nd core is present. Returns 0 when /usr/bin/sing-box

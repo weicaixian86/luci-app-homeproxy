@@ -4341,6 +4341,12 @@ else
 	bad "the core updater has no automatic UPX fallback"
 fi
 
+if sed -n '/^download_and_install()/,/^}/p' "$UC" | grep -q 'clear_cache'; then
+	ok "the downloaded core archive cache is cleared after install finishes"
+else
+	bad "the core archive cache is left behind after install"
+fi
+
 if grep -q 'CORE_SHA256_AMD64_UPX' "$UC" \
    && grep -q '\*-linux-amd64-musl-upx.tar.gz' "$UC" \
    && grep -q 'musl-upx.tar.gz' .github/workflows/build-deploy.yml \
