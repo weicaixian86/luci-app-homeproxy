@@ -183,14 +183,27 @@ jobs:
           set -e
           sdk_url="${{ matrix.sdk_url }}"
           sdk_rel="${sdk_url#*downloads.openwrt.org}"
-          MIRRORS="https://mirror-03.infra.openwrt.org https://mirrors.kernel.org/openwrt https://ftp.halifax.rwth-aachen.de/openwrt https://downloads.openwrt.org https://openwrt.proxy.ustclug.org https://mirrors.ustc.edu.cn/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt"
+          # 官方源放最前：mirror-03.infra 等镜像曾出现 TLS 中途 EOF
+          # (`curl: (56) error:0A000126:SSL routines::unexpected eof while reading`),
+          # 排在前面会把每个 job 的时间白白耗在一个坏节点上。
+          MIRRORS="https://downloads.openwrt.org https://mirrors.kernel.org/openwrt https://ftp.halifax.rwth-aachen.de/openwrt https://mirrors.ustc.edu.cn/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt https://openwrt.proxy.ustclug.org https://mirror-03.infra.openwrt.org"
           got=0
           for base in $MIRRORS; do
             url="${base}${sdk_rel}"
             echo "-> trying SDK mirror: $url"
+            # 先 HEAD 探活：一上来就 TLS EOF 的节点在 30s 内被跳过，
+            # 不浪费单镜像 900s 的下载超时。
+            if ! curl -fsSI --http1.1 --connect-timeout 15 --max-time 30 \
+                   --retry 2 --retry-delay 3 --retry-all-errors "$url" >/dev/null 2>&1; then
+              echo "probe failed from $base, skipping"
+              continue
+            fi
+            # 下载后必须能 tar -t 列出：避免拿到半截 HTML/截断 zst 却因 -f 返回 0。
+            # --speed-limit/--speed-time 把「连上但卡住」也判失败，触发换源。
             if curl -fsSL --http1.1 --connect-timeout 30 --max-time 900 \
-                 --retry 3 --retry-delay 5 --retry-all-errors \
-                 "$url" -o sdk.tar.zst; then
+                 --retry 5 --retry-delay 5 --retry-all-errors \
+                 --speed-limit 1024 --speed-time 60 \
+                 "$url" -o sdk.tar.zst && tar --zstd -tf sdk.tar.zst >/dev/null 2>&1; then
               echo "downloaded from $base"
               got=1
               break
@@ -212,7 +225,7 @@ jobs:
           chmod 0755 package/luci-app-homeproxy/root/etc/init.d/* \
                      package/luci-app-homeproxy/root/etc/homeproxy/scripts/* 2>/dev/null || true
           echo "CONFIG_PACKAGE_luci-app-homeproxy=m" >> .config
-          echo 'CONFIG_DOWNLOAD_MIRRORS="https://mirror-03.infra.openwrt.org https://mirrors.kernel.org/openwrt https://ftp.halifax.rwth-aachen.de/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt"' >> .config
+          echo 'CONFIG_DOWNLOAD_MIRRORS="https://downloads.openwrt.org https://mirrors.kernel.org/openwrt https://ftp.halifax.rwth-aachen.de/openwrt https://mirrors.ustc.edu.cn/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt https://mirror-03.infra.openwrt.org"' >> .config
           make defconfig
           grep -E '^CONFIG_PACKAGE_luci-app-homeproxy=' .config
           make package/luci-app-homeproxy/compile V=s -j"$(nproc)"
