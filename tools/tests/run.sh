@@ -2868,6 +2868,16 @@ else
 	bad "url_log_label is used before its definition: subscription retry path dies at runtime"
 fi
 
+# 同一类前向引用（0.4.52 现场）：parse_yaml_value 调用后定义的
+# parse_yaml_inline_object；iKuuu 的 Clash YAML 含 `{name: ..., ...}` 行，
+# ucode 抛 access to undeclared variable，整轮订阅更新在最后一家机场前中止。
+if ! grep -q 'parse_yaml_inline_object' "$UPD" \
+   && awk '/^function parse_yaml_value\(/,/^}/' "$UPD" | grep -q 'obj\[kv.key\] = parse_yaml_value(kv.value)'; then
+	ok "inline YAML maps are parsed without a forward function reference"
+else
+	bad "parse_yaml_value references a later-defined helper: inline-map YAML aborts the update"
+fi
+
 if grep -q "type: 'remote'" "$GC" \
    && grep -q 'url: provider_mirror_exists(group_hash) ? provider_mirror_url(group_hash) : url' "$GC" \
    && grep -q 'initial_path: provider_seed_path(group_hash)' "$GC"; then
@@ -2895,6 +2905,17 @@ if grep -q 'function provider_content_has_nodes' "$GC" \
 	ok "a provider is only emitted when its seed/mirror file actually contains parseable nodes"
 else
 	bad "a broken/empty seed can still be emitted, killing the whole core with 'no servers found'"
+fi
+
+# provider 内容校验曾只认 `://`；iKuuu 的 Clash YAML 经 filter_sub base64 包装后
+# 没有 `://`，UCI 里已有 39 个节点，provider 仍被跳过，面板只剩 4 家机场。
+if grep -q 'function provider_text_has_nodes' "$GC" \
+   && grep -q 'in_proxies' "$GC" \
+   && grep -q '"outbounds"' "$GC" \
+   && grep -q '"servers"' "$GC"; then
+	ok "provider content guard also recognizes Clash YAML and sing-box/SIP008 JSON"
+else
+	bad "provider content guard only recognizes :// lists: YAML/JSON providers silently disappear"
 fi
 
 # 防回归：get_outbound() 的策略组类型枚举必须包含 score。
@@ -3316,6 +3337,17 @@ if grep -q 'function local_proxy_listening' "$SUB_UC" \
 	ok "a dead local proxy port is detected and the request is skipped"
 else
 	bad "the local proxy port check is broken: 'kernel is off' could be logged as 'proxy is broken'"
+fi
+
+# 现场 2026-12-04 19:12：服务 reload 尚未监听 5330 时点了「更新全部订阅」，
+# 6 条订阅在同一秒全被判为“local proxy not listening”，而内核 2 秒后才起。
+# Proxy-only 必须短暂等待端口，而不是把“正在启动”当成“代理坏了”。
+if grep -q 'waiting up to 15 seconds for the service to start' "$SUB_UC" \
+   && grep -q 'for (let i = 0; i < 15; i++)' "$SUB_UC" \
+   && grep -q 'local proxy is ready; continuing' "$SUB_UC"; then
+	ok "proxy-only updates wait for a restarting core instead of failing every subscription instantly"
+else
+	bad "clicking update while the core is restarting still fails every subscription instantly"
 fi
 
 if grep -q 'httpFetch(url, ua, 60, proxy)' "$HP_LIB"; then

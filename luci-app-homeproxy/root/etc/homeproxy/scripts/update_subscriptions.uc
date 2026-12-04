@@ -1463,6 +1463,17 @@ function strip_yaml_quotes(value) {
 	return value;
 }
 
+function parse_yaml_key_value(line) {
+	const m = match(line, /^([^:]+):\s*(.*)$/);
+	if (!m)
+		return null;
+
+	return {
+		key: strip_yaml_quotes(trim(m[1])),
+		value: m[2]
+	};
+}
+
 function parse_yaml_value(value) {
 	value = trim(value || '');
 	if (value === '' || value === 'null' || value === '~')
@@ -1476,8 +1487,16 @@ function parse_yaml_value(value) {
 		return arr;
 	}
 
-	if (match(value, /^\{.*\}$/))
-		return parse_yaml_inline_object(value);
+	if (match(value, /^\{.*\}$/)) {
+		let obj = {};
+		const inner = substr(value, 1, length(value) - 2);
+		for (let part in split_top_level(inner, ',')) {
+			const kv = parse_yaml_key_value(part);
+			if (kv)
+				obj[kv.key] = parse_yaml_value(kv.value);
+		}
+		return obj;
+	}
 
 	value = strip_yaml_quotes(value);
 	if (value === 'true')
@@ -1486,31 +1505,6 @@ function parse_yaml_value(value) {
 		return false;
 
 	return value;
-}
-
-function parse_yaml_key_value(line) {
-	const m = match(line, /^([^:]+):\s*(.*)$/);
-	if (!m)
-		return null;
-
-	return {
-		key: strip_yaml_quotes(trim(m[1])),
-		value: m[2]
-	};
-}
-
-function parse_yaml_inline_object(text) {
-	let obj = {};
-	text = trim(text);
-	text = substr(text, 1, length(text) - 2);
-
-	for (let part in split_top_level(text, ',')) {
-		const kv = parse_yaml_key_value(part);
-		if (kv)
-			obj[kv.key] = parse_yaml_value(kv.value);
-	}
-
-	return obj;
 }
 
 function yaml_indent(line) {
@@ -1560,7 +1554,7 @@ function parse_mihomo_yaml(text) {
 				continue;
 
 			if (match(line, /^\{.*\}$/)) {
-				current = parse_yaml_inline_object(line);
+				current = parse_yaml_value(line);
 				current.nodetype = 'mihomo';
 				stack = [{ indent: yaml_indent(raw_line), obj: current }];
 				continue;
@@ -2064,6 +2058,20 @@ function main() {
 	 * 前提下退出。旧版在下载前就 `init_action('homeproxy','stop')`（所谓
 	 * 「绕过自身代理」），失败再 start 回来——更新不成功也会把当前服务断
 	 * 一次流，面板上就是「点了更新、代理闪断一下、节点却没变」。 */
+	if (proxy_url && !local_proxy_listening(proxy_url)) {
+		log(sprintf('Proxy-only mode: local proxy %s is not listening; waiting up to 15 seconds for the service to start.', proxy_url));
+
+		for (let i = 0; i < 15; i++) {
+			system('sleep 1');
+
+			if (local_proxy_listening(proxy_url))
+				break;
+		}
+
+		if (local_proxy_listening(proxy_url))
+			log('Proxy-only mode: local proxy is ready; continuing.');
+	}
+
 	let succeeded = 0, failed = 0, failed_groups = {};
 
 	for (let url in subscription_urls) {

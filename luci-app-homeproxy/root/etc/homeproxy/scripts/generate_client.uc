@@ -1106,6 +1106,44 @@ function provider_seed_exists(group_hash) {
    等 `key=value` 形式），剩余内容要么是明文链接列表（含 `://`），要么是
    base64 链接列表（decodeBase64Str 后含 `://`）——任一成立才算「有节点」。
    `path` 为文件绝对路径；文件不存在/不可读/无节点一律返回 false。 */
+function provider_text_has_nodes(text) {
+	if (isEmpty(text))
+		return false;
+
+	text = replace(text, /\r/g, '');
+	if (index(text, '://') >= 0)
+		return true;
+
+	let lines = split(text, '\n'),
+	    in_proxies = false;
+	for (let line in lines) {
+		const t = trim(line);
+		if (!in_proxies) {
+			if (match(t, /^proxies\s*:/)) {
+				in_proxies = true;
+				if (index(t, '[') >= 0 && index(t, '{') >= 0)
+					return true;
+			}
+			continue;
+		}
+		if (isEmpty(t) || t === '---')
+			continue;
+		if (match(t, /^-/)) {
+			if (index(t, '{') >= 0 || match(t, /^-\s*name\s*:/))
+				return true;
+			continue;
+		}
+		if (match(t, /^[A-Za-z0-9_-]+\s*:/))
+			break;
+	}
+
+	if ((index(text, '"outbounds"') >= 0 || index(text, '"servers"') >= 0)
+	    && index(text, '"server"') >= 0)
+		return true;
+
+	return false;
+}
+
 function provider_content_has_nodes(path) {
 	if (isEmpty(path))
 		return false;
@@ -1132,14 +1170,12 @@ function provider_content_has_nodes(path) {
 	if (isEmpty(content))
 		return false;
 
-	/* ① 明文链接列表 */
-	if (index(content, '://') >= 0)
+	if (provider_text_has_nodes(content))
 		return true;
 
-	/* ② base64 链接列表：尝试解码，解出含 '://' 即算有节点。 */
 	let decoded = null;
 	try { decoded = decodeBase64Str(content); } catch (e) { decoded = null; }
-	if (decoded != null && type(decoded) === 'string' && index(decoded, '://') >= 0)
+	if (decoded != null && type(decoded) === 'string' && provider_text_has_nodes(decoded))
 		return true;
 
 	return false;
