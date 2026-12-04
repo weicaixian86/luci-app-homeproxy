@@ -2918,6 +2918,57 @@ else
 	bad "provider content guard only recognizes :// lists: YAML/JSON providers silently disappear"
 fi
 
+# ── 订阅更新：机场侧 403/401/451 与本地网络故障区分（0.4.53 现场） ──────────
+# LY 机场按出口 IP 风控，直连/代理都 403。旧日志只写 `exit=22 … error: 403`，
+# 与 DNS 失败/证书错误无法区分，用户会去查本地网络（方向错）。必须有一个
+# 专门的判定函数把「机场拒绝访问」单独标出来。
+if grep -q 'function rejected_by_airport' "$UPD" \
+   && grep -q 'rejected by airport' "$UPD" \
+   && grep -q 'error: (401|403|451)' "$UPD"; then
+	ok "airport-side 401/403/451 rejections are labelled distinctly from network failures"
+else
+	bad "403/451 from the airport still looks like a generic network failure"
+fi
+
+# ── 订阅更新：kept 的机场带上次成功时间（0.4.53 现场） ──────────────────────
+# 机场按时间窗/出口 IP 拦时，只看 (kept) 判断不出「刚失败一次」还是「几天没
+# 成功、数据早过期」。汇总行要带上次成功的时间或 never succeeded。
+if grep -q "kept, last success" "$UPD" \
+   && grep -q "kept, never succeeded" "$UPD"; then
+	ok "kept subscriptions report their last successful update time (staleness visible)"
+else
+	bad "kept subscriptions give no staleness hint: cannot tell a fresh failure from days-stale data"
+fi
+
+# ── 订阅更新：正文 MD5 未变则跳过解析，但手动触发必须强制真抓（0.4.53） ──────
+# 借鉴 Passwall 的「没有变化，无需更新」：定时任务/自动拉取每轮不必把同内容的
+# 正文重新解析、逐节点 diff、重写 uci。但手动/面板按钮点了必须看到刷新，否则
+# 用户以为坏了 —— 对应 Passwall 的 `not manual_sub` 守卫。
+if grep -q 'function write_body_md5' "$UPD" \
+   && grep -q 'function read_body_md5' "$UPD" \
+   && grep -q 'read_body_md5(groupHash) === body_md5' "$UPD" \
+   && grep -q 'const manual_trigger = (provider_update_trigger || match(cli_source, /手动/))' "$UPD"; then
+	ok "unchanged subscription bodies skip re-parsing, but manual/panel triggers always re-fetch"
+else
+	bad "body-MD5 skip missing, or a manual trigger could be skipped (button appears to do nothing)"
+fi
+
+# 「全部正文未变化」必须算成功，不能落到 no-valid-node 的失败分支返回 false
+# （否则界面误报失败、cron 记 rc≠0）。
+if grep -q 'unchanged > 0 && failed === 0' "$UPD"; then
+	ok "an all-unchanged round is treated as success, not as a fetch failure"
+else
+	bad "an all-unchanged round can be misreported as 'no valid node found' failure"
+fi
+
+# 分母必须是订阅总数，不能是 succeeded+failed（未变化的机场两边都不计）。
+if grep -q 'const total_subs = length(subscription_urls)' "$UPD" \
+   && grep -q 'succeeded, total_subs, failed' "$UPD"; then
+	ok "update summary counts unchanged airports in the denominator (total, not succeeded+failed)"
+else
+	bad "update summary denominator excludes unchanged airports: 'X of Y' undercounts"
+fi
+
 # 防回归：get_outbound() 的策略组类型枚举必须包含 score。
 # 漏掉 'score' 的现场后果（238，2026-11-22）：routing_node node='score' 的组
 # （如「亚洲自动」）作为 routing_rule.outbound 时，get_outbound 会把 'score'

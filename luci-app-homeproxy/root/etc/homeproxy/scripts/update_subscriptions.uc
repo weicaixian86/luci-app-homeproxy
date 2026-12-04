@@ -1786,6 +1786,29 @@ function rate_limited(response) {
 		&& length(match(response.headers ?? '', /error: 429/)) > 0;
 }
 
+/* 机场侧直接拒绝：401/403/451。与「网络不通」要分开说。
+ *
+ * 现场（2026-12-04，238/234）：LY 机场对出口 IP 做了风控，直连和代理都返回
+ * HTTP 403，正文是一张「您可能正在使用代理访问本网站」的 Cloudflare 页面。
+ * 以前日志只写 `exit=22, bytes=0, stderr=curl: (22) … error: 403`，读起来跟
+ * DNS 失败、证书错误、路由不通长得一样，用户会去查本地网络——方向就错了。
+ * 这类失败的正确处置是「换出口 IP / 换时间窗 / 联系机场」，不是查 DNS。
+ *
+ * 判据必须同时满足：
+ *   · 正文为空（拿到了内容就说明没被拦）；
+ *   · exitcode 22（curl -f 把 4xx 记成 22）；
+ *   · stderr 里那行 `error: 401/403/451`。
+ * 429 不并入这里：429 是限流（rate_limited 已单独处理），不是「拒绝访问」。 */
+function rejected_by_airport(response) {
+	if (!response || !isEmpty(response.body))
+		return false;
+
+	if (response.exitcode !== 22)
+		return false;
+
+	return length(match(response.headers ?? '', /error: (401|403|451)/)) > 0;
+}
+
 /* 只用于日志里标明「是哪个机场」，不参与任何判断。 */
 function url_host_part(url) {
 	let host = replace(url, /^[a-z]+:\/\//, '');
@@ -2034,6 +2057,33 @@ function write_provider_seed(group_hash, body, info) {
 			path, length(check ?? ''), length(payload)));
 }
 
+/* ── 正文指纹：内容未变就跳过解析与写 uci ────────────────────────────────────
+ *
+ * 借鉴 Passwall（subscribe.lua `old_md5 == new_md5` 时「没有变化，无需更新」）：
+ * 定时任务与「更新全部」每轮都把 6 个机场的正文重新解析、逐节点 diff、重写
+ * uci，即便机场这轮返回的是一模一样的正文。对「机场侧 10 分钟窗口内反复
+ * 拉同一份缓存」这种场景尤其浪费，且让日志被大量 Skipping duplicate 淹没。
+ *
+ * 指纹只存「机场实际返回的正文」的 md5（不含 userinfo 首行——流量/到期每轮
+ * 都可能变，不能进指纹），文件与种子同目录：<HP_DIR>/providers/<hash>.body.md5。
+ *
+ * ⚠️ 只在**非手动**触发时跳过。面板单机场「更新」按钮、手动「更新全部」/
+ *    终端触发都必须真解析真写入——用户点了按钮却看到「没有变化」、节点没刷新，
+ *    会以为功能坏了（这也是 Passwall `not manual_sub` 的用意）。 */
+function subscription_body_md5_path(group_hash) {
+	return sprintf('%s/providers/%s.body.md5', HP_DIR, group_hash);
+}
+
+function read_body_md5(group_hash) {
+	return trim(readfile(subscription_body_md5_path(group_hash)) || '');
+}
+
+function write_body_md5(group_hash, body) {
+	try {
+		writefile(subscription_body_md5_path(group_hash), md5(body) + '\n');
+	} catch (e) {}
+}
+
 function main() {
 	cleanup_subscription_info();
 
@@ -2045,6 +2095,12 @@ function main() {
 	                (provider_update_id ? '面板单个机场「更新」按钮' :
 	                (scheduled ? '定时任务（cron，update_crond.sh）' : '手动（终端/SSH）'));
 	log(sprintf('==== 订阅更新开始：来源=%s，共 %d 个订阅 ====', trigger, length(subscription_urls)));
+
+	/* 手动触发必须真解析、真写 uci，不能因「正文没变」而跳过——否则用户点了
+	   按钮却看到节点没刷新，会以为功能坏了。判定：面板单机场按钮、或来源里
+	   带「手动」（终端/SSH、界面「更新全部」都会带这个词）。cron 与开机自愈
+	   不受此约束，可走 MD5 跳过。 */
+	const manual_trigger = (provider_update_trigger || match(cli_source, /手动/));
 
 	/* 抓取方式必须在日志开头就能对上：这个开关在 0.2.4 之前是死的，
 	   日志里骂「到底走没走代理」根本无从判断。
@@ -2072,7 +2128,7 @@ function main() {
 			log('Proxy-only mode: local proxy is ready; continuing.');
 	}
 
-	let succeeded = 0, failed = 0, failed_groups = {};
+	let succeeded = 0, failed = 0, failed_groups = {}, unchanged = 0;
 
 	for (let url in subscription_urls) {
 		url = replace(url, /#.*$/, '');
@@ -2090,11 +2146,15 @@ function main() {
 		if (isEmpty(res)) {
 			/* fetch_subscription() 已按模式逐跳记过原因，这里只收口成一行总失败。
 			   新模式：勾选=只走代理、不勾=只走直连，二者互斥，没有「两跳」。
-			   429 是例外：机场限流，单独标出来，别让人误以为是路由不通。 */
+			   429 与 401/403/451 是例外：前者是机场限流，后者是机场按出口 IP
+			   直接拒绝（风控），都要单独标出来，别让人误以为是本地网络坏了。 */
 			const why = describe_fetch_failure(response);
-			const hops = rate_limited(response)
-				? (proxy_url ? 'throttled by airport (429)' : 'direct-only, throttled by airport (429)')
-				: (proxy_url ? 'proxy-only mode' : 'direct-only mode');
+			const hops = rejected_by_airport(response)
+				? (proxy_url ? 'rejected by airport (egress IP / access control), not a local network failure'
+				             : 'direct-only, rejected by airport (egress IP / access control), not a local network failure')
+				: (rate_limited(response)
+					? (proxy_url ? 'throttled by airport (429)' : 'direct-only, throttled by airport (429)')
+					: (proxy_url ? 'proxy-only mode' : 'direct-only mode'));
 
 			log(sprintf('Failed to fetch resources from %s (%s%s).', url_log_label(url),
 				length(hops) ? hops + ': ' : '', why));
@@ -2107,6 +2167,31 @@ function main() {
 		   看到「节点少了」，却不知道是响应太大而不是订阅本身的问题。 */
 		if (response.truncated)
 			log(sprintf('Warning: the response from %s exceeded the 16 MiB limit and was truncated; the node list may be incomplete.', url_log_label(url)));
+
+		/* 非手动触发且正文 md5 与上次相同：跳过解析与写 uci，沿用现有节点。
+		   - 指纹只比「机场返回的正文」，不含 userinfo 首行（流量/到期每轮都可能变）。
+		   - 手动/面板按钮触发时 manual_trigger 为真，绝不跳过（用户点了要看到刷新）。
+		   - 跳过时 node_cache[groupHash] 仍是空表，下方孤儿清理会走
+		     `length(...)===0 → return null` 分支保留旧节点，不会误删。
+		   - 但要刷新一次 userinfo（流量/到期），并写回 seed 首行 —— 否则重启后
+		     流量显示会停留在上一轮。这里只更新 subinfo，不碰节点。 */
+		const body_md5 = md5(res);
+		if (!manual_trigger && read_body_md5(groupHash) === body_md5) {
+			const info_option = subscription_info_option(url),
+			      previous_info = previous_subscription_info(info_option),
+			      fresh_info = parse_subscription_userinfo(response.headers);
+
+			if (fresh_info || previous_info) {
+				const merged = merge_subscription_info(fresh_info, previous_info);
+				merged.updated_at = getTime();
+				uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', merged));
+			}
+
+			log(sprintf('订阅「%s」(%s) 正文未变化，跳过解析、沿用现有节点。',
+				subscription_display_name(url), url_host_part(url)));
+			unchanged++;
+			continue;
+		}
 
 		/* 默认格式（base64 / YAML）常常比 sing-box 专用格式少一批节点。
 		   开关打开时按需补抓一次带 ?flag=singbox 的正文，只有**解析出的节点
@@ -2254,13 +2339,36 @@ function main() {
 			   因此重启后**不联网**也能还原上次的流量与到期。 */
 			write_provider_seed(groupHash, res, subscription_info);
 			uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', subscription_info));
+			/* 正文指纹只在成功解析后写：这样下次同内容的非手动触发才能跳过。
+			   放在这里而非抓取后立刻写——解析失败时不落指纹，下一轮该重试。 */
+			write_body_md5(groupHash, res);
 
 			log(sprintf('Successfully fetched %s nodes of total %s from %s.', count, length(nodes), url_log_label(url)));
 			succeeded++;
 		}
 	}
 
+	/* 「本轮一个都没解析」有两种原因，必须区分：
+	 *   ① 所有订阅都**抓取失败**（failed 条数 == 订阅总数）→ 真失败，返回 false；
+	 *   ② 所有订阅都是「正文未变化，跳过解析」（unchanged 条数 == 订阅总数）→
+	 *      这是**成功**：内容没变，无需动 uci/服务。若不特判，会被下面当成
+	 *      「no valid node found」返回 false，界面误报失败、cron 记 rc≠0。 */
 	if (isEmpty(node_result)) {
+		if (unchanged > 0 && failed === 0) {
+			log(sprintf('全部 %d 个订阅正文均未变化，保持现有配置（无需重启内核）。', unchanged));
+			log('Nodes per subscription: ' + join(' ', map(all_subscription_urls, (u) => {
+				const gh = md5(replace(u, /#.*$/, ''));
+				let c = 0;
+				uci.foreach(uciconfig, ucinode, (cfg) => {
+					if (cfg.grouphash === gh)
+						c++;
+					return null;
+				});
+				return sprintf('%s=%d', subscription_display_name(u), c);
+			})) + '.');
+			return true;
+		}
+
 		log('Failed to update subscriptions: no valid node found.');
 
 		/* 服务从未被停过（见 main() 开头的注释），失败时什么都不用恢复。
@@ -2300,6 +2408,7 @@ function main() {
 		valid_group_hashes[md5(replace(u, /#.*$/, ''))] = true;
 
 	let added = 0, removed = 0;
+	const orphan_body_md5_cleaned = {};
 	uci.foreach(uciconfig, ucinode, (cfg) => {
 		/* Nodes created by the user */
 		if (!cfg.grouphash)
@@ -2314,6 +2423,12 @@ function main() {
 		 * 判据二选一都满足才算孤儿：不在本轮缓存、且不在任何现存订阅的合法集合里 */
 		if (!(cfg.grouphash in node_cache)) {
 			if (!(cfg.grouphash in valid_group_hashes)) {
+				/* 该 URL 已被删除/更换：连同它的正文指纹文件一起清掉，
+				   否则下次再加回同名 URL 会因「指纹命中」而跳过应有的首次解析。 */
+				if (cfg.grouphash && !orphan_body_md5_cleaned[cfg.grouphash]) {
+					system('rm -f ' + subscription_body_md5_path(cfg.grouphash));
+					orphan_body_md5_cleaned[cfg.grouphash] = true;
+				}
 				uci.delete(uciconfig, cfg['.name']);
 				removed++;
 				log(sprintf('Removing orphan node: %s.', cfg.label || cfg['.name']));
@@ -2534,25 +2649,44 @@ function main() {
 		      count = nodes_per_group[group_hash] ?? 0;
 
 		/* 这次没抓到的机场：节点的确是这些，但它们是上一轮留下的 —— 标个
-		   kept，免得被读成「这轮刚拉到的」。 */
-		push(per_subscription, sprintf('%s=%d%s', subscription_display_name(url), count,
-			failed_groups[group_hash] ? '(kept)' : ''));
+		   kept，免得被读成「这轮刚拉到的」。
+		   再带上「上次成功的时间」：机场侧限流/风控（如 403）往往是按时间窗
+		   或出口 IP 拦的，只看 (kept) 判断不出「是刚失败一次，还是已经几天没
+		   更新成功、数据早就过期」。这里只读已存的 subinfo.updated_at，不改。 */
+		let kept_note = '';
+		if (failed_groups[group_hash]) {
+			const prev = previous_subscription_info(subscription_info_option(url));
+			const stamp = prev?.updated_at;
+			kept_note = stamp ? sprintf('(kept, last success %s)', stamp) : '(kept, never succeeded)';
+		}
+
+		push(per_subscription, sprintf('%s=%d%s', subscription_display_name(url), count, kept_note));
 	}
 
 	log(sprintf('%s nodes added, %s removed, %d nodes in total.',
 		added, removed, total_nodes));
 	log(sprintf('Nodes per subscription: %s.', join(' ', per_subscription)));
 
+	/* 分母必须用「订阅总数」而不是 succeeded+failed：
+	   正文未变化而跳过的机场既不在 succeeded 也不在 failed，用两者之
+	   和会把总数说少（现场 6 个订阅报成 5）。 */
+	const total_subs = length(subscription_urls);
+
 	/* 部分失败时不许再说「Successfully」：这句话骗过一次排查——日志写着成功，
-	   用户却少了一整个机场的节点。失败数直接写进结论行和完成横幅。 */
+	   用户却少了一整个机场的节点。失败数直接写进结论行和完成横幅。
+	   「正文未变化跳过」也算正常成功，只是不重复解析，单独点出条数。 */
 	if (failed > 0)
-		log(sprintf('Updated %s of %s subscriptions, %s failed (their previous nodes were kept).',
-			succeeded, succeeded + failed, failed));
+		log(sprintf('Updated %s of %s subscriptions, %s failed (their previous nodes were kept)%s.',
+			succeeded, total_subs, failed,
+			unchanged > 0 ? sprintf(', %s unchanged', unchanged) : ''));
+	else if (unchanged > 0)
+		log(sprintf('Successfully updated subscriptions: %s changed, %s unchanged (skipped re-parse).',
+			succeeded, unchanged));
 	else
 		log('Successfully updated subscriptions.');
 
 	log(sprintf('==== 订阅更新完成：新增 %s 个、删除 %s 个，现有 %d 个订阅节点，共 %d 个订阅%s ====',
-		added, removed, total_nodes, length(subscription_urls),
+		added, removed, total_nodes, total_subs,
 		failed > 0 ? sprintf('，其中 %d 个抓取失败', failed) : ''));
 
 	return true;
