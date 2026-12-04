@@ -2799,6 +2799,15 @@ else
 	bad "rpcd lacks the score_group_update trigger method"
 fi
 
+# writeHeaderFile() 的判空不能借用 homeproxy.uc 的 isEmpty()：rpcd 插件没有
+# import 它，调用会抛 Reference error；score_status 的 try/catch 会把它吞成
+# 「没有任何综合评分组」，于是页面上明明有评分组却显示空提示。
+if ! grep -q 'if (isEmpty(path))' "$LP"; then
+	ok "rpcd writeHeaderFile uses a native empty check (no unimported isEmpty())"
+else
+	bad "rpcd calls the unimported isEmpty() helper; every Clash API request dies and score cards stay empty"
+fi
+
 # 0.4.41（238 现场：OOM 杀 sing-box → 出站未就绪 → 评分器 --quick 检出大批失败
 # → 触发全量 run 自激 → 单轮 3+ 分钟、crond 报 process already running 堆积 →
 # CPU/磁盘打满 17 分钟 → uhttpd/sshd 抢不到调度、WebUI/SSH 应用层超时）。
@@ -3208,6 +3217,20 @@ else
 	bad "empty groups can still kill the core, or a dead core leaves the LAN without DNS"
 fi
 
+# 运行中修改 table_mark/tproxy_mark/tun_mark 后，stop_service 若按新的 UCI
+# 值清理，旧 ip rule/route 会留在原 table 里。启动时把实际应用值写入
+# routing-state，停止时优先按它清理。
+if grep -q '^ROUTING_STATE=' "$INIT_SH" \
+   && grep -q '^routing_state_write() {' "$INIT_SH" \
+   && grep -q '^routing_state_get() {' "$INIT_SH" \
+   && grep -q 'routing_state_write "$table_mark" "$tproxy_mark" "$tun_mark" "$tun_name"' "$INIT_SH" \
+   && grep -q 'routing_state_get table_mark' "$INIT_SH" \
+   && grep -q 'rm -f "$ROUTING_STATE"' "$INIT_SH"; then
+	ok "routing teardown uses the marks that were actually applied, not the current UCI values"
+else
+	bad "changing table_mark while running can leave stale ip rules after stop"
+fi
+
 # 真机全功能走查（0.2.9）查出的三个后端问题，各留一条闸门：
 #   ① singbox_generator 把空 params 也拼进命令行 → `generate uuid ''` 报
 #      `unknown command ""`，uuid / reality-keypair / wg-keypair 三个「生成」
@@ -3316,6 +3339,22 @@ if [ -f "$ASYNC_SH" ] && [ -x "$ASYNC_SH" ] \
 	ok "the subscription updater is launched detached and records pid/rc"
 else
 	bad "update_subscriptions.uc is still run inline: rpcd's ~30 s ceiling turns a slow airport into a bogus error"
+fi
+
+# 普通重启不再反复打机场接口：只有首次安装后（标记文件不存在）的启动才带
+# --boot 拉一次；成功由脱管进程写标记，失败不写，下次重启还能重试。定时任务
+# 与面板按钮的调用不带 --boot，因此行为完全不变。
+if grep -Fq 'BOOT_SUB_MARK=' "$INIT_SH" \
+   && grep -Fq '[ ! -f "$BOOT_SUB_MARK" ]' "$INIT_SH" \
+   && grep -Fq 'update_subscriptions_async.sh --detach --boot' "$INIT_SH" \
+   && grep -Fq 'BOOT_MARK=' "$ASYNC_SH" \
+   && grep -Fq '[ "$_arg" = "--boot" ]' "$ASYNC_SH" \
+   && grep -Fq 'nohup /bin/sh "$0" "$@"' "$ASYNC_SH" \
+   && grep -Fq 'if [ "$rc" = "0" ] && [ "$BOOT_UPDATE" = "1" ]; then' "$ASYNC_SH" \
+   && grep -Fq ': > "$BOOT_MARK"' "$ASYNC_SH"; then
+	ok "subscriptions are only auto-updated once after install; later restarts keep the marker"
+else
+	bad "every restart still auto-updates subscriptions, or the one-shot boot marker is never written"
 fi
 
 if grep -q "method: 'subscription_update'" "$NODE_JS" \
@@ -4369,6 +4408,77 @@ if grep -q 'CORE_SHA256_AMD64_UPX' "$UC" \
 	ok "release builds a checksummed UPX core so devices do not need a local upx binary"
 else
 	bad "UPX core assets or their built-in checksums are not wired into the release"
+fi
+
+# 新版 LuCI 主题给 .cbi-value 加了 18px 下外边距，比 0.4.49 时代松很多。
+# 客户端设置页必须用 .homeproxy-client-form 作用域收回行距，且只影响本页；
+# 不许改全局 .cbi-value，否则其它插件/弹窗一起变形。
+if grep -q '.homeproxy-client-form .cbi-value {' "$CJS" \
+   && sed -n '/\.homeproxy-client-form \.cbi-value {/,/}/p' "$CJS" | grep -q 'margin-bottom: 10px' \
+   && sed -n '/\.homeproxy-client-form \.cbi-value {/,/}/p' "$CJS" | grep -q 'line-height: 1.4' \
+   && sed -n '/\.homeproxy-client-form \.cbi-value-description {/,/}/p' "$CJS" | grep -q 'line-height: 1.25' \
+   && grep -q "node.classList.add('homeproxy-client-form')" "$CJS" \
+   && ! grep -q '^\.cbi-value {' "$CJS"; then
+	ok "client settings clamp the new theme's .cbi-value spacing inside the page scope only"
+else
+	bad "client settings still inherit the new theme's 18px .cbi-value spacing or leak the override globally"
+fi
+
+# SectionValue 会生成 .cbi-value > .cbi-section 包一层。外层的下外边距和
+# 内层 section-node 的下内边距会一起压在最后一个真实设置项后面，让下一个
+# 顶层开关（例如「启用 UPX 压缩」）前面凭空多出约 24px。后续如果换主题或
+# 重构渲染逻辑，这两个标记和规则必须一起保留，否则缝隙会回来。
+if grep -q "section.parentElement.classList.add('hp-sectionvalue')" "$CJS" \
+   && sed -n '/\.homeproxy-client-form \.cbi-value\.hp-sectionvalue {/,/}/p' "$CJS" | grep -q 'margin-bottom: 0' \
+   && sed -n '/\.homeproxy-client-form \.cbi-value\.hp-sectionvalue > \.cbi-section > \.cbi-section-node {/,/}/p' "$CJS" | grep -q 'padding-bottom: 0'; then
+	ok "SectionValue wrappers keep only the inner row gap instead of doubling it"
+else
+	bad "SectionValue wrappers still add their own bottom gap after the last setting row"
+fi
+
+# 策略组/规则/DNS 表列多时，名称列会被压成几个汉字宽，中文标签逐字换行
+# （现场截图：「默认代理置顶」排成竖排）。名称格必须 nowrap，让表格按最长
+# 名称分配宽度；仍只在本页作用域内生效。
+if sed -n '/\.homeproxy-client-form \.cbi-section-table td\.cbi-section-table-titles {/,/}/p' "$CJS" | grep -q 'white-space: nowrap'; then
+	ok "the table name/label column stays on one line instead of wrapping per character"
+else
+	bad "the table name/label column can still be squeezed into vertical single characters"
+fi
+
+# 名称列和表头都不允许换行；策略组标签也必须单行。宽屏下不能把内容区
+# 继续锁在 1180px 挤表格；窄屏下表格按内容取宽并在表格区域内横向滚动。
+if sed -n '/\.homeproxy-client-form \.cbi-section-table th,/,/}/p' "$CJS" | grep -q 'white-space: nowrap' \
+   && sed -n '/\.homeproxy-client-form \.cbi-section-table \.hp-chip-list-5 {/,/}/p' "$CJS" | grep -q 'flex-wrap: nowrap' \
+   && sed -n '/\.homeproxy-client-form \.cbi-section-table \.hp-chip-list-5 {/,/}/p' "$CJS" | grep -q 'max-width: none' \
+   && sed -n '/\.homeproxy-client-form \.cbi-tblsection {/,/}/p' "$CJS" | grep -q 'overflow-x: auto' \
+   && sed -n '/\.homeproxy-client-form \.cbi-section-table {/,/}/p' "$CJS" | grep -q 'width: max-content' \
+   && sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 'max-width: 1600px' \
+   && grep -q "classList.add('hp-wide-container')" "$CJS" \
+   && grep -q '@media (max-width: 1600px)' "$CJS" \
+   && grep -q 'max-width: 220px' "$CJS"; then
+	ok "wide screens widen the client page so table headers and chip labels stay single-line"
+else
+	bad "the client page stays capped at 1180px, so headers or chip labels can still wrap"
+fi
+
+if sed -n '/\.cbi-section-create-row {/,/}/p' "$CJS" | grep -q 'flex-wrap: nowrap' \
+   && sed -n '/\.cbi-section-create-row > \.cbi-section-create-name {/,/}/p' "$CJS" | grep -q 'flex: 0 1 340px' \
+   && sed -n '/\.cbi-section-create-row > \.cbi-button-add {/,/}/p' "$CJS" | grep -q 'height: 38px' \
+   && sed -n '/\.cbi-section-create-name::placeholder {/,/}/p' "$CJS" | grep -q 'opacity: .65' \
+   && grep -q "input.placeholder = _('Name')" "$CJS" \
+   && grep -q "input.setAttribute('aria-label', _('Name'))" "$CJS"; then
+	ok "the add box is a compact composer with a shorter name field and a same-row button"
+else
+	bad "the add box still stretches the name field across the table and wraps the button"
+fi
+
+# 手机端 LuCI 会给带 data-title 的单元格生成列名伪元素。策略组表已有表头，
+# 每个复选框上方再重复一遍「启用」会把行撑成两行、浪费宽度。
+if grep -Fq '.homeproxy-client-form .cbi-tblsection > .cbi-section-table td[data-title]::before' "$CJS" \
+   && sed -n '/td\[data-title\]::before {/,/}/p' "$CJS" | grep -q 'display: none'; then
+	ok "mobile table cells do not repeat the column label above each checkbox"
+else
+	bad "mobile table cells still repeat the \"启用\" label above every checkbox"
 fi
 
 # 「默认出站（漏网之鱼）」下拉里那个 nil 选项其实是整个插件的总开关：选它

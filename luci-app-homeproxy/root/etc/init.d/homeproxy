@@ -41,6 +41,12 @@ LOG_PATH="$RUN_DIR/homeproxy.log"
 LOG_DIR="/etc/homeproxy/logs"
 # 主日志去重状态（见 log()）：同一行连续重复时只写一条并计数。
 LOG_DEDUPE="$RUN_DIR/.log-last"
+# 最近一次实际应用的 ip rule/route 参数；停止时以它为准，避免运行中改
+# table_mark/tproxy_mark/tun_mark 后按新值清理而留下旧规则。
+ROUTING_STATE="$RUN_DIR/routing-state"
+# 首次安装后成功拉取过一次订阅的持久标记。普通重启只读它，不再反复拉订阅；
+# 定时任务和面板的手动更新不受影响。
+BOOT_SUB_MARK="$HP_DIR/.boot-subscription-updated"
 
 # we don't know which is the default server, just take the first one
 DNSMASQ_UCI_CONFIG="$(uci -q show "dhcp.@dnsmasq[0]" | awk 'NR==1 {split($0, conf, /[.=]/); print conf[2]}')"
@@ -1081,11 +1087,39 @@ hp_ucitrack_register() {
 	return 0
 }
 
+routing_state_get() {
+	local key="$1"
+	sed -n "s/^${key}=//p" "$ROUTING_STATE" 2>"/dev/null" | head -n 1
+}
+
+routing_state_write() {
+	printf 'table_mark=%s\ntproxy_mark=%s\ntun_mark=%s\ntun_name=%s\n' \
+		"$1" "$2" "$3" "$4" >"$ROUTING_STATE"
+}
+
 # 撤销本插件在 fw4 里留下的一切：ip rule/route、nft 链与集合、DNS 劫持。
 # stop_service() 与新增的「内核起来后立刻挂掉」自检都调它 —— 这份清理以前
 # 写死在 stop_service 里，内核崩溃时没人执行，DNS 劫持就留着了，整个局域网
 # 失去 DNS（0.2.9 现场：清空节点后内核 FATAL，连订阅都拉不回来）。
 firewall_teardown() {
+	local table_mark tproxy_mark tun_mark tun_name
+	if [ -f "$ROUTING_STATE" ]; then
+		table_mark="$(routing_state_get table_mark)"
+		tproxy_mark="$(routing_state_get tproxy_mark)"
+		tun_mark="$(routing_state_get tun_mark)"
+		tun_name="$(routing_state_get tun_name)"
+	else
+		config_load "$CONF"
+		config_get table_mark "infra" "table_mark" "100"
+		config_get tproxy_mark "infra" "tproxy_mark" "101"
+		config_get tun_mark "infra" "tun_mark" "102"
+		config_get tun_name "infra" "tun_name" "singtun0"
+	fi
+	case "$table_mark" in ''|*[!0-9]*) table_mark=100 ;; esac
+	case "$tproxy_mark" in ''|*[!0-9]*) tproxy_mark=101 ;; esac
+	case "$tun_mark" in ''|*[!0-9]*) tun_mark=102 ;; esac
+	case "$tun_name" in ''|*[!A-Za-z0-9_.-]*) tun_name=singtun0 ;; esac
+
 	# Tproxy
 	ip rule del fwmark "$tproxy_mark" table "$table_mark" 2>"/dev/null"
 	ip route del local 0.0.0.0/0 dev lo table "$table_mark" 2>"/dev/null"
@@ -1098,6 +1132,7 @@ firewall_teardown() {
 
 	ip -6 route del default dev "$tun_name" table "$table_mark" 2>"/dev/null"
 	ip -6 rule del fwmark "$tun_mark" table "$table_mark" 2>"/dev/null"
+	rm -f "$ROUTING_STATE" 2>"/dev/null"
 
 	# Nftables rules
 	for i in "homeproxy_dstnat_redir" "homeproxy_output_redir" \
@@ -1495,16 +1530,16 @@ start_service() {
 				"$HP_DIR/resources/proxy_list.txt" > "$DNSMASQ_DIR/proxy_list.conf"
 		fi
 		# Setup routing table
-		local table_mark
+		local table_mark tproxy_mark tun_mark tun_name
 		config_get table_mark "infra" "table_mark" "100"
+		config_get tproxy_mark "infra" "tproxy_mark" "101"
+		config_get tun_mark "infra" "tun_mark" "102"
+		config_get tun_name "infra" "tun_name" "singtun0"
 		case "$proxy_mode" in
 		"redirect_tproxy")
 			local outbound_udp_node
 			config_get outbound_udp_node "config" "main_udp_node" "nil"
 			if [ "$outbound_udp_node" != "nil" ] || [ "$routing_mode" = "custom" ]; then
-				local tproxy_mark
-				config_get tproxy_mark "infra" "tproxy_mark" "101"
-
 				ip rule add fwmark "$tproxy_mark" table "$table_mark"
 				ip route add local 0.0.0.0/0 dev lo table "$table_mark"
 
@@ -1515,10 +1550,6 @@ start_service() {
 			fi
 			;;
 		"redirect_tun"|"tun")
-			local tun_name tun_mark
-			config_get tun_name "infra" "tun_name" "singtun0"
-			config_get tun_mark "infra" "tun_mark" "102"
-
 			ip tuntap add mode tun user root name "$tun_name"
 			sleep 1s
 			ip link set "$tun_name" up
@@ -1530,6 +1561,7 @@ start_service() {
 			ip -6 rule add fwmark "$tun_mark" lookup "$table_mark"
 			;;
 		esac
+		routing_state_write "$table_mark" "$tproxy_mark" "$tun_mark" "$tun_name"
 
 		# sing-box (client)
 		procd_open_instance "sing-box-c"
@@ -1706,16 +1738,16 @@ start_service() {
 	# （内核刚重启、API 即将就绪）之后执行最顺；内核始终保持运行时它也会
 	# 在确保阶段自行重试，缺失时不影响业务。
 
-	# ── 启动后：先拉订阅，订阅完成（内核重启）后再评分（严格串行）────────
-	# 需求：插件成功启动自动拉一次全部订阅；且评分必须在订阅更新完成后跑
-	# （新节点就绪后再评分才有意义）。
+	# ── 启动后：首次安装后拉一次订阅；订阅完成（内核重启）后再评分 ──────
+	# 需求：首次安装成功后自动拉一次全部订阅；后续普通重启不再触发，避免
+	# 每次重启都打机场接口。定时任务与面板手动更新仍走各自入口，不受影响。
 	#
 	# 时序设计：
-	#   A. 普通启动（开机/用户重启）→ 只触发订阅更新（后台，脱管）；
-	#      订阅脚本更新完会 stop+start 内核 → 触发启动 B。
+	#   A. 普通启动且还没有成功标记 → 后台触发一次订阅更新（脱管）；
+	#      订阅脚本成功会写标记并 stop+start 内核 → 触发启动 B。
 	#   B. 启动 B 的来源是订阅更新脚本（hp_caller 识别）→ 说明订阅已完成、
 	#      内核已重启 → 此时才触发评分。天然串行，无需轮询等待。
-	#   C. 没有订阅（无 subscription_url）→ 不拉订阅，直接评分。
+	#   C. 没有订阅，或首次更新已成功的标记存在 → 不拉订阅，直接面板/评分。
 	#
 	# 防循环：B 里不再拉订阅（case 已排除），因此不会无限重启。
 	# 评分条件：有启用中的 score 组 + 调度未关闭 + 评分器存在。
@@ -1748,22 +1780,34 @@ start_service() {
 			#    启动 B）；但若当前面板缺失，仍立刻补一次（否则 /ui/ 在订阅
 			#    期间一直 404，且万一订阅全失败不会重启内核、B 不出现）。
 			#    没有订阅就直接 面板 + 评分。
-			if [ -n "$_boot_sub_url" ] && [ -x "$HP_DIR/scripts/update_subscriptions_async.sh" ]; then
+			#    只有首次安装后还没有成功拉取过订阅时才自动拉；标记存在后普通
+			#    重启不再触发，避免每次重启都打机场接口。定时任务与面板手动
+			#    更新走各自入口，不受这个标记影响。
+			if [ -n "$_boot_sub_url" ] && [ -x "$HP_DIR/scripts/update_subscriptions_async.sh" ] \
+				&& [ ! -f "$BOOT_SUB_MARK" ]; then
 				_bp_dir="$(uci -q get "$CONF.clash_api.external_ui" 2>/dev/null)"
 				[ -n "$_bp_dir" ] || _bp_dir="$HP_DIR/run/ui"
 				if [ ! -f "$_bp_dir/index.html" ]; then
 					( exec 1000>&- 2>/dev/null; ensure_panel ) &
 					log "启动时面板缺失，已立即触发面板准备（与订阅并行，避免 /ui/ 404）。"
 				fi
-				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 5; /bin/sh '"$HP_DIR"'/scripts/update_subscriptions_async.sh --detach' </dev/null >/dev/null 2>&1 & )
-				log "启动后自动拉取订阅已触发（5 秒后后台执行），完成后自动重载内核并再触发评分。"
+				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 5; /bin/sh '"$HP_DIR"'/scripts/update_subscriptions_async.sh --detach --boot' </dev/null >/dev/null 2>&1 & )
+				log "首次安装后自动拉取订阅已触发（5 秒后后台执行），成功后不再随重启拉取。"
 			else
 				( exec 1000>&- 2>/dev/null; ensure_panel ) &
+				_boot_skip="无订阅需拉取"
+				if [ -n "$_boot_sub_url" ]; then
+					if [ -f "$BOOT_SUB_MARK" ]; then
+						_boot_skip="订阅已在首次安装后更新过，本次启动不重复拉取"
+					else
+						_boot_skip="订阅更新脚本不可用，本次启动跳过自动拉取"
+					fi
+				fi
 				if [ "$boot_score_ready" = "1" ]; then
 					( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
-					log "无订阅需拉取：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
+					log "$_boot_skip：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
 				else
-					log "无订阅需拉取：面板准备已触发。"
+					log "$_boot_skip：面板准备已触发。"
 				fi
 			fi ;;
 	esac
@@ -1798,14 +1842,6 @@ stop_service() {
 	/etc/init.d/cron restart >"/dev/null" 2>&1
 
 	# Setup firewall
-	# Load config
-	config_load "$CONF"
-	local table_mark tproxy_mark tun_mark tun_name
-	config_get table_mark "infra" "table_mark" "100"
-	config_get tproxy_mark "infra" "tproxy_mark" "101"
-	config_get tun_mark "infra" "tun_mark" "102"
-	config_get tun_name "infra" "tun_name" "singtun0"
-
 	firewall_teardown
 	rm -f "$RUN_DIR/sing-box-c.json" "$RUN_DIR/sing-box-s.json"
 	init_logs

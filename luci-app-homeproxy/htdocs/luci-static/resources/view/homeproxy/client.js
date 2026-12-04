@@ -1363,6 +1363,18 @@ return view.extend({
 		ss.renderSectionAdd = L.bind(hp.renderSectionAdd, this, ss, null,
 			_('Will be used as the sing-box outbound tag and display name. Chinese is supported. It must be unique and must not contain slashes, "?", "#" or "%".'),
 			_('Drag policy groups by their order number from top to bottom; the pinned one cannot be dragged. This determines the order of the panel cards.'));
+		const policySectionAdd = ss.renderSectionAdd;
+		ss.renderSectionAdd = function() {
+			const el = policySectionAdd.apply(this, arguments),
+			      input = el.querySelector('.cbi-section-create-row > .cbi-section-create-name');
+
+			if (input) {
+				input.placeholder = _('Name');
+				input.setAttribute('aria-label', _('Name'));
+			}
+
+			return el;
+		};
 
 		/* 建议3：类型徽章列。urltest/selector 不再以英文术语裸露在表格里，
 		   改为徽章显示（自动测速 / 手动选择）；urltest 的测速参数放在徽章
@@ -4104,28 +4116,178 @@ return view.extend({
 
 		/* 表格列文字统一居中：名称列原本左对齐，与「启用/节点/出站」等
 		   已居中的列不一致。只作用于本页表格单元格，弹窗（modal）在
-		   独立 overlay 中，不受影响。 */
+		   独立 overlay 中，不受影响。
+		   表单行距：新版 LuCI 主题给 .cbi-value 加了 18px 下外边距，比
+		   0.4.49 时代的旧主题松很多（用户对比截图反馈行距变大）。这里
+		   显式收紧下外边距与说明文字的上下留白，保持 0.4.49 的紧凑观感。 */
 		if (node && node.nodeType === 1) {
 			node.classList.add('homeproxy-client-form');
+			/* 默认主题把内容区锁在 1180px，宽屏上策略组表格明明有空间却
+			   被迫挤列换行。客户端页允许内容区放宽到 1600px，窄屏仍由
+			   表格区域自己横向滚动。 */
+			const maincontent = document.getElementById('maincontent');
+
+			if (maincontent)
+				maincontent.classList.add('hp-wide-container');
+			/* SectionValue 生成的是 .cbi-value > .cbi-section 结构：外层
+			   .cbi-value 的下边距与内层 section-node 的下内边距会叠加到
+			   最后一个设置项后面，导致下一项（如「启用 UPX 压缩」）前出现
+			   约 24px 的空隙。给这些容器打标记，统一只保留最后一项自己的
+			   10px 行距。 */
+			node.querySelectorAll('.cbi-value > .cbi-section').forEach(function(section) {
+				if (section.parentElement)
+					section.parentElement.classList.add('hp-sectionvalue');
+			});
 			node.insertBefore(E('style', [ `
 				.homeproxy-client-form .cbi-section-table th,
 				.homeproxy-client-form .cbi-section-table td { text-align: center; }
 				.homeproxy-client-form .cbi-section-table td input,
 				.homeproxy-client-form .cbi-section-table td select { text-align: center; }
+				/* 名称/标签列和表头都必须单行：表格列多时浏览器会把这一
+				   列压到几个汉字宽，名称和表头被拆成竖排。 */
+				.homeproxy-client-form .cbi-section-table th,
+				.homeproxy-client-form .cbi-section-table td.cbi-section-table-titles {
+					white-space: nowrap;
+				}
+				/* 标签列也保持单行，不再按固定宽度自动换行；表格整体按
+				   内容取宽，放不下时在表格区域内横向滚动，避免挤压列宽。 */
+				.homeproxy-client-form .cbi-section-table .hp-chip-list-5 {
+					display: inline-flex;
+					flex-wrap: nowrap;
+					justify-content: center;
+					max-width: none;
+				}
+				.homeproxy-client-form .cbi-section-table .hp-chip-list-5 .hp-chip {
+					max-width: none;
+				}
+				.homeproxy-client-form .cbi-tblsection {
+					overflow-x: auto;
+				}
+				/* 表格下方的「添加」区带 -3px 左右外边距，宽屏下比表格
+				   多出 6px，触发表格区的横向滚动条。让它在表格容器内
+				   对齐，只有表格真的放不下时才滚动。 */
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create {
+					width: auto;
+					max-width: 100%;
+					margin: 0;
+				}
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create > .cbi-section-create-row {
+					display: flex;
+					flex-wrap: nowrap !important;
+					align-items: center;
+					gap: 8px;
+					width: fit-content;
+					max-width: 100%;
+					margin: 2px 0 6px;
+					padding-left: 1em;
+					padding-right: 1em;
+				}
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create > .cbi-section-create-row > .cbi-section-create-name {
+					flex: 0 1 340px;
+					width: 340px;
+					min-width: 0;
+					height: 38px;
+					padding: 0 12px;
+					border-radius: 6px;
+					box-sizing: border-box;
+				}
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create > .cbi-section-create-row > .cbi-button-add {
+					flex: none;
+					height: 38px;
+					padding: 0 18px;
+					border-radius: 6px;
+					line-height: 1;
+					white-space: nowrap;
+				}
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create > .cbi-section-create-row > .cbi-section-create-name::placeholder {
+					color: inherit;
+					opacity: .65;
+				}
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-create > .cbi-value-description.hp-top-hint {
+					padding-left: 16px;
+					padding-right: 16px;
+				}
+				.homeproxy-client-form .cbi-section-table {
+					width: max-content;
+					min-width: 100%;
+				}
+				/* 手机端 LuCI 会把表格拆成逐格堆叠的「卡片」，而本页固定
+				   多列表格需要保持成表；否则每格撑满整张 1468px 宽表，
+				   居中文字全部跑到屏幕外，只剩空白。恢复为真表格，
+				   由外层 .cbi-tblsection 横向滚动。 */
+				@media (max-width: 768px) {
+					.homeproxy-client-form .cbi-section-table {
+						display: table;
+						table-layout: auto;
+					}
+					.homeproxy-client-form .cbi-section-table > thead {
+						display: table-header-group;
+					}
+					.homeproxy-client-form .cbi-section-table > tbody {
+						display: table-row-group;
+					}
+					.homeproxy-client-form .cbi-section-table tr {
+						display: table-row;
+					}
+					.homeproxy-client-form .cbi-section-table th,
+					.homeproxy-client-form .cbi-section-table td {
+						display: table-cell;
+						width: auto;
+					}
+				}
+				/* 手机端 LuCI 会给带 data-title 的单元格加列名伪元素；
+				   本表已有表头，重复的“启用”会把复选框挤成两行。 */
+				.homeproxy-client-form .cbi-tblsection > .cbi-section-table td[data-title]::before {
+					display: none;
+				}
+				#maincontent.hp-wide-container {
+					max-width: 1600px;
+				}
+				/* 1366 左右的笔记本放不下 1600px 内容区：收紧标签和按钮
+				   的内边距，并限制当前节点列宽，让整张表仍然一屏放下，
+				   避免右侧「编辑/删除」被横向滚动挡在外面。 */
+				@media (max-width: 1600px) {
+					.homeproxy-client-form .cbi-section-table .hp-chip-list-5 .hp-chip {
+						padding-left: 2px;
+						padding-right: 2px;
+					}
+					.homeproxy-client-form .cbi-section-table td.cbi-section-actions .btn {
+						padding-left: 2px;
+						padding-right: 2px;
+					}
+					.homeproxy-client-form .cbi-section-table .hp-rn-status {
+						max-width: 220px;
+					}
+				}
+				@media (min-width: 769px) and (max-width: 1600px) {
+					.homeproxy-client-form .cbi-section-table th,
+					.homeproxy-client-form .cbi-section-table td {
+						padding-left: 8px;
+						padding-right: 8px;
+					}
+				}
 				.homeproxy-client-form .cbi-value {
-					padding: .2rem 1rem .1rem;
-					line-height: 1.6;
+					padding: .1rem 1rem 0;
+					margin-bottom: 10px;
+					line-height: 1.4;
 				}
 				.homeproxy-client-form .cbi-value-title {
 					padding-top: .2rem;
 					padding-right: .75rem;
 				}
 				.homeproxy-client-form .cbi-value-description {
-					padding: .15rem .5rem .2rem;
-					line-height: 1.35;
+					padding: .05rem .5rem 0;
+					margin-top: .1em;
+					line-height: 1.25;
 				}
 				.homeproxy-client-form .cbi-section-node {
 					padding: .2rem 0;
+				}
+				.homeproxy-client-form .cbi-value.hp-sectionvalue {
+					margin-bottom: 0;
+				}
+				.homeproxy-client-form .cbi-value.hp-sectionvalue > .cbi-section > .cbi-section-node {
+					padding-bottom: 0;
 				}
 				.homeproxy-client-form .cbi-section .cbi-section {
 					margin: 0;

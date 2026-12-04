@@ -147,6 +147,16 @@ table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 1
 		.homeproxy-score-hd { padding: 10px 12px; }			\
 		.homeproxy-score-title, .homeproxy-score-ft { padding-left: 12px; padding-right: 12px; }			\
 		.homeproxy-score-tbl th, .homeproxy-score-tbl td { padding: 6px 12px; }			\
+		/* 手机上的排行卡不再横向滚动：速度列通常为空，隐藏后让评分列直接露出。 */	\
+		.homeproxy-score-grid .homeproxy-score-tbl { min-width: 0; table-layout: fixed; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .sp { display: none; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl th,			\
+		.homeproxy-score-grid .homeproxy-score-tbl td { padding: 6px 8px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .rk { width: 28px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .dl { width: 72px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .ls { width: 48px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .dg { width: 48px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .sc { width: 48px; }	\
 		.homeproxy-check-all { width: 100%; min-height: 44px; }			\
 	}			\
 	.homeproxy-connect-result { min-height: 24px; display: flex; align-items: center; }	\
@@ -200,7 +210,23 @@ function renderScoreCards() {
 			]));
 			ui.showModal(group, [
 				E('style', [ '#modal_overlay > .modal, #modal_overlay > .modal.cbi-modal' +
-					' { max-width: 90vw !important; width: 860px !important; }' ].join('')),
+					' { max-width: 90vw !important; width: 860px !important; }' +
+					/* 弹窗里节点名优先完整显示：放不下时换行，不用省略号截断。 */
+					' #modal_overlay .homeproxy-score-tbl .nm { white-space: normal;' +
+					' overflow: visible; text-overflow: clip; word-break: break-word; line-height: 1.35; }' +
+					/* 手机上 90vw 弹窗放不下 640px 固定表：隐藏通常为空的速度列，
+					   把宽度让给节点名。 */
+					'@media (max-width: 640px) {' +
+					' #modal_overlay .homeproxy-score-tbl { min-width: 0; table-layout: fixed; }' +
+					' #modal_overlay .homeproxy-score-tbl .sp { display: none; }' +
+					' #modal_overlay .homeproxy-score-tbl th,' +
+					' #modal_overlay .homeproxy-score-tbl td { padding: 6px 6px; }' +
+					' #modal_overlay .homeproxy-score-tbl .rk { width: 24px; }' +
+					' #modal_overlay .homeproxy-score-tbl .dl { width: 58px; }' +
+					' #modal_overlay .homeproxy-score-tbl .ls { width: 42px; }' +
+					' #modal_overlay .homeproxy-score-tbl .dg { width: 44px; }' +
+					' #modal_overlay .homeproxy-score-tbl .sc { width: 40px; }' +
+					' }' ].join('')),
 				E('div', { 'style': 'max-height:60vh;overflow:auto;-webkit-overflow-scrolling:touch' }, [
 					E('table', { 'class': 'homeproxy-score-tbl' }, [
 						E('thead', {}, [ E('tr', {}, [

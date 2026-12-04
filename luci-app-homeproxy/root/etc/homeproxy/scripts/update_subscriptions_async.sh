@@ -49,6 +49,13 @@ UPDATER_UC="${HP_DIR}/scripts/update_subscriptions.uc"
 PID_FILE="${RUN_DIR}/subscription_update.pid"
 OUT_FILE="${RUN_DIR}/subscription_update.out"
 RC_FILE="${RUN_DIR}/subscription_update.rc"
+# 服务启动触发的更新才带 --boot；成功后写持久标记，后续普通重启不再拉取。
+BOOT_MARK="${HP_DIR}/.boot-subscription-updated"
+BOOT_UPDATE=0
+for _arg in "$@"; do
+	[ "$_arg" = "--boot" ] && BOOT_UPDATE=1
+done
+unset _arg
 
 # --- detach stage -----------------------------------------------------------
 # 被调用成 `update_subscriptions_async.sh --detach` 时：fork 出真正的工作进程
@@ -59,17 +66,20 @@ RC_FILE="${RUN_DIR}/subscription_update.rc"
 # 而 ubus 照样回成功），有 setsid 就用新会话，最后才是裸 `&`（Linux 上孤儿子
 # 进程会被 reparent 到 init，足够）。
 if [ "${1:-}" = "--detach" ]; then
+	# 把 --boot 等参数原样传给脱管后的工作进程；否则启动触发的成功标记永远
+	# 写不下来，下次重启又会重复拉订阅。
+	shift
 	mkdir -p "$RUN_DIR" 2>/dev/null
 
 	# SIG_IGN 会在 exec 后继续被继承，所以父进程设好再 fork 即可，不依赖外部命令。
 	trap '' HUP
 
 	if command -v nohup >/dev/null 2>&1; then
-		nohup /bin/sh "$0" >/dev/null 2>&1 &
+		nohup /bin/sh "$0" "$@" >/dev/null 2>&1 &
 	elif command -v setsid >/dev/null 2>&1; then
-		setsid /bin/sh "$0" >/dev/null 2>&1 &
+		setsid /bin/sh "$0" "$@" >/dev/null 2>&1 &
 	else
-		/bin/sh "$0" >/dev/null 2>&1 &
+		/bin/sh "$0" "$@" >/dev/null 2>&1 &
 	fi
 
 	exit 0
@@ -96,12 +106,22 @@ trap 'exit 1' INT TERM
 # Permission denied，而 rpcd 的 file.exec 仍返回成功 —— 那条链路已经不再使用，
 # 但这里保持 `ucode <脚本>` 的写法，免得再被同一块石头绊一次。
 # --source 让日志能区分「面板按钮」与「cron / 单机场」，三者共用同一个抓取点。
+if [ "$BOOT_UPDATE" = "1" ]; then
+	UPDATE_SOURCE="服务启动（首次安装后的自动更新）"
+else
+	UPDATE_SOURCE="LuCI「更新全部订阅」按钮"
+fi
 if command -v ucode >/dev/null 2>&1; then
-	ucode "$UPDATER_UC" --source "LuCI「更新全部订阅」按钮" > "$OUT_FILE" 2>&1
+	ucode "$UPDATER_UC" --source "$UPDATE_SOURCE" > "$OUT_FILE" 2>&1
 	rc=$?
 else
-	"$UPDATER_UC" --source "LuCI「更新全部订阅」按钮" > "$OUT_FILE" 2>&1
+	"$UPDATER_UC" --source "$UPDATE_SOURCE" > "$OUT_FILE" 2>&1
 	rc=$?
+fi
+
+# 只有启动触发的更新成功后才落标记；失败保留无标记状态，下次重启可以重试。
+if [ "$rc" = "0" ] && [ "$BOOT_UPDATE" = "1" ]; then
+	: > "$BOOT_MARK" 2>/dev/null
 fi
 
 echo "$rc" > "$RC_FILE" 2>/dev/null

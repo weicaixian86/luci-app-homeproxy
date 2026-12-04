@@ -156,7 +156,11 @@ A semantic signal palette on a quiet gray-and-white structural base: color is in
 
 ## Layout
 
-A centered, single-column console: the score grid is capped at 860px and centered (`max-width: 860px; margin: 0 auto`), so wide router screens do not spread dense data into unreadable spans. Inside a card, a fixed-grid `kv` strip lays out the metric columns (`40px · 1fr · 116px · 68px · 112px · 74px · 64px`) with a `1fr` node column absorbing slack and fixed px columns pinning the numeric fields, so header and data stay vertically aligned. Connection cards use `repeat(auto-fit, minmax(210px, 1fr))` and reflow to fewer columns on narrow screens. Tables are `table-layout: fixed` with per-column px widths and `white-space: nowrap` on numeric cells, so values never wrap mid-figure.
+A centered, single-column console: the score grid is capped at 860px and centered (`max-width: 860px; margin: 0 auto`), so wide router screens do not spread dense data into unreadable spans. Inside a card, a fixed-grid `kv` strip lays out the metric columns (`40px · 1fr · 116px · 68px · 112px · 74px · 64px`) with a `1fr` node column absorbing slack and fixed px columns pinning the numeric fields, so header and data stay vertically aligned. Connection cards use `repeat(auto-fit, minmax(210px, 1fr))` and reflow to fewer columns on narrow screens. The score table is `table-layout: fixed` with per-column px widths and `white-space: nowrap` on numeric cells, so values never wrap mid-figure.
+
+The policy tables take the opposite approach: the client view raises the content cap to 1600px and sizes the table from its content (`width: max-content`), because wrapping headers or policy chips is worse than scrolling. Below that comfortable width, and always on phones, the table scrolls horizontally inside `.cbi-tblsection` rather than pushing the page wide. At 768px and below the table is restored to real `display: table` rows, since LuCI's mobile flex fallback collapses the row layout. LuCI's per-cell column-label pseudo-elements are suppressed there too: the real header row already carries “序号 / 启用 / …”, and repeating “启用” above every checkbox doubles the row height for no information.
+
+The score modal follows the same principle at phone width: its body scrolls vertically, node names wrap instead of truncating, and the speed column drops below 640px so the remaining columns keep their labels.
 
 Spacing rhythm is tight and structural: 3px inside stacked label/value pairs, 8px card inner gaps, 12px grid gaps, 16–18px card padding. Responsive behavior is fluid (auto-fit grids) rather than breakpoint-switched, letting dense tables scroll within their own container instead of collapsing.
 
@@ -193,6 +197,7 @@ Precise and understated: soft-cornered cards, hairline dividers, numbers doing t
 
 ### Inputs / Fields
 - **Style:** LuCI theme fields (`cbi-input-text`, selects) — inherited, not restyled.
+- **Add row:** the client-page `cbi-section-create` composer is the exception. The name field is capped at 340px and 38px tall, the add button shares the row at the same height, and the row is `fit-content` / `max-width: 100%` so it shrinks instead of wrapping on phones. A translated “Name” placeholder keeps an otherwise blank field legible.
 - **Focus:** theme default; the console does not override focus rings.
 
 ### Navigation

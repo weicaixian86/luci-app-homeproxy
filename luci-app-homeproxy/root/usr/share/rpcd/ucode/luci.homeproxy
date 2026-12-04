@@ -105,7 +105,9 @@ function writeHeaderFile(header, client_kind) {
 		return null;
 	const path = trim(fd.read('line') || '');
 	fd.close();
-	if (isEmpty(path))
+	/* rpcd 插件没有 import isEmpty()，这里用原生判空；否则 writeHeaderFile()
+	   抛 Reference error，被 score_status 的 try/catch 吞成空数据。 */
+	if (path == null || path === '')
 		return null;
 
 	const content = client_kind === 'wget'
