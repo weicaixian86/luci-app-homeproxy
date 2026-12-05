@@ -5229,12 +5229,22 @@ fi
 # LY 不被 Cloudflare 按 UA 关键词风控误拦）；失败回退备 UA
 # Wget/1.21 (HomeProxy, like v2rayN)（个别老机场只认它）。
 if grep -q "ua = 'sing-box 1.14.4'" "$HP_UC" \
-   && grep -q "backup_user_agent = 'Wget/1.21 (HomeProxy, like v2rayN)'" "$SUB_UC" \
+   && grep -q "backup_user_agent = uci.get(uciconfig, ucisubscription, 'backup_user_agent')" "$SUB_UC" \
    && grep -q 'function fetch_with_ua' "$SUB_UC" \
    && grep -q 'fetch_with_ua(url, backup_user_agent)' "$SUB_UC"; then
-	ok "subscription fetch uses sing-box primary UA with a v2rayN backup fallback"
+	ok "subscription fetch uses sing-box primary UA with an editable v2rayN backup fallback"
 else
 	bad "subscription fetch lost the primary/backup UA scheme (some airport will 403 or lose nodes)"
+fi
+
+# 主/备 UA 在界面上都必须是可编辑的 form.Value（2026-12-05 用户定稿），
+# 不能是只读展示 —— 两个都要能填。
+if grep -q "form.Value, 'user_agent'" "$NODE_JS" \
+   && grep -q "form.Value, 'backup_user_agent'" "$NODE_JS" \
+   && ! grep -q "DummyValue, '_backup_user_agent'" "$NODE_JS"; then
+	ok "both primary and backup User-Agent fields are editable inputs"
+else
+	bad "a User-Agent field is not editable (primary/backup must both be form.Value)"
 fi
 
 # ── 订阅抓取：JSON 节点偏少时仍补 flag 探测（2026-12-05 小保护） ────────────

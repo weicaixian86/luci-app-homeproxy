@@ -4691,6 +4691,18 @@ msgstr "勾选后，点击「保存并应用」会自动下载并安装 UPX 压�
 msgid "User-Agent (primary)"
 msgstr "主用户代理(User-Agent)"
 
+
+
+
 #: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "Fetched with this User-Agent first. If a subscription returns nothing (e.g. HTTP 403 from Cloudflare due to UA filtering), it retries once with the backup UA <code>Wget/1.21 (HomeProxy, like v2rayN)</code>."
-msgstr "优先用此用户代理(User-Agent)拉取；若某订阅返回空（例如被 Cloudflare 按 UA 风控返回 HTTP 403），会自动改用备用 UA <code>Wget/1.21 (HomeProxy, like v2rayN)</code> 再试一次。"
+msgid "User-Agent (backup)"
+msgstr "备用户代理(User-Agent)"
+
+
+#: htdocs/luci-static/resources/view/homeproxy/node.js
+msgid "Used only when the primary User-Agent returns nothing. Defaults to the v2rayN-style string that some older airports still require."
+msgstr "仅当主用户代理拉取不到内容时才使用。默认为部分老机场仍要求的 v2rayN 风格字符串。"
+
+#: htdocs/luci-static/resources/view/homeproxy/node.js
+msgid "Fetched with this User-Agent first. If a subscription returns nothing (e.g. HTTP 403 from Cloudflare due to UA filtering), it retries once with the backup User-Agent below."
+msgstr "优先用此用户代理(User-Agent)拉取；若某订阅返回空（例如被 Cloudflare 按 UA 风控返回 HTTP 403），会自动改用下方的备用户代理再试一次。"

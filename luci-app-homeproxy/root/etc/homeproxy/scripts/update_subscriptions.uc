@@ -43,7 +43,9 @@ const allow_insecure = uci.get(uciconfig, ucisubscription, 'allow_insecure') || 
 	     时，用备 UA 再抓一次。目的：部分机场的 Cloudflare 会把某些 UA 关键词
 	     （实测 v2rayN）判为可疑直接 403（LY 就是），而另一些老机场只认
 	     v2rayN 才下发全部节点 —— 主备两条腿走路，两边都照顾到。 */
-	  backup_user_agent = 'Wget/1.21 (HomeProxy, like v2rayN)',
+	  /* 备 UA（可编辑，方案B）：主 UA 抓不到正文时回退用它。默认老的 v2rayN
+	     风格串（部分只认它的老机场靠这个兜底）。用户在「订阅链接」页可改。 */
+	  backup_user_agent = uci.get(uciconfig, ucisubscription, 'backup_user_agent') || 'Wget/1.21 (HomeProxy, like v2rayN)',
 	  /* choose_subscription_body 的「JSON 节点偏少」阈值：主 UA 若是 sing-box，
 	   有的机场会直接吐 JSON，但那份可能被裁得极简（比如 1~3 个占位节点）。
 	   解析出的节点数低于此值，就补一次 ?flag=singbox 对比，取多的那份。
