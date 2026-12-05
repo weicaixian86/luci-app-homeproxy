@@ -5224,6 +5224,31 @@ else
 	bad "blacklist summary uses arr.slice() — ucode arrays have no such method, update aborts"
 fi
 
+# ── 订阅抓取：主备双 UA（2026-12-05 用户定稿） ─────────────────────────────
+# 主 UA 用 sing-box 客户端 UA（机场按正经 sing-box 客户端对待：SNY 满节点、
+# LY 不被 Cloudflare 按 UA 关键词风控误拦）；失败回退备 UA
+# Wget/1.21 (HomeProxy, like v2rayN)（个别老机场只认它）。
+if grep -q "ua = 'sing-box 1.14.4'" "$HP_UC" \
+   && grep -q "backup_user_agent = 'Wget/1.21 (HomeProxy, like v2rayN)'" "$SUB_UC" \
+   && grep -q 'function fetch_with_ua' "$SUB_UC" \
+   && grep -q 'fetch_with_ua(url, backup_user_agent)' "$SUB_UC"; then
+	ok "subscription fetch uses sing-box primary UA with a v2rayN backup fallback"
+else
+	bad "subscription fetch lost the primary/backup UA scheme (some airport will 403 or lose nodes)"
+fi
+
+# ── 订阅抓取：JSON 节点偏少时仍补 flag 探测（2026-12-05 小保护） ────────────
+# 主 UA=sing-box 时机场可能直接吐 JSON，但那份可能被裁得极简。若一律「是 JSON
+# 就不探测」会少拿节点。保护：解析 JSON 节点数 < SMALL_NODE_HINT(5) 时，仍补
+# 一次 ?flag=singbox 对比取多的一份；节点数正常时不额外发请求（保留快路径）。
+if grep -q 'SMALL_NODE_HINT = 5' "$SUB_UC" \
+   && grep -q 'if (length(json_nodes) >= SMALL_NODE_HINT)' "$SUB_UC" \
+   && grep -q 'JSON 但节点偏少' "$SUB_UC"; then
+	ok "a JSON body with suspiciously few nodes still gets the ?flag=singbox comparison"
+else
+	bad "the thin-JSON protection is missing: a trimmed sing-box JSON could silently lose nodes"
+fi
+
 
 # ── A：状态卡语义化（input readonly -> div role=status）（2026-12-05） ──────
 # <input readonly> 在屏幕阅读器里被读成「只读输入框」，而不是状态值。

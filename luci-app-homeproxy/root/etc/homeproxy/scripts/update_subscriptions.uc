@@ -36,6 +36,19 @@ const allow_insecure = uci.get(uciconfig, ucisubscription, 'allow_insecure') || 
       packet_encoding = uci.get(uciconfig, ucisubscription, 'packet_encoding') || 'xudp',
       all_subscription_urls = uci.get(uciconfig, ucisubscription, 'subscription_url') || [],
 	  user_agent = uci.get(uciconfig, ucisubscription, 'user_agent'),
+	  /* 方案B（2026-12-05 用户定稿）：主备双 UA。
+	     · 主 UA = 上面 user_agent（默认 Wget/1.21 (HomeProxy)）
+	     · 备 UA = 老的 v2rayN 风格串
+	     抓取时先用主 UA；该机场返回空正文（含 403/网络瞬时失败重试后仍空）
+	     时，用备 UA 再抓一次。目的：部分机场的 Cloudflare 会把某些 UA 关键词
+	     （实测 v2rayN）判为可疑直接 403（LY 就是），而另一些老机场只认
+	     v2rayN 才下发全部节点 —— 主备两条腿走路，两边都照顾到。 */
+	  backup_user_agent = 'Wget/1.21 (HomeProxy, like v2rayN)',
+	  /* choose_subscription_body 的「JSON 节点偏少」阈值：主 UA 若是 sing-box，
+	   有的机场会直接吐 JSON，但那份可能被裁得极简（比如 1~3 个占位节点）。
+	   解析出的节点数低于此值，就补一次 ?flag=singbox 对比，取多的那份。
+	   设 5：正常机场最少也有 5 个节点，低于它基本可判定「JSON 不是完整版」。 */
+	  SMALL_NODE_HINT = 5,
 	  /* 「自动附加 sing-box 参数」开关（界面默认勾选）。缺省按**开启**处理：
 	   老配置升级上来时没有这个键，如果按关闭处理，等于这次改动对老用户
 	   完全不生效。只有界面明确写入关闭值才算关。 */
@@ -1849,7 +1862,9 @@ function fetch_with_dns_retry(url, ua, proxy) {
 	return retried;
 }
 
-function fetch_subscription(url, ua) {
+/* 用单个 UA 走一遍抓取（直连或代理，见下文语义），返回 response 对象。
+   这是原来 fetch_subscription 的主体，抽出来是为了让主备 UA 各调一次。 */
+function fetch_with_ua(url, ua) {
 	/* 勾选「使用代理更新」(proxy_url 非空) → **只走代理（默认出站/漏网之鱼）**，
 	   不再尝试直连。未勾选 → 只走直连。二者互斥，不再有「直连优先→失败回退」。 */
 	if (proxy_url) {
@@ -1881,6 +1896,36 @@ function fetch_subscription(url, ua) {
 		direct.via_proxy = false;
 
 	return direct;
+}
+
+/* 方案B：主 UA 优先，失败回退备 UA（2026-12-05 用户定稿）。
+   - 先用主 UA 抓；拿到正文即返回，不再打扰备 UA（多数机场一次过）。
+   - 主 UA 返回空正文（403 / 重试后仍空）时，若备 UA 与主不同，换备 UA 再抓
+     一次；这次成功就用它的结果，并在日志里说明「主 UA 失败、已回退备 UA」，
+     方便用户知道是哪家机场需要备 UA。
+   - 两次都失败：返回主 UA 那次的结果（保留其 exitcode/stderr 供上层诊断）。 */
+function fetch_subscription(url, ua) {
+	const primary = fetch_with_ua(url, ua);
+
+	if (!isEmpty(primary?.body))
+		return primary;
+
+	if (!ua || ua === backup_user_agent)
+		return primary;
+
+	log(sprintf('主 UA 抓取失败，回退备 UA 重试：%s', url_log_label(url)));
+
+	const fallback = fetch_with_ua(url, backup_user_agent);
+
+	if (!isEmpty(fallback?.body)) {
+		log(sprintf('备 UA 抓取成功：%s（该机场不认主 UA，已用备 UA 取回节点）。', url_log_label(url)));
+		return fallback;
+	}
+
+	log(sprintf('备 UA 也失败：%s（%s）。', url_log_label(url), describe_fetch_failure(fallback)));
+
+	/* 两次都空：返回主 UA 的结果，保持原有失败诊断口径不变。 */
+	return primary;
 }
 
 /* ==== 自动附加 ?flag=singbox ==== */
@@ -1974,24 +2019,40 @@ function choose_subscription_body(url, body) {
 	if (index(url, 'flag=') >= 0)
 		return { body: body, nodes: null };
 
-	/* 已经是 JSON，说明机场按 sing-box 格式给了，没必要多抓一次。 */
+	/* 已经是 JSON，说明机场按 sing-box 格式给了，通常没必要多抓一次。
+	   ★ 小保护（2026-12-05）：主 UA 改为 sing-box 后，有些机场会对 sing-box
+	   UA 直接吐 JSON，但那份 JSON 的节点可能被裁得很少（比默认 base64 少）。
+	   所以不能一律「是 JSON 就跳过探测」——先解析 JSON 的节点数，若明显偏少
+	   （< SMALL_NODE_HINT，机场几乎不会有这么少的节点），仍补一次 ?flag=singbox
+	   对比，取多的那份；若 JSON 节点数正常，保持原快路径、不额外发请求。
+	   （flag=singbox 是显式要「sing-box 完整格式」，即便默认已是 JSON，它通常
+	   仍返回更全的 outbounds，正好用来判定「JSON 是不是被裁过」。） */
 	const head = substr(trim(body), 0, 1);
+	const looks_json = (head === '{' || head === '[');
 
-	if (head === '{' || head === '[')
-		return { body: body, nodes: null };
+	if (looks_json) {
+		const json_nodes = parse_subscription_nodes(body);
+
+		if (length(json_nodes) >= SMALL_NODE_HINT)
+			return { body: body, nodes: json_nodes };
+
+		/* JSON 但节点偏少：继续走下面的 flag 探测对比。 */
+	}
 
 	const separator = index(url, '?') >= 0 ? '&' : '?';
 	const flag_url = url + separator + 'flag=singbox';
 	const response = fetch_subscription(flag_url, user_agent);
 	const alternative = response?.body;
 
+	/* 探测拿不到正文，或与默认正文完全一样：无可换，用默认正文。
+	   nodes 传 null 让调用方自行解析一次（与旧行为一致）。 */
 	if (isEmpty(alternative) || alternative === body)
 		return { body: body, nodes: null };
 
 	const nodes = parse_subscription_nodes(body),
 	      alternative_nodes = parse_subscription_nodes(alternative);
 
-	/* 没有变多就当作「这个机场的 sing-box 格式没用」：静默丢弃探测结果。
+	/* 没有变多就当作「这个机场的 sing-box 格式没用」：保留默认正文。
 	   用**解析出的节点数**比，不是用正文里 `"type"` 的个数比（见上面）。 */
 	if (length(alternative_nodes) <= length(nodes))
 		return { body: body, nodes: nodes };

@@ -2300,9 +2300,16 @@ return view.extend({
 		o.depends({'filter_nodes': 'disabled', '!reverse': true});
 		o.rmempty = false;
 
-		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent'));
-		o.placeholder = 'Wget/1.21 (HomeProxy, like v2rayN)';
-		o.default = 'Wget/1.21 (HomeProxy, like v2rayN)';
+		/* 方案B：主/备双 UA。
+		   主 UA 就是这里可编辑的 user_agent；抓不到时自动回退备 UA
+		   `Wget/1.21 (HomeProxy, like v2rayN)`（固定，不需要用户填）。
+		   默认主 UA = sing-box 客户端 UA：实测 6 家机场全过，机场把它当正经
+		   sing-box 客户端，SNY 拿满节点、LY 不被 Cloudflare 按 UA 风控误拦；
+		   少数只认 v2rayN 的老机场由备 UA 兜底。 */
+		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent (primary)'),
+			_('Fetched with this User-Agent first. If a subscription returns nothing (e.g. HTTP 403 from Cloudflare due to UA filtering), it retries once with the backup UA <code>Wget/1.21 (HomeProxy, like v2rayN)</code>.'));
+		o.placeholder = 'sing-box 1.14.4';
+		o.default = 'sing-box 1.14.4';
 
 		o = s.taboption('subscription', form.Flag, 'allow_insecure', _('Allow insecure'),
 			_('Allow insecure connection by default when add nodes from subscriptions.') +

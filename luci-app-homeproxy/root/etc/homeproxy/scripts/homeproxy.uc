@@ -154,20 +154,28 @@ function httpFetch(url, ua, timeout, proxy) {
 	   订阅更新需要外网时用得上：走 mixed 入口后不再依赖 nft 对路由器
 	   自身出站的劫持，也不会被 dnsmasq / 内核 DNS 的当前状态拖住——
 	   curl 只把 CONNECT host:443 交给 sing-box，域名由 sing-box 自己解析。
-	   ⚠️ proxy 为空时必须走下面那段**原样的**调用，不要为了「代码统一」
-	   把参数拼进数组：订阅更新是主链路，默认路径一个字节都不该变。
-	   curl 用 --proxy；wget 只认环境变量，所以套一层 /bin/sh -c 导出。 */
+
+	   ★ Accept-Encoding: identity（2026-12-05 现场，必须带）：
+	   部分机场（如 LY / api.linkcube.dev）前面的 Cloudflare 对该域名设有
+	   风控规则——裸 curl 默认会协商 gzip（`Accept-Encoding: gzip, deflate`），
+	   这类请求会被 CF 直接判可疑、返回 403；显式声明「不要压缩、原样返回」
+	   （identity）即放行。Passwall 的 subscribe.lua 一直带这个头，所以它能
+	   成功、HomeProxy 不能。实测同一出口、同一 URL：不带此头 5/5 全 403，
+	   带上 200。因此这里所有分支都必须带它。
+	   curl 用 --header；wget 用 --header= 写法（busybox wget 同名参数）。 */
 	if (fetcher.name === 'curl') {
 		if (proxy)
 			return executeCommand(fetcher.path, '-fsSL',
 				'--user-agent', ua,
 				'--proxy', proxy,
+				'--header', 'Accept-Encoding: identity',
 				'--connect-timeout', '10',
 				'--max-time', sprintf('%d', timeout),
 				'-D', '/proc/self/fd/2', url);
 
 			return executeCommand(fetcher.path, '-fsSL',
 				'--user-agent', ua,
+				'--header', 'Accept-Encoding: identity',
 				'--connect-timeout', '10',
 				'--max-time', sprintf('%d', timeout),
 				'-D', '/proc/self/fd/2', url);
@@ -175,12 +183,13 @@ function httpFetch(url, ua, timeout, proxy) {
 
 	if (proxy)
 		return executeCommand('/bin/sh', '-c', sprintf(
-			'export http_proxy=%s; export https_proxy=%s; exec %s -O- -S --user-agent %s --timeout=%d %s',
+			'export http_proxy=%s; export https_proxy=%s; exec %s -O- -S --user-agent %s --header=%s --timeout=%d %s',
 			shellQuote(proxy), shellQuote(proxy), shellQuote(fetcher.path),
-			shellQuote(ua), timeout, shellQuote(url)));
+			shellQuote(ua), shellQuote('Accept-Encoding: identity'), timeout, shellQuote(url)));
 
 	return executeCommand(fetcher.path, '-O-', '-S',
-		'--user-agent', ua, sprintf('--timeout=%d', timeout), url);
+		'--user-agent', ua, '--header=Accept-Encoding: identity',
+		sprintf('--timeout=%d', timeout), url);
 };
 
 export function getTime(epoch) {
@@ -202,7 +211,12 @@ export function wGETResponse(url, ua, proxy) {
 		return null;
 
 	if (!ua)
-		ua = 'Wget/1.21 (HomeProxy, like v2rayN)';
+		/* 主 UA（方案B）：用 sing-box 客户端 UA —— 实测 6 家机场全过，且机场
+		   把它当正经 sing-box 客户端对待：SNY 拿到满 5 个节点、LY 47 个、
+		   不被 Cloudflare 按 UA 关键词风控（带 v2rayN 的串会被 LY 直接 403）。
+		   备 UA 由抓取层在失败时回退（update_subscriptions.uc 的 fetch_subscription，
+		   回退到 Wget/1.21 (HomeProxy, like v2rayN)）。 */
+		ua = 'sing-box 1.14.4';
 
 	/* --max-time 是**整条请求**（含 TLS 握手与传完正文）的上限，不是建连
 	   超时。原来写 300（5 分钟）：只要某个机场「连上了但数据不动」，单个
@@ -245,17 +259,21 @@ export function wGETHeaders(url, ua, proxy) {
 
 	/* curl 把响应头写到 stdout（-D -），wget 写到 stderr（-S）；
 	   两者都只回传「头」，正文丢进 /dev/null。
-	   proxy / sh -c 的写法与 httpFetch 保持一致，见那里的注释。 */
+	   proxy / sh -c 的写法与 httpFetch 保持一致，见那里的注释。
+	   Accept-Encoding: identity 与 httpFetch 同理——补 userinfo 的那次请求
+	   同样会撞上 Cloudflare 的风控 403，必须带。 */
 	if (fetcher.name === 'curl') {
 		const output = proxy
 			? executeCommand(fetcher.path, '-fsSL',
 				'--user-agent', ua,
 				'--proxy', proxy,
+				'--header', 'Accept-Encoding: identity',
 				'--connect-timeout', '10',
 				'--max-time', '20',
 				'-o', '/dev/null', '-D', '-', url)
 			: executeCommand(fetcher.path, '-fsSL',
 				'--user-agent', ua,
+				'--header', 'Accept-Encoding: identity',
 				'--connect-timeout', '10',
 				'--max-time', '20',
 				'-o', '/dev/null', '-D', '-', url);
@@ -265,11 +283,11 @@ export function wGETHeaders(url, ua, proxy) {
 
 	const output = proxy
 		? executeCommand('/bin/sh', '-c', sprintf(
-			'export http_proxy=%s; export https_proxy=%s; exec %s -O /dev/null -S --user-agent %s --timeout=10 %s',
+			'export http_proxy=%s; export https_proxy=%s; exec %s -O /dev/null -S --user-agent %s --header=%s --timeout=10 %s',
 			shellQuote(proxy), shellQuote(proxy), shellQuote(fetcher.path),
-			shellQuote(ua), shellQuote(url)))
+			shellQuote(ua), shellQuote('Accept-Encoding: identity'), shellQuote(url)))
 		: executeCommand(fetcher.path, '-O', '/dev/null', '-S',
-			'--user-agent', ua, '--timeout=10', url);
+			'--user-agent', ua, '--header=Accept-Encoding: identity', '--timeout=10', url);
 
 	return output.stderr || '';
 };
