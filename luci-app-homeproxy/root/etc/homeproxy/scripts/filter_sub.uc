@@ -34,6 +34,60 @@ let body = readfile(body_file);
 if (!body)
 	exit(3);
 
+/* ── 完整 sing-box 配置的规范化（2026-12-05 现场） ───────────────────────────
+ * 有的机场对某些 UA 直接返回**一整份 sing-box 配置**（顶层 dns/inbounds/
+ * outbounds/route/experimental），而不是节点列表。这种正文若原样交给内核
+ * provider，节点会带着 `"domain_resolver":"local"` —— 而本机 DNS 里没有叫
+ * 'local' 的服务器，内核启动即 FATAL（`domain resolver not found: local`），
+ * 整个服务起不来，连带综合评分拿不到 /proxies（面板表现为「一直不评分」）。
+ * 处理：识别到这种 JSON 后，只保留 outbounds 里真正的节点，逐个剥掉
+ * domain_resolver（以及 tls.domain_resolver），输出 {outbounds:[...]} 纯列表。
+ * 这样下游（过滤/写镜像）拿到的永远是可安全加载的节点 JSON。
+ * 注意 userinfo 首行（upload=...）要原样保留，它是面板流量/到期的来源。 */
+let info_line = "";
+{
+	const nl = index(body, '\n');
+	if (nl > 0 && substr(body, 0, 5) == 'uploa') {
+		info_line = substr(body, 0, nl);
+		body = substr(body, nl + 1);
+	}
+}
+
+/* 尝试把正文解析成 JSON 对象：命中「完整配置」（同时有 outbounds 和 dns）
+   就规范化并输出，随后结束（不再走 base64 链接过滤那段）。 */
+{
+	let j = null;
+	const head = substr(trim(body), 0, 1);
+	if (head == '{') {
+		try { j = json(body); } catch (e) { j = null; }
+	}
+
+	if (type(j) == 'object' && type(j.outbounds) == 'array' && ('dns' in j)) {
+		const STRATEGY = { selector: true, urltest: true, direct: true, block: true, dns: true };
+		let kept_nodes = [];
+		for (let ob in j.outbounds) {
+			if (type(ob) != 'object' || !ob.type)
+				continue;
+			if (STRATEGY[ob.type])          /* 丢弃策略组/内建出站，只留真节点 */
+				continue;
+			delete ob.domain_resolver;      /* 剥掉引用不存在 resolver 的字段 */
+			if (type(ob.tls) == 'object')
+				delete ob.tls.domain_resolver;
+			push(kept_nodes, ob);
+		}
+
+		if (length(kept_nodes) > 0) {
+			const norm = sprintf('%J', { outbounds: kept_nodes });
+			/* 与其它分支一致：输出 base64（shell 侧统一按 base64 落盘；内核
+			   provider 读到的会经 decodeContent 解析——实际下游用的是这里的
+			   明文 JSON 经 b64enc 包装，保持与既有链路同格式）。 */
+			const plain = info_line != '' ? (info_line + '\n' + norm) : norm;
+			print(b64enc(plain));
+			exit(0);
+		}
+	}
+}
+
 /* 解码：先试 base64（订阅一般是 base64 链接列表），失败则当明文 */
 let text = null;
 try {

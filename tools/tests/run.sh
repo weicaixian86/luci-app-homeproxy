@@ -5224,6 +5224,22 @@ else
 	bad "blacklist summary uses arr.slice() — ucode arrays have no such method, update aborts"
 fi
 
+# ── filter_sub.uc：完整 sing-box 配置的规范化（2026-12-05 237 现场致命 bug）──
+# 有的机场对某些 UA 直接返回一整份 sing-box 配置（顶层 dns/inbounds/outbounds/
+# route）。这种正文里的节点带 "domain_resolver":"local"，而本机 DNS 里没有叫
+# 'local' 的服务器 —— 新内核(0.4.57)启动即 FATAL `domain resolver not found:
+# local`，服务起不来、综合评分拿不到 /proxies（表现为「一直不评分」）。
+# filter_sub.uc 必须识别这种输入、只取 outbounds 真节点、剥掉 domain_resolver。
+FILTER_SUB="$PKG/root/etc/homeproxy/scripts/filter_sub.uc"
+if grep -q '完整 sing-box 配置的规范化' "$FILTER_SUB" \
+   && grep -q 'delete ob.domain_resolver' "$FILTER_SUB" \
+   && grep -q "STRATEGY" "$FILTER_SUB" \
+   && grep -q "type(j) == 'object' && type(j.outbounds) == 'array' && ('dns' in j)" "$FILTER_SUB"; then
+	ok "filter_sub normalizes full sing-box configs (strips domain_resolver, keeps only node outbounds)"
+else
+	bad "filter_sub passes full sing-box configs through unchanged: nodes keep domain_resolver:local and the core crashes with 'domain resolver not found: local'"
+fi
+
 # ── 订阅抓取：主备双 UA（2026-12-05 用户定稿） ─────────────────────────────
 # 主 UA 用 sing-box 客户端 UA（机场按正经 sing-box 客户端对待：SNY 满节点、
 # LY 不被 Cloudflare 按 UA 关键词风控误拦）；失败回退备 UA
