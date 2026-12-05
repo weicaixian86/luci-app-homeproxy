@@ -5198,6 +5198,33 @@ else
 	bad "ShadowTLS nodes are still dropped by the subscription parser"
 fi
 
+# ── ucode 脚本禁止误用 JS 独有数组方法（2026-12-05 现场） ───────────────────
+# P6b 曾写成 skipped_blacklist_names.slice(0, 5)：ucode 的数组没有 .slice()，
+# 运行到第一个命中黑名单的机场就抛 `Type error: left-hand side is not a
+# function`，整轮订阅更新中断 —— 表现为「所有机场都失败」，让人误以为是机场
+# 风控/网络问题。CI 没有 ucode 运行环境，只能做静态检查：.uc 里出现
+# arr.slice()/splice()/push()/pop()/map()/filter()/forEach()/includes()/sort()
+# 这类「点号调用」基本必错（ucode 用全局 slice()/filter()/push()/index() 等）。
+# 排除 uci.foreach( 与明显的对象方法（如 str.split 是 ucode 支持的字符串方法）。
+UC_BAD=$(grep -nE '\.(slice|splice|forEach|includes|concat|reverse|find)\(' \
+	"$PKG"/root/etc/homeproxy/scripts/*.uc 2>/dev/null | grep -v 'uci\.foreach(' | head -5)
+if [ -z "$UC_BAD" ]; then
+	ok "ucode scripts avoid JS-only array methods (no '.slice()' etc.)"
+else
+	bad "a .uc script uses a JS-only array method (ucode will throw 'left-hand side is not a function')"
+	sed 's/^/       /' <<EOF
+$UC_BAD
+EOF
+fi
+# P6b 的黑名单汇总必须用 ucode 的全局 slice(arr, start, len)，不能是点号调用。
+if grep -q "slice(skipped_blacklist_names, 0, 5)" "$SUB_UC" \
+   && ! grep -q "skipped_blacklist_names.slice(" "$SUB_UC"; then
+	ok "blacklist summary slices with the ucode global slice(), not arr.slice()"
+else
+	bad "blacklist summary uses arr.slice() — ucode arrays have no such method, update aborts"
+fi
+
+
 # ── A：状态卡语义化（input readonly -> div role=status）（2026-12-05） ──────
 # <input readonly> 在屏幕阅读器里被读成「只读输入框」，而不是状态值。
 # 改成 role=status + aria-live 的 div，值是文字、变化可被播报。

@@ -2275,7 +2275,11 @@ function main() {
 		   logview 的错误判定按「error/fail」等关键字，本行不沾这些词，
 		   不会被误染成红色。 */
 		if (skipped_blacklist > 0) {
-			const preview = join('、', skipped_blacklist_names.slice(0, 5));
+			/* ucode 的数组没有成员形式的 slice 方法（那是 JS 的）——2026-12-05
+			   现场：在数组上点了 slice 之后，处理到第一个命中黑名单的机场即抛
+			   `Type error: left-hand side is not a function`，整轮订阅更新中断。
+			   ucode 的正确写法是全局函数 slice(arr, start, len)。 */
+			const preview = join('、', slice(skipped_blacklist_names, 0, 5));
 			log(sprintf('Blacklist filter skipped %d node(s) from %s: %s%s.',
 				skipped_blacklist, url_log_label(url), preview,
 				skipped_blacklist > 5 ? sprintf(' (+%d more)', skipped_blacklist - 5) : ''));
