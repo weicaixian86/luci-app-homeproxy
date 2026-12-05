@@ -270,6 +270,9 @@ const LStub = {
 
 	const hpStub = {
 		installCloseButtonText: () => {},
+		/* log.js 在 render() 里先注入设计令牌（P1/P2）；stub 必须提供它，
+		   否则 jsdom 渲染直接抛 hp.installTokens is not a function。 */
+		installTokens: () => {},
 		pollAdd: (key, fn, interval) => { polls.push({ key: key, interval: interval }); return true; },
 		pollRemove: (key) => { stopped.push(key); return true; }
 	};

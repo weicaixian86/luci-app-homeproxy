@@ -707,8 +707,15 @@ function renderPage(ctx, o) {
 
 			return null;
 		}
-		else
-			return null; /* 渲染期间的即时首轮：尚未挂载，本轮跳过 */
+		else {
+			/* 渲染期间的即时首轮：box 尚未挂进文档。不能直接丢弃 —— 调用方
+			   （start()）依赖这一次把内容画出来，而轮询回调在测试里是假的、
+			   真机上也要等一个间隔。安排一次「挂载后再试」：append 是同步的，
+			   下一拍宏任务时 box 已在文档里，这次就能正常渲染。 */
+			setTimeout(function() { refresh(force); }, 0);
+
+			return null;
+		}
 
 		if (!autoRefresh && force !== true)
 			return;
