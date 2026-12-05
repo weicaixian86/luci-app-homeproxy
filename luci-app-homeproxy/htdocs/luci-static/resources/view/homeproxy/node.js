@@ -65,10 +65,10 @@ function setSubscriptionBusy(busy, ev) {
 			button.dataset.idleHtml = button.innerHTML;
 
 		const idleText = button.textContent,
-		      label = _('Updating subscriptions…'),
-		      /* 语言包是随包编译出来的 .lmo：刚升级的机器上还没有这条新 msgid
-		         时，_() 会把英文原样返回 —— 按钮上突然冒出英文（0.2.9 现场）。
-		         未翻译就只加转圈、保留原来的中文文案。 */
+		      /* P7：zh() 兜底 —— 刚升级的机器上 .lmo 还没有这条 msgid 时 _()
+		         返回英文原文，按钮上突然冒出英文（0.2.9 现场）。未翻译就
+		         只加转圈、保留原来的中文文案。 */
+		      label = hp.zh('Updating subscriptions…', _('Updating subscriptions…'), '正在更新订阅…'),
 		      busyText = (label === 'Updating subscriptions…') ? idleText : label;
 
 		button.disabled = true;
@@ -97,11 +97,26 @@ function setSubscriptionBusy(busy, ev) {
  * 用户仍会连点（连点本身安全，后端 10ms 返回 running=true，但等于没防住）。 */
 function pollSubscriptionUpdate(reloadOnFinish) {
 	let ticks = 0;
+	/* 导航守卫的基准路径：LuCI 每次换页都会更新 L.env.requestpath，而本页
+	   「保存并应用」的重渲染不会改变它 —— 用它区分「离开本页」和「本页
+	   重渲染」，避免误杀仍在进行的轮询（2026-12-05 全页审计补充）。 */
+	const requestPath = ((L.env && L.env.requestpath) || []).join('/');
 
 	setSubscriptionBusy(true);
 
 	return new Promise((resolve) => {
 		hp.pollAdd('subscription-update', () => {
+			/* 离开本页守卫：LuCI 是 SPA，换页不会注销 poll 回调。旧实现会让
+			   轮询跟着后台任务跑完（每 2 秒一个 RPC，最长 10 分钟），结束时
+			   还可能在用户已经离开的页面上强制 location.reload()，把人扔回
+			   节点页。路径变了就自注销、静默收尾 —— 更新结果回节点页自然
+			   可见（busy 状态由重渲染复位，无需再碰已脱离的按钮）。 */
+			if (((L.env && L.env.requestpath) || []).join('/') !== requestPath) {
+				hp.pollRemove('subscription-update');
+				resolve(null);
+				return null;
+			}
+
 			/* 兜底：脚本自身每条订阅有 60 秒上限，但界面不能无限轮询 —— 十分钟
 			   还不停手就提示去看日志，而不是一直转圈。 */
 			if (++ticks > 300) {
@@ -121,7 +136,7 @@ function pollSubscriptionUpdate(reloadOnFinish) {
 				setSubscriptionBusy(false);
 
 				if (res.ok) {
-					ui.addNotification(null, E('p', _('Subscriptions updated.')), 'info');
+					ui.addNotification(null, E('p', hp.zh('Subscriptions updated.', _('Subscriptions updated.'), '订阅已更新。')), 'info');
 
 					resolve(null);
 
@@ -137,7 +152,7 @@ function pollSubscriptionUpdate(reloadOnFinish) {
 				resolve(null);
 
 				ui.addNotification(null, E('p',
-					_('Subscription update failed: %s').format(res.log || _('see the log for details'))), 'danger');
+					hp.zh('Subscription update failed: %s', _('Subscription update failed: %s'), '订阅更新失败：%s').format(res.log || hp.zh('see the log for details', _('see the log for details'), '详见日志'))), 'danger');
 				return null;
 			});
 		}, 2);
@@ -952,21 +967,23 @@ function getNodeLatencyStatusText(row_state) {
 }
 
 function getNodeLatencyStatusStyle(row_state) {
+	/* 颜色走共享 token（P1/P2）：CSS 关键字 green/red/gray 在 argon 暗色
+	   底上对比不足，token 随主题自动切明暗两套墨色。 */
 	if (!row_state)
-		return 'color:gray';
+		return 'color:var(--hp-text-faint,#6b7683)';
 
 	switch (row_state.state) {
 	case NODE_LATENCY_ROW_STATES.TESTING:
-		return 'color:#0a84ff';
+		return 'color:var(--hp-accent,#2b5bd7)';
 	case NODE_LATENCY_ROW_STATES.SUCCESS:
-		return 'color:green';
+		return 'color:var(--hp-ok,#1b7a43)';
 	case NODE_LATENCY_ROW_STATES.TIMEOUT:
-		return 'color:#ff8c00';
+		return 'color:var(--hp-warn,#8a5a00)';
 	case NODE_LATENCY_ROW_STATES.ERROR:
-		return 'color:red';
+		return 'color:var(--hp-danger,#a12825)';
 	case NODE_LATENCY_ROW_STATES.UNTESTED:
 	default:
-		return 'color:gray';
+		return 'color:var(--hp-text-faint,#6b7683)';
 	}
 }
 
@@ -2078,6 +2095,9 @@ return view.extend({
 		let routing_mode = uci.get(data[0], 'config', 'routing_mode');
 		let features = data[1];
 		let node_latency_row_state = createNodeLatencyRowStateModel();
+
+		/* 节点延迟态色 / 订阅 chips 走共享 token（P1/P2），先注入。 */
+		hp.installTokens();
 
 		hp.installCloseButtonText();
 

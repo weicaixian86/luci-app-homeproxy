@@ -132,12 +132,39 @@ return view.extend({
 
 		s = m.section(form.TypedSection);
 		s.render = function() {
-			hp.pollAdd('server-status', () => {
+			/* 首轮即时执行容错：LuCI 的 Poll.start() 注册后立刻同步跑一轮，
+			   此时本节点尚未挂进文档。与 client.js 的 statusPoll 同一处理：
+			   记录一次成功挂载，之前只跳过本轮；挂载过再消失才自注销。 */
+			let statusMounted = false;
+
+			const statusPoll = () => {
+				const view = document.getElementById('service_status');
+
+				if (view)
+					statusMounted = true;
+				else if (statusMounted) {
+					/* 已挂载过又消失 = 用户已离开本页：自注销。延后一拍再移除，
+					   避免在 poll 遍历中 splice 掉自己（同 client.js 的守卫）。 */
+					setTimeout(function() {
+						hp.pollRemove('server-status');
+					}, 0);
+
+					return null;
+				}
+				else
+					return null; /* 渲染期间的即时首轮：尚未挂载，本轮跳过 */
+
 				return L.resolveDefault(getServiceStatus()).then((res) => {
-					let view = document.getElementById('service_status');
 					view.innerHTML = renderStatus(res, features.version);
 				});
-			});
+			};
+
+			hp.pollAdd('server-status', statusPoll);
+
+			/* SPA 重进入时即时首轮发生在挂载前（被守卫跳过）、且 poll 已激活
+			   后 poll.start() 不补跑 —— 挂载完成后手动拉一轮，让服务状态
+			   秒出（同 client.js 的做法）。 */
+			setTimeout(function() { statusPoll(); }, 0);
 
 			return E('div', { class: 'cbi-section', id: 'status_bar' }, [
 					E('p', { id: 'service_status' }, _('Collecting data...', 'homeproxy'))

@@ -122,11 +122,11 @@ function check(desc, got, want) {
 
 	api.updateCoreStatus(false);
 	check('core not running is red "Not Running"',
-		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['red', 'Not Running']);
+		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['var(--hp-danger,#a12825)', 'Not Running']);
 
 	api.updateCoreStatus(true);
 	check('core running is green "Running" (no node name appended)',
-		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['green', 'Running']);
+		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['var(--hp-ok,#1b7a43)', 'Running']);
 }
 
 /* ── panel status ─────────────────────────────────────────────────────── */
@@ -136,29 +136,29 @@ function check(desc, got, want) {
 
 	api.updatePanelStatus({ enabled: true, installed: true }, true);
 	check('custom/bypass + panel present → green "Downloaded"',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['green', 'Downloaded']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-ok,#1b7a43)', 'Downloaded']);
 
 	api.updatePanelStatus({ enabled: true, installed: false }, true);
 	check('custom/bypass + panel absent → red "Not downloaded"',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['red', 'Not downloaded']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-danger,#a12825)', 'Not downloaded']);
 
 	/* The case the user reported: a mode that has no panel at all. The file
 	   may even be present from an earlier custom-mode run — still "-", because
 	   nothing in this mode reads it. */
 	api.updatePanelStatus({ enabled: false, installed: true }, false);
 	check('gfwlist/global + panel file present → grey "-" (not applicable)',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['gray', '-']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 
 	api.updatePanelStatus({ enabled: false, installed: false }, false);
 	check('gfwlist/global + no panel file → grey "-" (never "Not downloaded")',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['gray', '-']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 
 	/* rpcd already reports enabled:false for these modes; the frontend must
 	   not depend on it alone (a stale RPC from before the mode change, or an
 	   rpcd that was not restarted after the upgrade, would flip it back). */
 	api.updatePanelStatus({ enabled: false, installed: false }, true);
 	check('applicable by mode but rpcd says disabled → grey "-" as well',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['gray', '-']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 }
 
 /* ── rule-set status ──────────────────────────────────────────────────── */
@@ -170,17 +170,17 @@ function check(desc, got, want) {
 
 	api.updateRulesetStatus(ok_status, true);
 	check('custom + all enabled rule sets valid → green "Downloaded"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['green', 'Downloaded']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-ok,#1b7a43)', 'Downloaded']);
 
 	api.updateRulesetStatus({ rs_a: { valid: true }, rs_b: { valid: false } }, true);
 	check('custom + one invalid rule set → red "Not downloaded"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['red', 'Not downloaded']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-danger,#a12825)', 'Not downloaded']);
 
 	/* No enabled rule sets at all: vacuously "Downloaded" — this is what a
 	   fresh custom-mode install looks like, and it must not read as a failure. */
 	api.updateRulesetStatus({}, true);
 	check('custom + no enabled rule sets → green "Downloaded" (nothing to fetch)',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['green', 'Downloaded']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-ok,#1b7a43)', 'Downloaded']);
 
 	/* bypass_mainland_china / gfwlist: rpcd now reports the built-in geo rule
 	   sets it finds on disk, so a missing one must read as "Not downloaded".
@@ -189,22 +189,22 @@ function check(desc, got, want) {
 	api.updateRulesetStatus({ 'geoip-cn': { valid: true }, 'geosite-cn': { valid: true },
 		'geosite-noncn': { valid: true } }, true);
 	check('bypass + all three built-in rule sets present → green "Downloaded"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['green', 'Downloaded']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-ok,#1b7a43)', 'Downloaded']);
 
 	api.updateRulesetStatus({ 'geoip-cn': { valid: true }, 'geosite-cn': { valid: true },
 		'geosite-noncn': { valid: false } }, true);
 	check('bypass + one built-in rule set invalid → red "Not downloaded"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['red', 'Not downloaded']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-danger,#a12825)', 'Not downloaded']);
 
 	/* proxy_mainland_china / global: nothing is generated, so nothing to
 	   report — the card must show "-" even if a stale entry comes back. */
 	api.updateRulesetStatus({ rs_a: { valid: false } }, false);
 	check('proxy_mainland_china/global + stale invalid entry → grey "-" (not applicable)',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['gray', '-']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 
 	api.updateRulesetStatus({}, false);
 	check('proxy_mainland_china/global + nothing reported → grey "-"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['gray', '-']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 }
 
 /* ── the placeholder text must not survive into the "-" state ─────────── */
@@ -237,15 +237,15 @@ function check(desc, got, want) {
 
 	api.updateRulesetStatus(null, true);
 	check('rule-set RPC failed (null) → grey "-", never green "Downloaded"',
-		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['gray', '-']);
+		[c.homeproxy_ruleset_status.style.color, c.homeproxy_ruleset_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 
 	api.updatePanelStatus(null, true);
 	check('panel RPC failed (null) → grey "-"',
-		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['gray', '-']);
+		[c.homeproxy_panel_status.style.color, c.homeproxy_panel_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 
 	api.updateCoreStatus(null);
 	check('core RPC failed (null) → grey "-", not a red "Not Running"',
-		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['gray', '-']);
+		[c.homeproxy_core_status.style.color, c.homeproxy_core_status.value], ['var(--hp-text-faint,#6b7683)', '-']);
 }
 
 /* ── applicability per routing_mode ──────────────────────────────────── */
@@ -305,7 +305,9 @@ function check(desc, got, want) {
 
 /* ── the poll must pass the mode-derived flags, not hardcoded true ────── */
 {
-	const poll = src.slice(src.indexOf("hp.pollAdd('client-status', statusPoll)") - 1400,
+	/* 窗口 2600：守卫块（「离开本页自注销」+「首轮即时执行容错」）插在
+	   推导与注册之间，1400 字符已覆盖不到推导行（2026-12-05）。 */
+	const poll = src.slice(src.indexOf("hp.pollAdd('client-status', statusPoll)") - 2600,
 		src.indexOf("hp.pollAdd('client-status', statusPoll)"));
 
 	/* The derivation itself lives in statusApplies(); the poll must not

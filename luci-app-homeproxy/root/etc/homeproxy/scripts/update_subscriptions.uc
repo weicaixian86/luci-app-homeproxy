@@ -2139,6 +2139,9 @@ function main() {
 		   第一手信息就该是「到底解析出了哪些类型、各几条」，而不是让用户
 		   数 uci 里剩几个节点反推——0.2.03 的 vless 事故就是这么绕远的。 */
 		const type_tally = {};
+		/* P6b：黑名单命中计数与明细（汇总成一行，见节点循环之后）。 */
+		let skipped_blacklist = 0;
+		let skipped_blacklist_names = [];
 
 		let response = fetch_subscription(url, user_agent);
 		let res = response?.body;
@@ -2229,8 +2232,13 @@ function main() {
 			      nameHash = md5(label);
 			config.label = label;
 
-			if (filter_check(config.label))
-				log(sprintf('Skipping blacklist node: %s.', config.label));
+			if (filter_check(config.label)) {
+				/* P6b：黑名单命中不再逐行打日志 —— 机场一轮下发几十个提示
+				   节点时，日志会被「Skipping blacklist node」刷满十屏，真正
+				   有用的行被淹没。改为计数汇总，明细只留前 5 个名字。 */
+				skipped_blacklist++;
+				push(skipped_blacklist_names, config.label);
+			}
 			else if (node_cache[groupHash][confHash] || node_cache[groupHash][nameHash])
 				log(sprintf('Skipping duplicate node: %s.', config.label));
 			else {
@@ -2262,6 +2270,16 @@ function main() {
 		let type_parts = [];
 		map(keys(type_tally), (t) => push(type_parts, sprintf('%s=%d', t, type_tally[t])));
 		log(sprintf('Node types from %s: %s.', url_log_label(url), length(type_parts) ? join(' ', type_parts) : 'none'));
+
+		/* P6b：黑名单汇总一行。前 5 个名字进正文，其余以计数收尾；
+		   logview 的错误判定按「error/fail」等关键字，本行不沾这些词，
+		   不会被误染成红色。 */
+		if (skipped_blacklist > 0) {
+			const preview = join('、', skipped_blacklist_names.slice(0, 5));
+			log(sprintf('Blacklist filter skipped %d node(s) from %s: %s%s.',
+				skipped_blacklist, url_log_label(url), preview,
+				skipped_blacklist > 5 ? sprintf(' (+%d more)', skipped_blacklist - 5) : ''));
+		}
 
 		/* 安全降级必须留痕：这些节点的证书 sing-box 验不了（旧式 CN），只能不验。 */
 		if (pinned_node_count > 0)

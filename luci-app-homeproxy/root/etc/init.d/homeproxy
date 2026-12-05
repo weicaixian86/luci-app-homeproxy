@@ -1804,8 +1804,11 @@ start_service() {
 					fi
 				fi
 				if [ "$boot_score_ready" = "1" ]; then
-					( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
-					log "$_boot_skip：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
+					# ── 用户定稿（2026-12-05）：保存并应用 / 普通重启不再自动评分 ──
+					# 评分只在这三个入口触发：订阅更新完成后的启动 B、cron 定时调度、
+					# 3 分钟 --quick 探测。普通重启（含保存并应用）节点内容没变，
+					# 再触发一轮评分只会白打一遍探测接口、还可能在窗口内来回切换。
+					log "$_boot_skip：面板准备已触发（综合评分交给 cron 定时调度，普通重启不触发）。"
 				else
 					log "$_boot_skip：面板准备已触发。"
 				fi

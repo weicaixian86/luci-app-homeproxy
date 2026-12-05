@@ -1061,6 +1061,73 @@ return baseclass.extend({
 		return el;
 	},
 
+	/* P7：三语兜底（原 logview.zh 提升为共享）。新增 msgid 尚未编进 .lmo
+	   时，_() 会原样返回英文 msgid —— 界面上突然冒英文。调用契约与
+	   logview.zh 完全一致：
+	     zh('Save', _('Save'), '保存')
+	   · 第 1 参 en：字面英文原文，用于判断「翻译命中没有」；
+	   · 第 2 参 translated：必须是对 _() 的直接字面量调用（i18n 扫描器
+	     才能提取 msgid），不要传变量；
+	   · 第 3 参 fallback：中文兜底文案。
+	   逐步把关键 UI 字符串迁到这个 helper 上；存量 logview.zh 保持原样。 */
+	zh(fallback_en, translated, fallback) {
+		return (translated && translated !== fallback_en) ? translated : fallback;
+	},
+
+	/* 全局设计令牌（P1 色板统一）：status 页的 --hp-* 系统提升为共享注入，
+	   log / client / node 页面的硬编码颜色全部改引 token —— argon 暗色
+	   （html.dark 或系统 prefers-color-scheme）下不再出现白色补丁，
+	   浅色模式下辅助文字的对比度也一并满足 WCAG AA（P2）。
+	   幂等：window 标记防重复注入。 */
+	installTokens() {
+		if (window.__hpDesignTokens)
+			return;
+
+		window.__hpDesignTokens = true;
+
+		try {
+			document.head.appendChild(E('style', { id: 'hp-design-tokens' }, [ `
+				:root { --hp-surface:#fff; --hp-wash:#fafbfc; --hp-panel:#f4f6f9; --hp-inset:#e9edf2;
+					--hp-line:#eee; --hp-line-soft:#f0f0f0; --hp-line-faint:#eef0f2; --hp-line-fainter:#f4f5f6;
+					--hp-ok-grad-a:#f7fbf5; --hp-text-strong:#2c3138; --hp-text-body:#5a6470;
+					--hp-text-muted:#65727f; --hp-text-faint:#6b7683;
+					--hp-ok:#1b7a43; --hp-ok-deep:#2d6d2d; --hp-ok-mint:#e8f5e9;
+					--hp-danger:#a12825; --hp-danger-bg:#fdecec; --hp-danger-line:#f5c2c0;
+					--hp-warn:#8a5a00; --hp-focus:#4a7dff; --hp-shadow:0 1px 4px rgba(0,0,0,.08);
+					/* 状态墨色（chips / 延迟 / 错误文字）：浅色模式用深一档墨色，
+					   白底对比 ≥4.5:1（P2）；深色模式用提亮变体。 */
+					--hp-accent:#2b5bd7; --hp-accent-ink:#2b5bd7;
+					--hp-ok-ink:#1f8a4c; --hp-warn-ink:#b06a00; --hp-danger-ink:#c5221f;
+					--hp-violet-ink:#5c3cbe;
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#9aa0a6; }
+				html[class*="dark"] { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
+					--hp-line:#3a4149; --hp-line-soft:#333a41; --hp-line-faint:#3d434b; --hp-line-fainter:#30363d;
+					--hp-ok-grad-a:#222b24; --hp-text-strong:#e6e9ed; --hp-text-body:#b6bec7;
+					--hp-text-muted:#97a1ac; --hp-text-faint:#8b95a1;
+					--hp-ok:#4cc487; --hp-ok-deep:#82d4a8; --hp-ok-mint:#1e3428;
+					--hp-danger:#e0706c; --hp-danger-bg:#3a2325; --hp-danger-line:#5c3234;
+					--hp-warn:#d9a441; --hp-focus:#7ba2ff; --hp-shadow:0 1px 5px rgba(0,0,0,.4);
+					--hp-accent:#7ba2ff; --hp-accent-ink:#7ba2ff;
+					--hp-ok-ink:#4cc487; --hp-warn-ink:#d9a441; --hp-danger-ink:#e0706c;
+					--hp-violet-ink:#b9a6ef;
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; }
+				@media (prefers-color-scheme: dark) { :root { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
+					--hp-line:#3a4149; --hp-line-soft:#333a41; --hp-line-faint:#3d434b; --hp-line-fainter:#30363d;
+					--hp-ok-grad-a:#222b24; --hp-text-strong:#e6e9ed; --hp-text-body:#b6bec7;
+					--hp-text-muted:#97a1ac; --hp-text-faint:#8b95a1;
+					--hp-ok:#4cc487; --hp-ok-deep:#82d4a8; --hp-ok-mint:#1e3428;
+					--hp-danger:#e0706c; --hp-danger-bg:#3a2325; --hp-danger-line:#5c3234;
+					--hp-warn:#d9a441; --hp-focus:#7ba2ff; --hp-shadow:0 1px 5px rgba(0,0,0,.4);
+					--hp-accent:#7ba2ff; --hp-accent-ink:#7ba2ff;
+					--hp-ok-ink:#4cc487; --hp-warn-ink:#d9a441; --hp-danger-ink:#e0706c;
+					--hp-violet-ink:#b9a6ef;
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; }
+				}
+			` ]));
+		}
+		catch (e) {}
+	},
+
 	/* 表格增强所需的少量全局样式，一次性注入（建议4/6/7/9/10）。 */
 	ensureUIStyles() {
 		if (window.__hpUIStyles)
@@ -1068,13 +1135,16 @@ return baseclass.extend({
 
 		window.__hpUIStyles = true;
 
+		/* 颜色全部来自共享 token（P1）：先注入令牌再注入使用方。 */
+		this.installTokens();
+
 		try {
 			document.head.appendChild(E('style', [ `
 				.hp-top-hint { margin: .2rem 0 .4rem 0; }
 				.hp-index-cell { opacity: .65; }
 				/* route.final 行的「置顶」标记，紧跟名称文字之后 */
 				.hp-pin-badge { display: inline-block; margin-left: .45em; padding: 0 .45em;
-					border-radius: 4px; background: #fde8e8; color: #c5221f;
+					border-radius: 4px; background: var(--hp-danger-bg); color: var(--hp-danger-ink);
 					font-size: .78rem; line-height: 1.6; vertical-align: middle;
 					white-space: nowrap; cursor: default; }
 				.hp-chips { display: inline-flex; flex-wrap: wrap; gap: 4px;
@@ -1086,30 +1156,30 @@ return baseclass.extend({
 					font-size: .85rem; white-space: nowrap; }
 				.hp-rs-dot { display: inline-block; width: 8px; height: 8px;
 					border-radius: 50%; flex: none; }
-				.hp-dot-ok { background: #2eb872; }
-				.hp-dot-bad { background: #e4574c; }
-				.hp-dot-none { background: #9aa0a6; }
+				.hp-dot-ok { background: var(--hp-dot-ok); }
+				.hp-dot-bad { background: var(--hp-dot-bad); }
+				.hp-dot-none { background: var(--hp-dot-none); }
 				.hp-dns-banner { margin: 0 0 .8rem 0; padding: .55rem .9rem;
 					border: 1px solid rgba(96, 60, 190, .35); border-left: 4px solid rgba(96, 60, 190, .65);
 					border-radius: 6px; font-size: .9rem; line-height: 1.8; }
 				.hp-tag { display: inline-block; padding: 1px 8px; border-radius: 4px;
 					font-size: .85rem; line-height: 1.5; white-space: nowrap; }
-				.hp-tag-auto { background: rgba(176, 106, 0, .14); color: #b06a00; }
-				.hp-tag-manual { background: rgba(43, 91, 215, .12); color: #2b5bd7; }
+				.hp-tag-auto { background: rgba(176, 106, 0, .14); color: var(--hp-warn-ink); }
+				.hp-tag-manual { background: rgba(43, 91, 215, .12); color: var(--hp-accent-ink); }
 	/* 综合评分徽章：绿色，与「自动选择(延时最低)」的橙、「手动选择」的蓝区分 */
-	.hp-tag-score { background: rgba(46, 160, 90, .15); color: #1f8a4c; }
+	.hp-tag-score { background: rgba(46, 160, 90, .15); color: var(--hp-ok-ink); }
 				.hp-rn-status { display: inline-block; max-width: 280px; overflow: hidden;
 					text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
 					font-size: .85rem; }
-				.hp-rn-ms { color: #2eb872; font-weight: 600; }
+				.hp-rn-ms { color: var(--hp-ok-ink); font-weight: 600; }
 				/* 「当前节点 / 延迟」拿不到最新数据（服务重启中 / 该组未启用）：
 				   保留上一次的值但降透明度，避免整格突然变成空白。 */
 				.hp-rn-stale { opacity: .45; }
 				.hp-rn-out { display: inline-block; max-width: 220px; overflow: hidden;
 					text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
 					font-size: .85rem; }
-				.hp-rn-out-chain { color: #2b5bd7; font-weight: 600; }
-				.hp-rn-out-direct { color: var(--muted, #68718a); }
+				.hp-rn-out-chain { color: var(--hp-accent-ink); font-weight: 600; }
+				.hp-rn-out-direct { color: var(--hp-text-muted); }
 				.hp-rn-out-na { opacity: .45; }
 				.hp-chip-list { display: inline-flex; flex-wrap: wrap; gap: 4px;
 					max-width: 240px; vertical-align: middle; }
@@ -1140,26 +1210,26 @@ return baseclass.extend({
 				.hp-chip { display: inline-block; max-width: 130px; padding: 1px 9px;
 					border-radius: 999px; font-size: .78rem; line-height: 1.7;
 					white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-					background: rgba(43, 91, 215, .10); color: #2b5bd7; }
-				.hp-chip-policy { background: rgba(96, 60, 190, .10); color: #5c3cbe; }
-				.hp-chip-ruleset { background: rgba(96, 60, 190, .07); color: #5c3cbe;
+					background: rgba(43, 91, 215, .10); color: var(--hp-accent-ink); }
+				.hp-chip-policy { background: rgba(96, 60, 190, .10); color: var(--hp-violet-ink); }
+				.hp-chip-ruleset { background: rgba(96, 60, 190, .07); color: var(--hp-violet-ink);
 					border: 1px solid rgba(96, 60, 190, .28); padding: 0 8px; }
 				.hp-chip-empty { opacity: .45; }
-				.hp-dns-loading { color: var(--muted, #68718a); }
-				.hp-dns-err { color: #e05252; font-weight: 500; }
+				.hp-dns-loading { color: var(--hp-text-muted); }
+				.hp-dns-err { color: var(--hp-danger-ink); font-weight: 500; }
 				/* 失败原因的简短说明：以前只放在 title 里，截图看不出是
 				   rpcd 没加载新方法、还是 curl/ping 缺失或网络不通。
 				   display:block 让它自成一行（父级 .hp-dns-lat 是 inline）。 */
-				.hp-dns-err-detail { display: block; color: var(--muted, #8a8f9c);
+				.hp-dns-err-detail { display: block; color: var(--hp-text-muted);
 					font-size: .72rem; line-height: 1.3; word-break: break-word; }
 				.hp-dns-lat-cell { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 				.hp-dns-test-btn { padding: 2px 10px; font-size: .75rem; line-height: 1.4; }
-				.hp-lat-good { color: #2eb872; font-weight: 600; }
-				.hp-lat-mid { color: #e08a1e; font-weight: 600; }
-				.hp-lat-bad { color: #e05252; font-weight: 600; }
+				.hp-lat-good { color: var(--hp-ok-ink); font-weight: 600; }
+				.hp-lat-mid { color: var(--hp-warn-ink); font-weight: 600; }
+				.hp-lat-bad { color: var(--hp-danger-ink); font-weight: 600; }
 				/* ICMP 兜底标记：端口探测失败时跟在毫秒数后面，避免绿色数字
 				   被误读成该协议的握手耗时。cursor:help 提示可以悬停看原因。 */
-				.hp-lat-warn { color: #e08a1e; font-weight: 700; cursor: help; }
+				.hp-lat-warn { color: var(--hp-warn-ink); font-weight: 700; cursor: help; }
 				.hp-dns-flow-title { font-weight: 600; margin-bottom: .35rem; }
 				.hp-dns-flow-list { display: block; }
 				.hp-dns-flow-row { display: flex; flex-wrap: wrap; align-items: baseline;
@@ -1170,8 +1240,8 @@ return baseclass.extend({
 				.hp-dns-flow-target { flex: none; font-weight: 600; }
 				.hp-dns-flow-default { margin-top: .35rem; padding-top: .35rem;
 					border-top: 1px dashed rgba(128, 128, 128, .35); font-size: .88rem; }
-				.hp-dns-flow-direct { color: #c0603a; }
-				.hp-dns-flow-tip { margin-top: .35rem; font-size: .85rem; color: #c0603a; }
+				.hp-dns-flow-direct { color: var(--hp-warn-ink); }
+				.hp-dns-flow-tip { margin-top: .35rem; font-size: .85rem; color: var(--hp-warn-ink); }
 				.hp-dns-banner-compact { padding: .45rem .9rem; }
 				.hp-dns-flow-note { margin-bottom: .2rem; }
 				.hp-dns-flow-compact { font-size: .9rem; line-height: 1.85; }

@@ -106,7 +106,7 @@ const css = `
 }
 .hp-logset-hint {
 	padding: 8px 12px 0;
-	color: #666;
+	color: var(--hp-text-muted, #65727f);
 	font-size: 12px;
 	line-height: 1.6;
 }
@@ -437,8 +437,11 @@ const TABS = [
 const DEFAULT_TAB = 'plugin';
 
 function renderTabs(ctx) {
-	const bar = E('ul', { 'class': 'hp-log-tabs' });
-	const host = E('div', { 'class': 'hp-log-panels' });
+	/* P4：选项卡补 ARIA 语义与方向键导航 —— LuCI 原生 cbi-tabmenu 有这些，
+	   自绘的这一排此前没有：屏幕阅读器读不出「选项卡」，键盘用户也无法
+	   在三个面板间移动。 */
+	const bar = E('ul', { 'class': 'hp-log-tabs', 'role': 'tablist' });
+	const host = E('div', { 'class': 'hp-log-panels', 'role': 'tabpanel' });
 	const built = {};
 
 	/* 「内核日志级别：」要保存并应用，得拿到 form.Map。LuCI 调 `o.render()`
@@ -455,8 +458,14 @@ function renderTabs(ctx) {
 	function markTab(id) {
 		for (let i = 0; i < bar.children.length; i++) {
 			const li = bar.children[i];
+			const isActive = id && li.getAttribute('data-tab') === id;
 
-			li.className = (id && li.getAttribute('data-tab') === id) ? 'hp-log-tab-active' : '';
+			li.className = isActive ? 'hp-log-tab-active' : '';
+
+			const a = li.querySelector('a');
+
+			if (a)
+				a.setAttribute('aria-selected', isActive ? 'true' : 'false');
 		}
 	}
 
@@ -513,15 +522,32 @@ function renderTabs(ctx) {
 	/* 三个二级选项卡就是这一页的全部；「运行日志」是顶部那个页签（页面本身），
 	   点它会让 LuCI 重新渲染这一页，也就是回到 DEFAULT_TAB。 */
 	TABS.forEach((t) => {
-		bar.appendChild(E('li', { 'data-tab': t.id }, [
+		bar.appendChild(E('li', { 'data-tab': t.id, 'role': 'presentation' }, [
 			E('a', {
 				'href': '#',
+				'role': 'tab',
+				'aria-selected': 'false',
 				'click': ui.createHandlerFn(ctx, (ev) => {
 					ev.preventDefault();
 					return activate(t.id);
 				})
 			}, [ t.title() ])
 		]));
+	});
+
+	/* 方向键在三个选项卡间循环（P4 键盘可达性）。 */
+	bar.addEventListener('keydown', (ev) => {
+		if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')
+			return;
+
+		const ids = TABS.map((t) => t.id);
+		let idx = ids.indexOf(active);
+
+		idx = (ev.key === 'ArrowLeft') ? (idx - 1 + ids.length) % ids.length
+		                            : (idx + 1) % ids.length;
+
+		ev.preventDefault();
+		activate(ids[idx]);
 	});
 
 	/* 打开这一页先看插件日志，并且它要高亮 —— 否则看不出当前是哪一屏。 */
@@ -533,6 +559,9 @@ function renderTabs(ctx) {
 return view.extend({
 	render() {
 		let m;
+
+		/* 日志面板的框底/提示/告警色全部走共享 token（P1/P2），先注入。 */
+		hp.installTokens();
 
 		hp.installCloseButtonText();
 

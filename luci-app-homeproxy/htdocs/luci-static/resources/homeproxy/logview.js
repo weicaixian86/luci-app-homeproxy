@@ -480,7 +480,7 @@ const css = `
 	outline: none;
 }
 #log_textarea:focus {
-	outline: 1px solid #4a90d9;
+	outline: 1px solid var(--hp-focus, #4a7dff);
 	outline-offset: -1px;
 }
 .hp-log-topbar {
@@ -506,7 +506,7 @@ const css = `
 .hp-log-hint {
 	padding: 6px 0 0;
 	text-align: right;
-	color: #888;
+	color: var(--hp-text-muted, #65727f);
 	font-size: 12px;
 }
 /* One merged log box with its own scrollbar: all sources share this
@@ -516,8 +516,8 @@ const css = `
 	min-height: 240px;
 	overflow-y: scroll;
 	overflow-x: hidden;
-	background: #fff;
-	border: 1px solid #ddd;
+	background: var(--hp-surface, #fff);
+	border: 1px solid var(--hp-line, #ddd);
 	border-radius: 4px;
 	padding: 6px 0;
 	font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
@@ -538,18 +538,19 @@ const css = `
 }
 .hp-log-empty {
 	padding: 16px 12px;
-	color: #888;
+	color: var(--hp-text-muted, #65727f);
 }
 /* 告警 / 错误的配色。只有前景色、不加背景：整片日志一旦有了底色，时间戳
    的等宽列就对不齐了，而且满屏色块反而看不出哪行更要紧。
-   日志框底是固定的白底（.hp-log-scroll），所以用深一档的琥珀与红，
-   深色主题下也读得清。判定见 recordSeverity()：插件日志行里没有级别
-   token，靠 isWarnRecord / isErrorRecord 的中文关键字兜住。 */
+   色值来自共享 token：浅色模式用深一档的琥珀与红（白底 ≥4.5:1，P2），
+   深色模式随 --hp-warn/--hp-danger 自动提亮。判定见 recordSeverity()：
+   插件日志行里没有级别 token，靠 isWarnRecord / isErrorRecord 的中文
+   关键字兜住。 */
 .hp-log-warn {
-	color: #b26a00;
+	color: var(--hp-warn, #8a5a00);
 }
 .hp-log-error {
-	color: #c62828;
+	color: var(--hp-danger, #a12825);
 }
 `;
 
@@ -675,7 +676,28 @@ function renderPage(ctx, o) {
 	/* `force` re-renders even when auto refresh is off: switching a filter
 	   must re-apply to what is already on screen, and that is a one-shot user
 	   action rather than a poll tick. */
+	/* 首轮即时执行容错：LuCI 的 Poll.start() 注册回调后立刻同步跑一轮，
+	   而此时面板节点往往还没挂进文档（renderPage 在视图渲染期间被调）。
+	   守卫不能把「还没挂载」当成「已离开」：记录一次成功挂载，之前只
+	   跳过本轮；挂载过之后再消失，才是真的离开了页面。 */
+	let mounted = false;
+
 	function refresh(force) {
+		/* 离开日志页后 LuCI 不会自动停轮询：box 已随页面被摘走，回调却仍
+		   每周期读 4~6 个日志文件，把 rpcd 占住 —— 其它页面（如配置文件）
+		   打开就卡几秒（2026-12-05 用户反馈）。挂载过之后发现 box 不在
+		   文档里就自注销；延后一拍再停，避免在 poll 遍历中 splice 掉自己
+		   （与 client.js / server.js 的守卫同一招）。 */
+		if (box.isConnected)
+			mounted = true;
+		else if (mounted) {
+			setTimeout(stop, 0);
+
+			return null;
+		}
+		else
+			return null; /* 渲染期间的即时首轮：尚未挂载，本轮跳过 */
+
 		if (!autoRefresh && force !== true)
 			return;
 

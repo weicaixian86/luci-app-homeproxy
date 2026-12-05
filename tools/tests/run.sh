@@ -538,6 +538,8 @@ LOG_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/log.js"
 # 0.1.28 把读文件 / 切记录 / 合并 / 渲染搬进了共用模块：运行日志、插件日志、
 # 内核日志三个面板各传一份来源清单，解析和渲染只有这一份实现。
 LOGVIEW="$PKG/htdocs/luci-static/resources/homeproxy/logview.js"
+# 服务端页的 server-status 轮询守卫也在回归清单里（2026-12-05）。
+SERVER_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/server.js"
 # LuCI 的 L.require() 用 Class.isSubclass() 校验工厂的返回值：必须是
 # baseclass.extend() 出来的构造器，普通对象在新版 LuCI 上直接抛
 # `TypeError: "<name>" factory yields invalid constructor`，日志页整页打不开
@@ -3440,6 +3442,17 @@ else
 	bad "every restart still auto-updates subscriptions, or the one-shot boot marker is never written"
 fi
 
+# 保存并应用 / 普通重启不再自动评分（2026-12-05 用户定稿）：评分只留三个入口
+# —— 订阅完成后的启动 B（--reuse-fresh 一次）、cron 定时调度、3 分钟 --quick。
+# 路径 C（无拉取的普通启动）不得再触发 score_nodes，否则每次保存并应用都在
+# 节点内容没变的情况下白打一轮探测、还可能在窗口内来回切换。
+if [ "$(grep -c 'score_nodes.uc --reuse-fresh' "$INIT_SH")" = 1 ] \
+   && grep -Fq '综合评分交给 cron 定时调度，普通重启不触发' "$INIT_SH"; then
+	ok "ordinary restarts (save & apply) no longer fire an instant scoring round"
+else
+	bad "save & apply still fires a scoring round although the node list is unchanged"
+fi
+
 if grep -q "method: 'subscription_update'" "$NODE_JS" \
    && grep -q "method: 'subscription_update_progress'" "$NODE_JS" \
    && grep -q "hp.pollAdd('subscription-update'" "$NODE_JS" \
@@ -4519,6 +4532,40 @@ else
 	bad "SectionValue wrappers still add their own bottom gap after the last setting row"
 fi
 
+# ── 客户端页内容区宽度：不得设固定上限，且换页必须收回标记（2026-12-05） ────
+# 此前 hp-wide-container 写死 max-width:1600px：argon 主题本身不锁 #maincontent
+# 宽度，这个上限反而在 2560 宽屏上把页面压窄、右侧留一大片灰底。改成 none 后
+# 任何主题都不再被本页锁宽；同时类名必须在本页表单被摘走（SPA 换页）时移除，
+# 否则「运行日志 / 配置文件」等所有后续页面都继承本页的宽度样式。
+if grep -q 'max-width: none' "$CJS" \
+   && grep -q 'maincontent.classList.add' "$CJS" \
+   && grep -q "querySelector('.homeproxy-client-form')" "$CJS" \
+   && grep -q 'hpWideObserver.disconnect()' "$CJS" \
+   && ! sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 1600; then
+	ok "client page unlocks content width and removes the marker when navigating away"
+else
+	bad "client page still caps content width (wide screens cannot fill) or leaks hp-wide-container to other pages"
+fi
+
+# ── 轮询回调离开页面必须自注销（2026-12-05 用户反馈「其它页卡几秒」） ────────
+# LuCI 是 SPA，换页只替换 DOM 不注销 poll 回调：client-status（每周期 3 个
+# RPC）、server-status（锚元素消失后 innerHTML 赋值还会抛 TypeError）、日志
+# 面板（每周期读 4~6 个文件）都会变成孤儿循环，把 rpcd 占住。三处都必须有
+# 「锚元素不在文档里就自注销」的守卫；routing-node-status 早已带守卫。
+if grep -q "getElementById('homeproxy_status_panel'" "$CJS" \
+   && grep -q 'let statusMounted = false' "$CJS" \
+   && grep -q "hp.pollRemove('client-status')" "$CJS" \
+   && grep -q 'let statusMounted = false' "$SERVER_JS" \
+   && grep -q "hp.pollRemove('server-status')" "$SERVER_JS" \
+   && grep -q 'let mounted = false' "$LOGVIEW" \
+   && grep -q 'setTimeout(stop, 0)' "$LOGVIEW" \
+   && grep -q "join('/') !== requestPath" "$NODE_JS" \
+   && grep -q "hp.pollRemove('subscription-update')" "$NODE_JS"; then
+	ok "orphaned poll callbacks unregister themselves once their page DOM is gone"
+else
+	bad "a poll callback keeps firing (RPC storm) after its page is torn down"
+fi
+
 # 策略组/规则/DNS 表列多时，名称列会被压成几个汉字宽，中文标签逐字换行
 # （现场截图：「默认代理置顶」排成竖排）。名称格必须 nowrap，让表格按最长
 # 名称分配宽度；仍只在本页作用域内生效。
@@ -4529,19 +4576,20 @@ else
 fi
 
 # 名称列和表头都不允许换行；策略组标签也必须单行。宽屏下不能把内容区
-# 继续锁在 1180px 挤表格；窄屏下表格按内容取宽并在表格区域内横向滚动。
+# 继续锁宽挤表格（2026-12-05 起完全不设上限：argon 不锁宽，锁宽的主题
+# 由 hp-wide-container 解除）；窄屏下表格按内容取宽并在表格区域内横向滚动。
 if sed -n '/\.homeproxy-client-form \.cbi-section-table th,/,/}/p' "$CJS" | grep -q 'white-space: nowrap' \
    && sed -n '/\.homeproxy-client-form \.cbi-section-table \.hp-chip-list-5 {/,/}/p' "$CJS" | grep -q 'flex-wrap: nowrap' \
    && sed -n '/\.homeproxy-client-form \.cbi-section-table \.hp-chip-list-5 {/,/}/p' "$CJS" | grep -q 'max-width: none' \
    && sed -n '/\.homeproxy-client-form \.cbi-tblsection {/,/}/p' "$CJS" | grep -q 'overflow-x: auto' \
    && sed -n '/\.homeproxy-client-form \.cbi-section-table {/,/}/p' "$CJS" | grep -q 'width: max-content' \
-   && sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 'max-width: 1600px' \
+   && sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 'max-width: none' \
    && grep -q "classList.add('hp-wide-container')" "$CJS" \
    && grep -q '@media (max-width: 1600px)' "$CJS" \
    && grep -q 'max-width: 220px' "$CJS"; then
 	ok "wide screens widen the client page so table headers and chip labels stay single-line"
 else
-	bad "the client page stays capped at 1180px, so headers or chip labels can still wrap"
+	bad "the client page caps content width, so headers or chip labels can still wrap"
 fi
 
 if sed -n '/\.cbi-section-create-row {/,/}/p' "$CJS" | grep -q 'flex-wrap: nowrap' \

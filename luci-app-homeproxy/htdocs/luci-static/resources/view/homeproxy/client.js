@@ -142,6 +142,8 @@ const statusCss = `
 	min-width: 0;
 	text-align: center;
 	font-weight: 600;
+	/* P5：状态色（灰/绿/红）切换加 200ms 过渡，避免轮询刷新时瞬间跳变。 */
+	transition: color .2s ease;
 }
 #homeproxy_status_panel .homeproxy-version-field input {
 	width: 100%;
@@ -221,12 +223,14 @@ function updateCoreStatus(isRunning) {
 		return;
 
 	if (isRunning === null) {
-		status.style.color = 'gray';
+		status.style.color = 'var(--hp-text-faint,#6b7683)';
 		status.value = '-';
 		return;
 	}
 
-	status.style.color = isRunning ? 'green' : 'red';
+	/* 状态色走共享 token（P1/P2）：CSS 关键字 green/red 在 argon 暗色底上
+	   对比不足，token 随主题自动切明暗两套。 */
+	status.style.color = isRunning ? 'var(--hp-ok,#1b7a43)' : 'var(--hp-danger,#a12825)';
 	/* 第二个参数是 gettext context（msgctxt）。'Not Running' 这个 msgid 在
 	   设备上被 ddns.zh-cn.lmo 也用了，而 LuCI 的 /admin/translations 会把
 	   /usr/lib/lua/luci/i18n/ 下全部 lmo 合并成一张按 sfh 哈希索引的表
@@ -252,7 +256,7 @@ function updatePanelStatus(panel, applicable) {
 		return;
 
 	if (applicable !== true || !panel || panel.enabled !== true) {
-		el.style.color = 'gray';
+		el.style.color = 'var(--hp-text-faint,#6b7683)';
 		el.value = '-';
 		return;
 	}
@@ -284,7 +288,7 @@ function updateRulesetStatus(status, applicable) {
 		return;
 
 	if (applicable !== true || !status) {
-		el.style.color = 'gray';
+		el.style.color = 'var(--hp-text-faint,#6b7683)';
 		el.value = '-';
 		return;
 	}
@@ -309,7 +313,7 @@ function updateDownloadStatus(id, installed) {
 	if (!el)
 		return;
 
-	el.style.color = installed ? 'green' : 'red';
+	el.style.color = installed ? 'var(--hp-ok,#1b7a43)' : 'var(--hp-danger,#a12825)';
 	el.value = installed ? _('Downloaded') : _('Not downloaded');
 }
 
@@ -760,6 +764,9 @@ return view.extend({
 	async render(data) {
 		let m, s, o, ss, so;
 
+		/* 状态卡 / chips / 表格色全部走共享 token（P1/P2），先注入。 */
+		hp.installTokens();
+
 		installKnownErrorTranslator();
 		hp.installCloseButtonText();
 		hp.ensureUIStyles();
@@ -880,7 +887,34 @@ return view.extend({
 		      panelApplies = applies.panel,
 		      rulesetApplies = applies.ruleset;
 
+		/* 离开本页后 LuCI 不会自动注销轮询回调：主内容区被整体替换，状态卡
+		   已不存在，回调却仍每周期发 3 个 RPC，把 rpcd 占住 —— 其它页面
+		   （运行日志 / 配置文件）打开就卡几秒（2026-12-05 用户反馈）。
+		   首轮即时执行的容错：LuCI 的 Poll.start() 在注册回调后会**立刻**
+		   同步跑一轮（tick=0 时 0%interval==0 必中），而 hp.pollAdd 是在
+		   视图渲染期间调用的——那一刻本节点还在内存里、尚未挂进文档。
+		   守卫不能把「还没挂载」当成「已离开」：记录一次成功挂载，之前
+		   只跳过本轮；挂载过之后再消失，才是真的离开了页面。 */
+		let statusMounted = false;
+
 		const statusPoll = function () {
+			const panelEl = document.getElementById('homeproxy_status_panel');
+
+			if (panelEl)
+				statusMounted = true;
+			else if (statusMounted) {
+				/* 已挂载过又消失 = 用户已离开本页：自注销。延后一拍再移除，
+				   避免在 poll 遍历中 splice 掉自己、跳过同一轮的下一个回调
+				   （与 routing-node-status 的守卫同一招）。 */
+				setTimeout(function() {
+					hp.pollRemove('client-status');
+				}, 0);
+
+				return null;
+			}
+			else
+				return null; /* 渲染期间的即时首轮：尚未挂载，本轮跳过 */
+
 			/* 三个状态各自独立降级成 null，而不是 L.resolveDefault(..., {})：
 			   后者把「查不到」变成「空数据」，而空数据在下面会被读成正常状态
 			   ——规则集空对象 = 没有要下的东西 = 绿「已下载」，面板空对象靠
@@ -908,6 +942,15 @@ return view.extend({
 			   避免同一个轮询被叠加成多份、每周期多发一次 RPC。 */
 			hp.pollAdd('client-status', statusPoll);
 
+			/* SPA 重进入时，Poll.add 的「即时首轮」发生在挂载前（被上面的
+			   守卫跳过），而 poll 已激活后 LuCI 的 poll.start() 不会再补跑
+			   ——不补这一拍，首次可见更新要等下一个 tick%interval==0（最长
+			   5 秒）。setTimeout(0) 是宏任务，晚于 dispatch 的同步挂载，
+			   此时节点已在文档里，守卫放行，状态卡和旧版本一样秒出。
+			   代价：全新加载时与 dispatch 的首轮各跑一次（多 3 个 RPC），
+			   可接受。 */
+			setTimeout(function() { statusPoll(); }, 0);
+
 			/* 只留一个服务操作按钮。以前这里并排放着「重载服务」和「重启服务」，
 			   但本插件的 reload 就是 reload_service() { stop; start; }，而 restart
 			   走 rc.common 的默认实现同样是 stop + start —— 两者做的事完全一致
@@ -915,9 +958,12 @@ return view.extend({
 			   留两个同名实异的按钮只会让人纠结该点哪个，所以去掉 restart，
 			   保留 reload（它也是「保存并应用」自动走的那条路，口径统一）。
 			   需要更彻底的重来就在 SSH 里 `/etc/init.d/homeproxy restart`。 */
+			/* P6a：按钮视觉权重差异化。「打开面板」是最高频动作 = 唯一蓝色
+			   主按钮（cbi-button-action，带内联 SVG 外链图标）；重载/更新/
+			   上传降为中性次级按钮（cbi-button），不再四颗全是蓝色。 */
 			let actions = [
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
+					'class': 'btn cbi-button',
 					'click': ui.createHandlerFn(this, () => callRCInit('homeproxy', 'reload'))
 				}, [ _('Reload Service') ])
 			];
@@ -928,20 +974,34 @@ return view.extend({
 			if (routingMode === 'custom' || routingMode === 'bypass_mainland_china') {
 				actions.push(
 					E('button', {
-						'class': 'btn cbi-button cbi-button-action',
+						'class': 'btn cbi-button',
 						'click': ui.createHandlerFn(this, updateDashboard)
 					}, [ _('Update Panel') ]),
-					/* 「上传面板 ZIP」「打开面板」用 cbi-button-action（与「重载服务」
-					   同一套蓝色），原先只挂裸 cbi-button 显示成灰白底，和左侧两个
-					   蓝色按钮并排时视觉不统一（用户要求统一为蓝色）。 */
+					/* 「上传面板 ZIP」「打开面板」用同一套次级样式，与
+					   「重载服务」并排时视觉统一（打开面板单独强调）。 */
 					E('button', {
-						'class': 'btn cbi-button cbi-button-action',
+						'class': 'btn cbi-button',
 						'click': ui.createHandlerFn(this, (ev) => hp.uploadPanel(null, ev))
-					}, [ _('Upload Panel ZIP') ]),
+					}, [ _('Upload Panel ZIP') ])
+				);
+				/* 打开面板：唯一主按钮。外链图标为内联 SVG（不引外部资源）。 */
+				actions.push(
 					E('button', {
 						'class': 'btn cbi-button cbi-button-action',
 						'click': ui.createHandlerFn(this, openDashboard)
-					}, [ _('Open Panel') ])
+					}, [
+						E('svg', {
+							'style': 'width:1em;height:1em;vertical-align:-.125em;margin-right:.35em;',
+							'viewBox': '0 0 24 24', 'fill': 'none', 'stroke': 'currentColor',
+							'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+							'aria-hidden': 'true'
+						}, [
+							E('path', { 'd': 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }),
+							E('polyline', { 'points': '15 3 21 3 21 9' }),
+							E('line', { 'x1': '10', 'y1': '14', 'x2': '21', 'y2': '3' })
+						]),
+						_('Open Panel')
+					])
 				);
 			}
 
@@ -963,6 +1023,7 @@ return view.extend({
 							id: 'homeproxy_core_status',
 							class: 'cbi-input-text homeproxy-core-status',
 							readonly: '',
+							'aria-label': _('Core Status'),
 							value: _('Collecting data...', 'homeproxy')
 						})
 					]),
@@ -972,6 +1033,7 @@ return view.extend({
 							id: 'homeproxy_panel_status',
 							class: 'cbi-input-text homeproxy-panel-status',
 							readonly: '',
+							'aria-label': _('Panel Status'),
 							style: panelApplies ? '' : 'color: gray',
 							value: panelApplies ? _('Collecting data...', 'homeproxy') : '-'
 						})
@@ -982,6 +1044,7 @@ return view.extend({
 							id: 'homeproxy_ruleset_status',
 							class: 'cbi-input-text homeproxy-ruleset-status',
 							readonly: '',
+							'aria-label': _('Rule Set Status'),
 							style: rulesetApplies ? '' : 'color: gray',
 							value: rulesetApplies ? _('Collecting data...', 'homeproxy') : '-'
 						})
@@ -4122,13 +4185,34 @@ return view.extend({
 		   显式收紧下外边距与说明文字的上下留白，保持 0.4.49 的紧凑观感。 */
 		if (node && node.nodeType === 1) {
 			node.classList.add('homeproxy-client-form');
-			/* 默认主题把内容区锁在 1180px，宽屏上策略组表格明明有空间却
-			   被迫挤列换行。客户端页允许内容区放宽到 1600px，窄屏仍由
-			   表格区域自己横向滚动。 */
+			   /* 内容区宽度：不设上限。此前这里写 max-width:1600px，本意是
+			      解除部分主题对 #maincontent 的 1180px 锁定；但 argon 主题
+			      本身不锁宽，反而把我们压到 1600px —— 2560 宽屏上右侧一大
+			      片灰底，页面「铺不开」（2026-12-05 用户反馈）。改为 none：
+			      有锁的主题被解除，没锁的主题自然铺满。 */
 			const maincontent = document.getElementById('maincontent');
 
-			if (maincontent)
+			if (maincontent) {
 				maincontent.classList.add('hp-wide-container');
+
+				/* 离开本页必须收回来：LuCI 是 SPA，换页只替换 #maincontent
+				   的内容，类名会一直留在容器上，让「运行日志 / 配置文件」
+				   等所有后续页面都继承本页的宽度样式。LuCI 没有视图卸载
+				   钩子，用 MutationObserver 盯主内容区：本页表单被摘走
+				   （换页）就撤掉标记并停止观察。保存并应用的重渲染会把
+				   旧表单与新表单在同一次 DOM 变更里替换，querySelector
+				   仍能找到新表单，不会误拆。 */
+				if (!maincontent.hpWideObserver) {
+					maincontent.hpWideObserver = new MutationObserver(function() {
+						if (!maincontent.querySelector('.homeproxy-client-form')) {
+							maincontent.classList.remove('hp-wide-container');
+							maincontent.hpWideObserver.disconnect();
+							maincontent.hpWideObserver = null;
+						}
+					});
+					maincontent.hpWideObserver.observe(maincontent, { childList: true });
+				}
+			}
 			/* SectionValue 生成的是 .cbi-value > .cbi-section 结构：外层
 			   .cbi-value 的下边距与内层 section-node 的下内边距会叠加到
 			   最后一个设置项后面，导致下一项（如「启用 UPX 压缩」）前出现
@@ -4241,7 +4325,18 @@ return view.extend({
 					display: none;
 				}
 				#maincontent.hp-wide-container {
-					max-width: 1600px;
+					max-width: none;
+				}
+				/* P3：argon 给 .cbi-value-field 字段的 min-width:18rem 只写在
+				   ≤1600px 的媒体查询里。全宽容器（本页）在更宽的视口上没有任何
+				   字段宽度规则，各下拉/输入框退回自然宽度、长短不一。补一档
+				   超宽屏规则，让表单列保持齐整；输入框另给 32rem 上限，避免
+				   一行长文本把整列拉到夸张的宽度。 */
+				@media (min-width: 1601px) {
+					.homeproxy-client-form .cbi-value-field .cbi-input-select,
+					.homeproxy-client-form .cbi-value-field .cbi-input-text,
+					.homeproxy-client-form .cbi-value-field .cbi-input-password { min-width: 18rem; }
+					.homeproxy-client-form .cbi-value-field .cbi-input-text { max-width: 32rem; }
 				}
 				/* 1366 左右的笔记本放不下 1600px 内容区：收紧标签和按钮
 				   的内边距，并限制当前节点列宽，让整张表仍然一屏放下，
