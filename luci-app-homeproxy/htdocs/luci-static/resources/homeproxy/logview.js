@@ -693,6 +693,14 @@ function renderPage(ctx, o) {
 	   守卫不能把「还没挂载」当成「已离开」：记录一次成功挂载，之前只
 	   跳过本轮；挂载过之后再消失，才是真的离开了页面。 */
 	let mounted = false;
+	/* 同一时刻去重：LuCI 的 Poll.start() 在注册 poll 后会**立即**同步跑一轮
+	   refresh；而 start() 里为了「首屏立刻出内容」又手动 refresh(true) 一次。
+	   两次在同一事件循环里挨着触发 → 每个日志文件被读两遍（4~5 个文件 →
+	   8~10 个 cgi-download 请求），文件大时（如 1MB 的 iKuuu 日志）点击
+	   「运行日志」就明显卡顿（2026-12-05 用户反馈）。这里用一个 in-flight
+	   Promise 把「上一次还没跑完的刷新」直接复用——同一瞬间无论被触发几次，
+	   实际只读一遍文件。 */
+	let inflight = null;
 
 	function refresh(force) {
 		/* 离开日志页后 LuCI 不会自动停轮询：box 已随页面被摘走，回调却仍
@@ -720,6 +728,11 @@ function renderPage(ctx, o) {
 		if (!autoRefresh && force !== true)
 			return;
 
+		/* 同一刷新周期去重：上一次读取还在进行就直接复用它的 Promise，
+		   不再重复读日志文件（见上方 inflight 注释）。 */
+		if (inflight)
+			return inflight;
+
 		/* Never clobber a selection: with auto-refresh on, the box is rebuilt
 		   every few seconds, which wipes whatever the user selected and makes
 		   copying impossible. Skip this tick while a selection lives inside
@@ -731,7 +744,7 @@ function renderPage(ctx, o) {
 
 		const scroll = scrollState();
 
-		return readCoreShift()
+		inflight = readCoreShift()
 			/* 换算在**解析层**完成（readSourceLog 按 shift 挪内核行的时间戳），
 			   渲染层不需要它——日志框里不放说明行，也就没有「shift 还得跨
 			   回调带过去」这回事。（这个坑踩过：曾经把 shift 漏在另一个回调
@@ -764,7 +777,12 @@ function renderPage(ctx, o) {
 				dom.content(box, E('div', { 'class': 'hp-log-empty' }, [
 					_('Failed to load the log: %s').format(err && err.message ? err.message : err)
 				]));
-			});
+			})
+			/* 无论成功失败，本轮结束后清掉 in-flight 标记，让下一拍
+			   （轮询 tick / 用户手动刷新）能再读新内容。 */
+			.finally(() => { inflight = null; });
+
+		return inflight;
 	}
 
 	/* Auto-refresh checkbox: when checked the box reloads on every poll tick;

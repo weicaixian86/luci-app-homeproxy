@@ -4566,6 +4566,20 @@ else
 	bad "a poll callback keeps firing (RPC storm) after its page is torn down"
 fi
 
+# ── 日志页：同一刷新周期去重（避免每个日志文件被读两遍导致切页卡顿）─────────
+# LuCI Poll.start() 注册后会立即同步跑一轮 refresh，而 logview.start() 又手动
+# refresh(true) 一次，两次挨着触发 → 4~5 个日志文件各读两遍（8~10 个
+# cgi-download 请求），大文件时点「运行日志」明显卡（2026-12-05 用户反馈）。
+# 用 in-flight Promise 把同一瞬间的重复刷新合并成一次。
+if grep -q 'let inflight = null' "$LOGVIEW" \
+   && grep -q 'if (inflight)' "$LOGVIEW" \
+   && grep -q 'return inflight' "$LOGVIEW" \
+   && grep -q 'inflight = null' "$LOGVIEW"; then
+	ok "log panel coalesces concurrent refreshes (each log file read once, not twice)"
+else
+	bad "log panel double-reads every log file per refresh: switching to 运行日志 is slow on large logs"
+fi
+
 # 策略组/规则/DNS 表列多时，名称列会被压成几个汉字宽，中文标签逐字换行
 # （现场截图：「默认代理置顶」排成竖排）。名称格必须 nowrap，让表格按最长
 # 名称分配宽度；仍只在本页作用域内生效。
