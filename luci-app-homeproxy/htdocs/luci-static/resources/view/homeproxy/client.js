@@ -145,6 +145,49 @@ const statusCss = `
 	/* P5：状态色（灰/绿/红）切换加 200ms 过渡，避免轮询刷新时瞬间跳变。 */
 	transition: color .2s ease;
 }
+/* A（语义化）：状态卡从 input 改为 div[role=status]。div 原本没有 input 那套
+   边框/内距/行高，这里补齐成与相邻 input 完全一致的外观（同一行五个格子
+   视觉上不能有差异），并保留 200ms 过渡。 */
+#homeproxy_status_panel .hp-status-readout {
+	width: 100%;
+	min-width: 0;
+	text-align: center;
+	font-weight: 600;
+	box-sizing: border-box;
+	padding: .5rem .75rem;
+	margin: .25rem .1rem;
+	line-height: 1.5rem;
+	min-height: 2.5rem;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	border: 1px solid #dee2e6;
+	border-radius: .25rem;
+	background: #fff;
+	color: var(--hp-text-body, #5a6470);
+	transition: color .2s ease;
+}
+html[class*="dark"] #homeproxy_status_panel .hp-status-readout,
+.dark #homeproxy_status_panel .hp-status-readout {
+	border-color: var(--hp-line, #3a4149);
+	background: var(--hp-surface, #242930);
+}
+@media (prefers-color-scheme: dark) {
+	#homeproxy_status_panel .hp-status-readout {
+		border-color: var(--hp-line, #3a4149);
+		background: var(--hp-surface, #242930);
+	}
+}
+/* B（prefers-reduced-motion）：用户在系统里关掉动效时，状态色不再过渡。 */
+@media (prefers-reduced-motion: reduce) {
+	#homeproxy_status_panel input,
+	#homeproxy_status_panel .hp-status-readout {
+		transition: none;
+	}
+}
 #homeproxy_status_panel .homeproxy-version-field input {
 	width: 100%;
 }
@@ -210,6 +253,20 @@ function getServiceStatus() {
 	}, () => null);
 }
 
+/* A（语义化）：状态卡的显示值统一由这里写。
+   卡片已从 <input readonly> 改为 role=status 的 <div>：div 用 textContent，
+   旧 input / 测试里的假元素（只有 value 属性）用 value —— 两边都覆盖，
+   不依赖元素类型。 */
+function setStatusText(el, text) {
+	if (!el)
+		return;
+
+	if (typeof el.value === 'string')
+		el.value = text;
+	else
+		el.textContent = text;
+}
+
 /* 内核状态只有两态：绿色「运行中」/ 红色「未运行」。此前运行时会拼上当前
    节点名（「运行中：xxx」），但面板/规则集状态卡都已是纯两态，状态行里
    唯节点信息反而突兀（2026-10-31 用户要求去掉）；节点归属看「节点设置」。
@@ -224,7 +281,7 @@ function updateCoreStatus(isRunning) {
 
 	if (isRunning === null) {
 		status.style.color = 'var(--hp-text-faint,#6b7683)';
-		status.value = '-';
+		setStatusText(status, '-');
 		return;
 	}
 
@@ -239,7 +296,7 @@ function updateCoreStatus(isRunning) {
 	   Running"（po2lmo.c:166），哈希与 ddns 的条目不同，互不覆盖。
 	   i18n-scan.pl:16 的 '_:1,2c' 关键字声明前端 _() 的第 2 个参数就是
 	   context，这是 LuCI 官方支持的写法，不是自创。 */
-	status.value = isRunning ? _('Running') : _('Not Running', 'homeproxy');
+	setStatusText(status, isRunning ? _('Running') : _('Not Running', 'homeproxy'));
 }
 
 /* 面板状态：只报文件在不在（installed）。Clash API 只在 custom /
@@ -257,7 +314,7 @@ function updatePanelStatus(panel, applicable) {
 
 	if (applicable !== true || !panel || panel.enabled !== true) {
 		el.style.color = 'var(--hp-text-faint,#6b7683)';
-		el.value = '-';
+		setStatusText(el, '-');
 		return;
 	}
 
@@ -289,7 +346,7 @@ function updateRulesetStatus(status, applicable) {
 
 	if (applicable !== true || !status) {
 		el.style.color = 'var(--hp-text-faint,#6b7683)';
-		el.value = '-';
+		setStatusText(el, '-');
 		return;
 	}
 
@@ -314,7 +371,7 @@ function updateDownloadStatus(id, installed) {
 		return;
 
 	el.style.color = installed ? 'var(--hp-ok,#1b7a43)' : 'var(--hp-danger,#a12825)';
-	el.value = installed ? _('Downloaded') : _('Not downloaded');
+	setStatusText(el, installed ? _('Downloaded') : _('Not downloaded'));
 }
 
 /* 某个模式下，状态卡该不该检测面板 / 规则集。抽成纯函数是为了能逐模式真跑
@@ -1019,35 +1076,35 @@ return view.extend({
 					]),
 					E('div', { class: 'homeproxy-status-field homeproxy-core-status-field' }, [
 						E('div', { class: 'homeproxy-status-label' }, _('Core Status')),
-						E('input', {
+						E('div', {
 							id: 'homeproxy_core_status',
-							class: 'cbi-input-text homeproxy-core-status',
-							readonly: '',
-							'aria-label': _('Core Status'),
-							value: _('Collecting data...', 'homeproxy')
-						})
+							class: 'cbi-input-text homeproxy-core-status hp-status-readout',
+							'role': 'status',
+							'aria-live': 'polite',
+							'aria-label': _('Core Status')
+						}, [ _('Collecting data...', 'homeproxy') ])
 					]),
 					E('div', { class: 'homeproxy-status-field homeproxy-panel-status-field' }, [
 						E('div', { class: 'homeproxy-status-label' }, _('Panel Status')),
-						E('input', {
+						E('div', {
 							id: 'homeproxy_panel_status',
-							class: 'cbi-input-text homeproxy-panel-status',
-							readonly: '',
+							class: 'cbi-input-text homeproxy-panel-status hp-status-readout',
+							'role': 'status',
+							'aria-live': 'polite',
 							'aria-label': _('Panel Status'),
-							style: panelApplies ? '' : 'color: gray',
-							value: panelApplies ? _('Collecting data...', 'homeproxy') : '-'
-						})
+							style: panelApplies ? '' : 'color: gray'
+						}, [ panelApplies ? _('Collecting data...', 'homeproxy') : '-' ])
 					]),
 					E('div', { class: 'homeproxy-status-field homeproxy-ruleset-status-field' }, [
 						E('div', { class: 'homeproxy-status-label' }, _('Rule Set Status')),
-						E('input', {
+						E('div', {
 							id: 'homeproxy_ruleset_status',
-							class: 'cbi-input-text homeproxy-ruleset-status',
-							readonly: '',
+							class: 'cbi-input-text homeproxy-ruleset-status hp-status-readout',
+							'role': 'status',
+							'aria-live': 'polite',
 							'aria-label': _('Rule Set Status'),
-							style: rulesetApplies ? '' : 'color: gray',
-							value: rulesetApplies ? _('Collecting data...', 'homeproxy') : '-'
-						})
+							style: rulesetApplies ? '' : 'color: gray'
+						}, [ rulesetApplies ? _('Collecting data...', 'homeproxy') : '-' ])
 					]),
 					E('div', { class: 'homeproxy-status-actions' }, actions)
 				])
@@ -4392,6 +4449,18 @@ return view.extend({
 				}
 				.homeproxy-client-form .cbi-value-field > .cbi-checkbox > input[type="checkbox"] {
 					margin-top: .35rem !important;
+				}
+				/* D（键盘焦点可见性）：表格行内的编辑/删除/排序等按钮被 Tab 到
+				   时，argon 等主题会把默认 outline 去掉，键盘用户看不出焦点在哪。
+				   统一补一套 :focus-visible 焦点环，与 status 页
+				   .homeproxy-connect-result 用的是同一门语言（2px 主色环 + 偏移）。 */
+				.homeproxy-client-form .cbi-section-actions .btn:focus-visible,
+				.homeproxy-client-form .cbi-section-actions .cbi-button:focus-visible,
+				.homeproxy-client-form .cbi-tblsection .btn:focus-visible,
+				.homeproxy-client-form .cbi-tblsection .cbi-button:focus-visible,
+				.homeproxy-client-form .cbi-section-create .cbi-button:focus-visible {
+					outline: 2px solid var(--hp-focus, #4a7dff);
+					outline-offset: 2px;
 				}
 			` ]), node.firstChild);
 		}

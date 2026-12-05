@@ -552,6 +552,18 @@ const css = `
 .hp-log-error {
 	color: var(--hp-danger, #a12825);
 }
+/* C：日志页内的内联 <code>（空状态提示里出现的文件路径等）给一层可辨识的
+   底色 —— 走 --hp-code-bg/--hp-code-ink token，浅色与暗色各一套。 */
+.hp-log-empty code,
+.hp-log-hint code,
+.hp-log-panel code {
+	font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+	font-size: .88em;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--hp-code-bg, #eef1f5);
+	color: var(--hp-code-ink, #33404f);
+}
 `;
 
 /* Copy the whole log as plain text. navigator.clipboard is unavailable over

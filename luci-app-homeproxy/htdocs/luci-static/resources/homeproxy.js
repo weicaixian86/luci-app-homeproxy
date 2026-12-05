@@ -1099,7 +1099,11 @@ return baseclass.extend({
 					--hp-accent:#2b5bd7; --hp-accent-ink:#2b5bd7;
 					--hp-ok-ink:#1f8a4c; --hp-warn-ink:#b06a00; --hp-danger-ink:#c5221f;
 					--hp-violet-ink:#5c3cbe;
-					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#9aa0a6; }
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#9aa0a6;
+					/* C：内联 <code> 的底色/文字色 token —— 浅色主题下需要一层
+					   轻灰底把等宽代码与正文分开，暗色主题下用半透明白。以前若
+					   用 rgba(255,255,255,.06) 硬编码，浅色主题下几乎看不见。 */
+					--hp-code-bg:#eef1f5; --hp-code-ink:#33404f; }
 				html[class*="dark"] { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
 					--hp-line:#3a4149; --hp-line-soft:#333a41; --hp-line-faint:#3d434b; --hp-line-fainter:#30363d;
 					--hp-ok-grad-a:#222b24; --hp-text-strong:#e6e9ed; --hp-text-body:#b6bec7;
@@ -1110,7 +1114,7 @@ return baseclass.extend({
 					--hp-accent:#7ba2ff; --hp-accent-ink:#7ba2ff;
 					--hp-ok-ink:#4cc487; --hp-warn-ink:#d9a441; --hp-danger-ink:#e0706c;
 					--hp-violet-ink:#b9a6ef;
-					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; }
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; --hp-code-bg:rgba(255,255,255,.09); --hp-code-ink:#d6dde6; }
 				@media (prefers-color-scheme: dark) { :root { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
 					--hp-line:#3a4149; --hp-line-soft:#333a41; --hp-line-faint:#3d434b; --hp-line-fainter:#30363d;
 					--hp-ok-grad-a:#222b24; --hp-text-strong:#e6e9ed; --hp-text-body:#b6bec7;
@@ -1121,7 +1125,7 @@ return baseclass.extend({
 					--hp-accent:#7ba2ff; --hp-accent-ink:#7ba2ff;
 					--hp-ok-ink:#4cc487; --hp-warn-ink:#d9a441; --hp-danger-ink:#e0706c;
 					--hp-violet-ink:#b9a6ef;
-					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; }
+					--hp-dot-ok:#2eb872; --hp-dot-bad:#e4574c; --hp-dot-none:#6b7280; --hp-code-bg:rgba(255,255,255,.09); --hp-code-ink:#d6dde6; }
 				}
 			` ]));
 		}

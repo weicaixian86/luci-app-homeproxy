@@ -5198,6 +5198,44 @@ else
 	bad "ShadowTLS nodes are still dropped by the subscription parser"
 fi
 
+# ── A：状态卡语义化（input readonly -> div role=status）（2026-12-05） ──────
+# <input readonly> 在屏幕阅读器里被读成「只读输入框」，而不是状态值。
+# 改成 role=status + aria-live 的 div，值是文字、变化可被播报。
+if grep -q "role': 'status'" "$CJS" \
+   && grep -q "'aria-live': 'polite'" "$CJS" \
+   && grep -q 'function setStatusText' "$CJS" \
+   && ! sed -n "/id: 'homeproxy_core_status'/,/})/p" "$CJS" | grep -q "'readonly'"; then
+	ok "status cards are role=status readouts (aria-live), not readonly inputs"
+else
+	bad "status cards are still readonly inputs: screen readers announce them as form fields"
+fi
+
+# ── B：prefers-reduced-motion 必须关掉状态色过渡（2026-12-05） ──────────────
+if grep -q 'prefers-reduced-motion: reduce' "$CJS"; then
+	ok "status colour transitions respect prefers-reduced-motion"
+else
+	bad "200ms status transition ignores the user's reduced-motion preference"
+fi
+
+# ── C：内联 <code> 走 --hp-code-* token，不能硬编码半透明白（2026-12-05） ──
+# 浅色主题下 rgba(255,255,255,.06) 的代码底色几乎看不见。
+if grep -q -- '--hp-code-bg' "$HPJS" \
+   && grep -q -- '--hp-code-ink' "$HPJS" \
+   && grep -q 'var(--hp-code-bg' "$LOGVIEW"; then
+	ok "inline code uses theme-aware --hp-code tokens (readable in light and dark)"
+else
+	bad "inline code background is not theme-aware: invisible in one of the two themes"
+fi
+
+# ── D：表格行内按钮有统一 :focus-visible 焦点环（2026-12-05） ───────────────
+if grep -q 'cbi-section-actions .btn:focus-visible' "$CJS" \
+   && grep -q 'outline: 2px solid var(--hp-focus' "$CJS"; then
+	ok "table row action buttons show a keyboard focus ring"
+else
+	bad "table row action buttons have no focus ring: keyboard users lose track of focus"
+fi
+
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
