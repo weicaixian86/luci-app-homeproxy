@@ -4520,6 +4520,11 @@ else
 	bad "client settings still inherit the new theme's 18px .cbi-value spacing or leak the override globally"
 fi
 
+# 客户端设置页不得再给 #maincontent 加宽（hp-wide-container）：此前只有这一页
+# 通栏、其余一级选项卡被新主题锁在 1180px，观感不一致（2026-12-05 用户反馈）。
+# 按用户要求统一为 iStoreOS 其它插件的默认 1180px 居中容器。
+# （断言见下方「客户端页内容区宽度」小节，避免重复。）
+
 # SectionValue 会生成 .cbi-value > .cbi-section 包一层。外层的下外边距和
 # 内层 section-node 的下内边距会一起压在最后一个真实设置项后面，让下一个
 # 顶层开关（例如「启用 UPX 压缩」）前面凭空多出约 24px。后续如果换主题或
@@ -4532,19 +4537,16 @@ else
 	bad "SectionValue wrappers still add their own bottom gap after the last setting row"
 fi
 
-# ── 客户端页内容区宽度：不得设固定上限，且换页必须收回标记（2026-12-05） ────
-# 此前 hp-wide-container 写死 max-width:1600px：argon 主题本身不锁 #maincontent
-# 宽度，这个上限反而在 2560 宽屏上把页面压窄、右侧留一大片灰底。改成 none 后
-# 任何主题都不再被本页锁宽；同时类名必须在本页表单被摘走（SPA 换页）时移除，
-# 否则「运行日志 / 配置文件」等所有后续页面都继承本页的宽度样式。
-if grep -q 'max-width: none' "$CJS" \
-   && grep -q 'maincontent.classList.add' "$CJS" \
-   && grep -q "querySelector('.homeproxy-client-form')" "$CJS" \
-   && grep -q 'hpWideObserver.disconnect()' "$CJS" \
-   && ! sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 1600; then
-	ok "client page unlocks content width and removes the marker when navigating away"
+# ── 客户端页内容区宽度：与其它一级选项卡一致（2026-12-05 用户定稿）──────
+# 早期曾用 hp-wide-container 让本页通栏；后来发现这导致「只有客户端设置一页
+# 通栏、其余页被新主题锁 1180px」。用户要求统一：本页不再加宽，沿用主题默认
+# 1180px 居中容器。此断言由下方「客户端页不得再加 hp-wide-container」覆盖，
+# 这里只确认旧的加宽逻辑（add / observer）已彻底移除。
+if ! grep -q "classList.add('hp-wide-container')" "$CJS" \
+   && ! grep -q 'maincontent.hpWideObserver' "$CJS"; then
+	ok "client page width logic removed (uses the default 1180px container like other tabs)"
 else
-	bad "client page still caps content width (wide screens cannot fill) or leaks hp-wide-container to other pages"
+	bad "client page still ships the old hp-wide-container logic"
 fi
 
 # ── 轮询回调离开页面必须自注销（2026-12-05 用户反馈「其它页卡几秒」） ────────
@@ -4597,13 +4599,11 @@ if sed -n '/\.homeproxy-client-form \.cbi-section-table th,/,/}/p' "$CJS" | grep
    && sed -n '/\.homeproxy-client-form \.cbi-section-table \.hp-chip-list-5 {/,/}/p' "$CJS" | grep -q 'max-width: none' \
    && sed -n '/\.homeproxy-client-form \.cbi-tblsection {/,/}/p' "$CJS" | grep -q 'overflow-x: auto' \
    && sed -n '/\.homeproxy-client-form \.cbi-section-table {/,/}/p' "$CJS" | grep -q 'width: max-content' \
-   && sed -n '/#maincontent\.hp-wide-container {/,/}/p' "$CJS" | grep -q 'max-width: none' \
-   && grep -q "classList.add('hp-wide-container')" "$CJS" \
    && grep -q '@media (max-width: 1600px)' "$CJS" \
    && grep -q 'max-width: 220px' "$CJS"; then
-	ok "wide screens widen the client page so table headers and chip labels stay single-line"
+	ok "client tables keep headers and chip labels single-line (nowrap / horizontal scroll inside the 1180px container)"
 else
-	bad "the client page caps content width, so headers or chip labels can still wrap"
+	bad "the client page's table headers or chip labels can still wrap"
 fi
 
 if sed -n '/\.cbi-section-create-row {/,/}/p' "$CJS" | grep -q 'flex-wrap: nowrap' \

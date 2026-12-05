@@ -4242,34 +4242,14 @@ return view.extend({
 		   显式收紧下外边距与说明文字的上下留白，保持 0.4.49 的紧凑观感。 */
 		if (node && node.nodeType === 1) {
 			node.classList.add('homeproxy-client-form');
-			   /* 内容区宽度：不设上限。此前这里写 max-width:1600px，本意是
-			      解除部分主题对 #maincontent 的 1180px 锁定；但 argon 主题
-			      本身不锁宽，反而把我们压到 1600px —— 2560 宽屏上右侧一大
-			      片灰底，页面「铺不开」（2026-12-05 用户反馈）。改为 none：
-			      有锁的主题被解除，没锁的主题自然铺满。 */
-			const maincontent = document.getElementById('maincontent');
-
-			if (maincontent) {
-				maincontent.classList.add('hp-wide-container');
-
-				/* 离开本页必须收回来：LuCI 是 SPA，换页只替换 #maincontent
-				   的内容，类名会一直留在容器上，让「运行日志 / 配置文件」
-				   等所有后续页面都继承本页的宽度样式。LuCI 没有视图卸载
-				   钩子，用 MutationObserver 盯主内容区：本页表单被摘走
-				   （换页）就撤掉标记并停止观察。保存并应用的重渲染会把
-				   旧表单与新表单在同一次 DOM 变更里替换，querySelector
-				   仍能找到新表单，不会误拆。 */
-				if (!maincontent.hpWideObserver) {
-					maincontent.hpWideObserver = new MutationObserver(function() {
-						if (!maincontent.querySelector('.homeproxy-client-form')) {
-							maincontent.classList.remove('hp-wide-container');
-							maincontent.hpWideObserver.disconnect();
-							maincontent.hpWideObserver = null;
-						}
-					});
-					maincontent.hpWideObserver.observe(maincontent, { childList: true });
-				}
-			}
+			/* 内容区宽度：**不再特判加宽**（2026-12-05 用户反馈）。
+			   本页曾给 #maincontent 加 hp-wide-container 解除宽度锁、铺满
+			   宽屏，结果只有「客户端设置」一页通栏、其余（节点设置 / 配置
+			   文件 / 服务状态 / 运行日志）都被新 iStoreOS/argon 主题锁在
+			   1180px —— 一级选项卡之间观感不一致。按用户要求改为与本插件
+			   其它页、以及 iStoreOS 其它插件完全一致：不加宽，沿用主题默认
+			   的 1180px 居中容器。hp-wide-container 的 CSS 规则保留（无害），
+			   只是不再挂到这个容器上。 */
 			/* SectionValue 生成的是 .cbi-value > .cbi-section 结构：外层
 			   .cbi-value 的下边距与内层 section-node 的下内边距会叠加到
 			   最后一个设置项后面，导致下一项（如「启用 UPX 压缩」）前出现
