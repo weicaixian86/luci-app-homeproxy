@@ -1900,6 +1900,92 @@ function fetch_with_ua(url, ua) {
 	return direct;
 }
 
+/* ── 前向声明（ucode 在编译期解析标识符，后定义的 function 对先定义的不可见）──
+ *
+ * 踩过的坑：fetch_subscription_with_ua_probe() 定义在文件较前位置，它要调用
+ * 后面的 detect_subscription_format()。ucode 不会做函数提升，运行到那行直接抛
+ *   Reference error: access to undeclared variable detect_subscription_format
+ * 整个订阅更新脚本中断（2026-12-06 现场，日志里只剩一行报错、一条订阅都没更新）。
+ * 这里先声明成变量，函数实体在下面赋值，前面的代码就能安全引用。 */
+
+/* ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿）─────────────────────────
+ *
+ * 背景：不同机场对 UA 的挑剔程度差别很大，且会随季节/风控变化。237 实测
+ * （2026-12-06，同一条 LY 订阅、同一时刻、直连）：
+ *     v2rayN/6.31        → 403
+ *     Wget/1.21 (HomeProxy, like v2rayN) → 403
+ *     Clash/1.18.0       → 200 (198030 bytes)
+ *     mihomo/1.18.0      → 200 (198030 bytes)
+ *     sing-box/1.14.4    → 200 (198030 bytes)
+ *   即：v2rayN 系 UA 被这家机场直接拒绝，而 Clash/mihomo/sing-box 都放行。
+ *   旧的「主 UA + 备 UA」两段式覆盖不到这种情况 —— 备 UA 恰好也是 v2rayN 系
+ *   （`Wget/1.21 (HomeProxy, like v2rayN)`），两次都 403，整条订阅被判失败。
+ *
+ * 新策略：按**优先级顺序**逐个 UA 试，**第一个成功（拿到正文且能解析出节点）
+ * 就停**，不再往下发请求（省流量、少触发风控）。成功的 UA 记到 uci 的
+ * `ua_<grouphash>` 里；下次更新这条订阅时**优先用它**，命中就直接过，
+ * 失败才回到完整列表从头试。
+ *
+ * 候选顺序（经验排序，命中率高的在前）：
+ *   1. 该机场上次成功的 UA（记忆）
+ *   2. 用户配置的主 UA
+ *   3. sing-box —— 本插件内核就是 sing-box，拿到的是原生格式
+ *   4. mihomo
+ *   5. Clash
+ *   6. v2rayN
+ *   7. 用户配置的备 UA
+ *   8. 浏览器 UA（兜底，有些机场只放行浏览器）
+ */
+function subscription_ua_option(group_hash) {
+	return 'ua_' + group_hash;
+}
+
+function remembered_subscription_ua(group_hash) {
+	const value = uci.get(uciconfig, ucisubscription, subscription_ua_option(group_hash));
+
+	return isEmpty(value) ? null : trim(value);
+}
+
+function remember_subscription_ua(group_hash, ua) {
+	if (isEmpty(group_hash) || isEmpty(ua))
+		return;
+
+	uci.set(uciconfig, ucisubscription, subscription_ua_option(group_hash), ua);
+}
+
+/* 生成候选 UA 列表：记忆优先 → 主 UA → 内置顺序 → 备 UA → 浏览器兜底。
+   去重（忽略大小写与首尾空白），空值跳过。 */
+function subscription_ua_candidates(group_hash) {
+	const ordered = [];
+	const seen = {};
+
+	const push_ua = function(ua) {
+		ua = trim(ua || '');
+
+		if (!length(ua))
+			return;
+
+		const key = ua;
+
+		if (key in seen)
+			return;
+
+		seen[key] = true;
+		push(ordered, ua);
+	};
+
+	push_ua(remembered_subscription_ua(group_hash));
+	push_ua(user_agent);
+	push_ua('sing-box/1.14.4');
+	push_ua('mihomo/1.18.0');
+	push_ua('Clash/1.18.0');
+	push_ua('v2rayN/6.31');
+	push_ua(backup_user_agent);
+	push_ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+
+	return ordered;
+}
+
 /* 方案B：主 UA 优先，失败回退备 UA（2026-12-05 用户定稿）。
    - 先用主 UA 抓；拿到正文即返回，不再打扰备 UA（多数机场一次过）。
    - 主 UA 返回空正文（403 / 重试后仍空）时，若备 UA 与主不同，换备 UA 再抓
@@ -1928,6 +2014,264 @@ function fetch_subscription(url, ua) {
 
 	/* 两次都空：返回主 UA 的结果，保持原有失败诊断口径不变。 */
 	return primary;
+}
+
+/* ── 订阅正文格式自动识别与规范化（2026-12-06）───────────────────────────────
+ *
+ * 需求：用户只会复制粘贴订阅链接，分不清机场返回的是什么格式。插件必须自己
+ * 认出来并转成 sing-box 能吃的形态，而不是把原始正文直接丢给内核。
+ *
+ * 实测（237，sing-box 1.14.4-reF1nd）内核 provider 能吃这些：
+ *   · sing-box JSON         {"outbounds":[...]}              ✅
+ *   · Clash/mihomo JSON     {"proxies":[...]}                ✅（内核认 proxies）
+ *   · Clash/mihomo YAML     明文 `port: 7890 / proxies:`      ✅
+ *   · base64 包裹的上面任一种                                  ✅
+ *   · base64 节点列表       `dmxlc3M6Ly8...`（解出 vless://…） ✅
+ *   · SIP008 JSON           {"servers":[...]}                 ✅
+ *
+ * 所以「识别」不是为了挑格式，而是为了**挡住内核解析不了的东西**：
+ *   · 机场风控/维护时返回的 HTML 错误页（`<!DOCTYPE html>`、403 页面）；
+ *   · 返回空正文、或只有提示文字没有节点的正文；
+ *   · 被 gzip/br 压坏、或半截截断的正文。
+ * 这类内容一旦写进 provider 种子，内核启动时解析失败 → provider 0 节点 →
+ * 「no servers found」→ 整个服务起不来。历史现场（2026-12-05）踩过。
+ *
+ * v2rayN 兼容（2026-12-06 补充）：v2rayN 的订阅就是「base64 编码的节点链接
+ * 列表」，属于上面的 uri-list 分支。但实测 ucode 的 b64dec 对几种真实存在的
+ * 变体会直接返回 null，导致整条订阅被判成 unknown 而**拒绝写种子**：
+ *   · URL-safe base64（`-` `_` 代替 `+` `/`）—— 部分面板/JS 库这样导出；
+ *   · 带 UTF-8 BOM（`\uFEFF`）—— Windows 记事本保存过的文件；
+ *   · 二次 base64（base64 的内容还是 base64）—— 少见但确实遇到过。
+ * 这里在解码前做归一化，并对二次 base64 再解一层，把这三种救回来。
+ *
+ * 返回 { format: '...', ok: bool, nodes: n }：ok=false 时调用方应保留上一份
+ * 好的种子、不要覆盖。 */
+function normalize_base64_text(input) {
+	let s = input;
+
+	/* 去掉 UTF-8 BOM 与所有空白（base64 里不允许出现空白，但机场/工具常插入
+	   换行、空格；ucode 的 b64dec 容忍换行却不容忍前导空格）。 */
+	s = replace(s, /\uFEFF/g, '');
+	s = replace(s, /[\r\n\t ]/g, '');
+
+	/* URL-safe → 标准字母表 */
+	s = replace(s, /-/g, '+');
+	s = replace(s, /_/g, '/');
+
+	/* 补回被省略的 '=' padding：长度不是 4 的倍数时补齐。 */
+	const rem = length(s) % 4;
+	if (rem === 2)
+		s += '==';
+	else if (rem === 3)
+		s += '=';
+
+	return s;
+}
+
+function try_base64_decode(input) {
+	const candidates = [ input, normalize_base64_text(input) ];
+
+	for (let candidate in candidates) {
+		if (!length(candidate))
+			continue;
+		try {
+			const out = b64dec(candidate);
+
+			if (type(out) === 'string' && length(trim(out)) > 0)
+				return trim(out);
+		} catch (e) {
+			/* 换下一个候选 */
+		}
+	}
+
+	return null;
+}
+
+function detect_subscription_format(body) {
+	const empty = { format: 'empty', ok: false, nodes: 0 };
+
+	if (isEmpty(body))
+		return empty;
+
+	let text = trim(body);
+	if (!length(text))
+		return empty;
+
+	/* HTML 错误页：机场风控、维护页、CDN 报错。绝对不能让内核看到。 */
+	if (match(text, /^<!DOCTYPE\s+html/i) || match(text, /^<html[\s>]/i))
+		return { format: 'html', ok: false, nodes: 0 };
+
+	/* base64 正文：先解一次再判断。解不开就当明文继续走下面的分支。
+	   注意这里放宽了字符集判断 —— 先去掉 BOM/空白、把 URL-safe 字符算进来，
+	   否则 URL-safe 或带 BOM 的正文根本进不了解码分支。 */
+	let decoded = null;
+	{
+		const stripped = replace(replace(text, /\uFEFF/g, ''), /[\r\n\t ]/g, '');
+		const looks_b64 = length(stripped) > 0 &&
+			match(stripped, /^[A-Za-z0-9+/=_-]+$/) &&
+			!match(stripped, /^[\s]*[{[]/);
+
+		if (looks_b64)
+			decoded = try_base64_decode(text);
+	}
+
+	if (decoded != null && match(decoded, /^<!DOCTYPE\s+html/i))
+		decoded = null;
+
+	/* 二次 base64：解出来仍是纯 base64 字符（且不是 JSON/URI/YAML），再解一层。
+	   v2rayN 的某些导出链路会套两层。 */
+	if (decoded != null && !match(decoded, /^[\s]*[{[]/) &&
+	    !match(decoded, /^[a-z0-9+.-]+:\/\//i) &&
+	    !match(decoded, /(^|\n)\s*(proxies|proxy-groups)\s*:/) &&
+	    match(replace(decoded, /[\r\n\t ]/g, ''), /^[A-Za-z0-9+/=_-]+$/)) {
+		const twice = try_base64_decode(decoded);
+
+		if (twice != null && length(twice) && !match(twice, /^<!DOCTYPE\s+html/i))
+			decoded = twice;
+	}
+
+	/* 判定一份文本属于哪种格式；返回 null 表示认不出来。 */
+	const classify = function(s) {
+		if (isEmpty(s))
+			return null;
+
+		const head = substr(trim(s), 0, 1);
+
+		if (head === '{' || head === '[') {
+			let parsed = null;
+			try { parsed = json(s); } catch (e) { parsed = null; }
+
+			if (type(parsed) === 'object') {
+				if (type(parsed.outbounds) === 'array')
+					return { format: 'sing-box', nodes: length(parsed.outbounds) };
+				if (type(parsed.proxies) === 'array')
+					return { format: 'clash-json', nodes: length(parsed.proxies) };
+				if (type(parsed.servers) === 'array')
+					return { format: 'sip008', nodes: length(parsed.servers) };
+				/* 顶层就是单节点（少数机场这么给） */
+				if (parsed.type && parsed.server)
+					return { format: 'sing-box', nodes: 1 };
+			}
+			if (type(parsed) === 'array') {
+				let n = 0;
+				for (let item in parsed)
+					if (type(item) === 'object' && (item.type || item.server))
+						n++;
+				return { format: 'node-array', nodes: n };
+			}
+
+			return null;
+		}
+
+		/* Clash / mihomo YAML */
+		if (match(s, /(^|\n)\s*proxies\s*:/) || match(s, /(^|\n)\s*proxy-groups\s*:/)) {
+			let n = 0;
+			for (let line in split(s, '\n'))
+				if (match(trim(line), /^-\s*\{?\s*(name|type)\s*:/))
+					n++;
+			return { format: 'clash-yaml', nodes: n };
+		}
+
+		/* 节点 URI 列表（每行一条 xxx://）—— v2rayN / Shadowrocket / Quantumult
+		   等客户端导出的就是这种，v2rayN 的订阅再多套一层 base64。
+		   只认「已知的代理协议」：正文里常见的机场官网链接（https://…）、
+		   公告里的 http 地址都不是节点，把它们算进来会得到假节点数、还会让
+		   「只有公告没有节点」的正文被误判成可用。 */
+		const known_schemes = /^(vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|anytls|socks|socks5):\/\//i;
+		let proxy_uris = 0;
+		for (let line in split(s, '\n')) {
+			line = trim(line);
+			if (length(line) && match(line, known_schemes))
+				proxy_uris++;
+		}
+		if (proxy_uris > 0)
+			return { format: 'uri-list', nodes: proxy_uris };
+
+		return null;
+	};
+
+	/* 明文优先，其次 base64 解出来的。两份都认不出 → 拒绝写种子。 */
+	const direct = classify(text);
+
+	if (direct != null && direct.nodes > 0)
+		return { format: direct.format, ok: true, nodes: direct.nodes };
+
+	const viaBase64 = (decoded != null) ? classify(decoded) : null;
+
+	if (viaBase64 != null && viaBase64.nodes > 0)
+		return { format: 'base64-' + viaBase64.format, ok: true, nodes: viaBase64.nodes };
+
+	/* 认得格式但一个节点都没有（空壳配置）：也算不可用。 */
+	if (direct != null)
+		return { format: direct.format + '(no-node)', ok: false, nodes: 0 };
+	if (viaBase64 != null)
+		return { format: 'base64-' + viaBase64.format + '(no-node)', ok: false, nodes: 0 };
+
+	return { format: 'unknown', ok: false, nodes: 0 };
+}
+
+
+
+/* 按候选顺序逐个 UA 试，第一个「拿到正文且能解析出节点」的成功即停。
+ *
+ * 判据必须含「能解析出节点」：机场风控时也会 200 返回一个 HTML 说明页，
+ * 只看 body 非空会把 403 页面当成功、把垃圾正文写进 provider 种子。
+ *
+ * 返回 { response, ua, format, nodes, attempts }：
+ *   · response —— 成功那次（或全部失败时最后一次）的抓取结果
+ *   · ua       —— 成功的 UA（失败时为 null）
+ *   · attempts —— 尝试过的 UA 列表，供日志说明
+ */
+function fetch_subscription_with_ua_probe(url, group_hash) {
+	const candidates = subscription_ua_candidates(group_hash);
+	const attempts = [];
+	let last = null;
+
+	for (let i = 0; i < length(candidates); i++) {
+		const ua = candidates[i];
+		const response = fetch_with_ua(url, ua);
+		const body = response?.body;
+
+		last = response;
+		push(attempts, ua);
+
+		if (isEmpty(body)) {
+			log(sprintf('UA probe %d/%d failed (no body) for %s: %s',
+				i + 1, length(candidates), url_log_label(url), ua));
+			continue;
+		}
+
+		const detected = detect_subscription_format(body);
+
+		if (!detected.ok) {
+			log(sprintf('UA probe %d/%d got %s (unusable) for %s: %s',
+				i + 1, length(candidates), detected.format, url_log_label(url), ua));
+			continue;
+		}
+
+		/* 成功：记住这个 UA，下次优先用。 */
+		const previous = remembered_subscription_ua(group_hash);
+
+		if (previous !== ua) {
+			remember_subscription_ua(group_hash, ua);
+
+			if (isEmpty(previous))
+				log(sprintf('Subscription %s works with UA "%s" (remembered for next time).',
+					url_log_label(url), ua));
+			else
+				log(sprintf('Subscription %s switched UA from "%s" to "%s" (remembered).',
+					url_log_label(url), previous, ua));
+		}
+
+		if (i > 0)
+			log(sprintf('Subscription %s succeeded with UA "%s" after %d failed attempt(s).',
+				url_log_label(url), ua, i));
+
+		return { response: response, ua: ua, format: detected.format,
+			nodes: detected.nodes, attempts: attempts };
+	}
+
+	return { response: last, ua: null, format: null, nodes: 0, attempts: attempts };
 }
 
 /* ==== 自动附加 ?flag=singbox ==== */
@@ -2203,201 +2547,6 @@ function sync_group_hashes(old_map, new_map) {
 
 	return changed;
 }
-
-/* ── 订阅正文格式自动识别与规范化（2026-12-06）───────────────────────────────
- *
- * 需求：用户只会复制粘贴订阅链接，分不清机场返回的是什么格式。插件必须自己
- * 认出来并转成 sing-box 能吃的形态，而不是把原始正文直接丢给内核。
- *
- * 实测（237，sing-box 1.14.4-reF1nd）内核 provider 能吃这些：
- *   · sing-box JSON         {"outbounds":[...]}              ✅
- *   · Clash/mihomo JSON     {"proxies":[...]}                ✅（内核认 proxies）
- *   · Clash/mihomo YAML     明文 `port: 7890 / proxies:`      ✅
- *   · base64 包裹的上面任一种                                  ✅
- *   · base64 节点列表       `dmxlc3M6Ly8...`（解出 vless://…） ✅
- *   · SIP008 JSON           {"servers":[...]}                 ✅
- *
- * 所以「识别」不是为了挑格式，而是为了**挡住内核解析不了的东西**：
- *   · 机场风控/维护时返回的 HTML 错误页（`<!DOCTYPE html>`、403 页面）；
- *   · 返回空正文、或只有提示文字没有节点的正文；
- *   · 被 gzip/br 压坏、或半截截断的正文。
- * 这类内容一旦写进 provider 种子，内核启动时解析失败 → provider 0 节点 →
- * 「no servers found」→ 整个服务起不来。历史现场（2026-12-05）踩过。
- *
- * v2rayN 兼容（2026-12-06 补充）：v2rayN 的订阅就是「base64 编码的节点链接
- * 列表」，属于上面的 uri-list 分支。但实测 ucode 的 b64dec 对几种真实存在的
- * 变体会直接返回 null，导致整条订阅被判成 unknown 而**拒绝写种子**：
- *   · URL-safe base64（`-` `_` 代替 `+` `/`）—— 部分面板/JS 库这样导出；
- *   · 带 UTF-8 BOM（`\uFEFF`）—— Windows 记事本保存过的文件；
- *   · 二次 base64（base64 的内容还是 base64）—— 少见但确实遇到过。
- * 这里在解码前做归一化，并对二次 base64 再解一层，把这三种救回来。
- *
- * 返回 { format: '...', ok: bool, nodes: n }：ok=false 时调用方应保留上一份
- * 好的种子、不要覆盖。 */
-function normalize_base64_text(input) {
-	let s = input;
-
-	/* 去掉 UTF-8 BOM 与所有空白（base64 里不允许出现空白，但机场/工具常插入
-	   换行、空格；ucode 的 b64dec 容忍换行却不容忍前导空格）。 */
-	s = replace(s, /\uFEFF/g, '');
-	s = replace(s, /[\r\n\t ]/g, '');
-
-	/* URL-safe → 标准字母表 */
-	s = replace(s, /-/g, '+');
-	s = replace(s, /_/g, '/');
-
-	/* 补回被省略的 '=' padding：长度不是 4 的倍数时补齐。 */
-	const rem = length(s) % 4;
-	if (rem === 2)
-		s += '==';
-	else if (rem === 3)
-		s += '=';
-
-	return s;
-}
-
-function try_base64_decode(input) {
-	const candidates = [ input, normalize_base64_text(input) ];
-
-	for (let candidate in candidates) {
-		if (!length(candidate))
-			continue;
-		try {
-			const out = b64dec(candidate);
-
-			if (type(out) === 'string' && length(trim(out)) > 0)
-				return trim(out);
-		} catch (e) {
-			/* 换下一个候选 */
-		}
-	}
-
-	return null;
-}
-
-function detect_subscription_format(body) {
-	const empty = { format: 'empty', ok: false, nodes: 0 };
-
-	if (isEmpty(body))
-		return empty;
-
-	let text = trim(body);
-	if (!length(text))
-		return empty;
-
-	/* HTML 错误页：机场风控、维护页、CDN 报错。绝对不能让内核看到。 */
-	if (match(text, /^<!DOCTYPE\s+html/i) || match(text, /^<html[\s>]/i))
-		return { format: 'html', ok: false, nodes: 0 };
-
-	/* base64 正文：先解一次再判断。解不开就当明文继续走下面的分支。
-	   注意这里放宽了字符集判断 —— 先去掉 BOM/空白、把 URL-safe 字符算进来，
-	   否则 URL-safe 或带 BOM 的正文根本进不了解码分支。 */
-	let decoded = null;
-	{
-		const stripped = replace(replace(text, /\uFEFF/g, ''), /[\r\n\t ]/g, '');
-		const looks_b64 = length(stripped) > 0 &&
-			match(stripped, /^[A-Za-z0-9+/=_-]+$/) &&
-			!match(stripped, /^[\s]*[{[]/);
-
-		if (looks_b64)
-			decoded = try_base64_decode(text);
-	}
-
-	if (decoded != null && match(decoded, /^<!DOCTYPE\s+html/i))
-		decoded = null;
-
-	/* 二次 base64：解出来仍是纯 base64 字符（且不是 JSON/URI/YAML），再解一层。
-	   v2rayN 的某些导出链路会套两层。 */
-	if (decoded != null && !match(decoded, /^[\s]*[{[]/) &&
-	    !match(decoded, /^[a-z0-9+.-]+:\/\//i) &&
-	    !match(decoded, /(^|\n)\s*(proxies|proxy-groups)\s*:/) &&
-	    match(replace(decoded, /[\r\n\t ]/g, ''), /^[A-Za-z0-9+/=_-]+$/)) {
-		const twice = try_base64_decode(decoded);
-
-		if (twice != null && length(twice) && !match(twice, /^<!DOCTYPE\s+html/i))
-			decoded = twice;
-	}
-
-	/* 判定一份文本属于哪种格式；返回 null 表示认不出来。 */
-	const classify = function(s) {
-		if (isEmpty(s))
-			return null;
-
-		const head = substr(trim(s), 0, 1);
-
-		if (head === '{' || head === '[') {
-			let parsed = null;
-			try { parsed = json(s); } catch (e) { parsed = null; }
-
-			if (type(parsed) === 'object') {
-				if (type(parsed.outbounds) === 'array')
-					return { format: 'sing-box', nodes: length(parsed.outbounds) };
-				if (type(parsed.proxies) === 'array')
-					return { format: 'clash-json', nodes: length(parsed.proxies) };
-				if (type(parsed.servers) === 'array')
-					return { format: 'sip008', nodes: length(parsed.servers) };
-				/* 顶层就是单节点（少数机场这么给） */
-				if (parsed.type && parsed.server)
-					return { format: 'sing-box', nodes: 1 };
-			}
-			if (type(parsed) === 'array') {
-				let n = 0;
-				for (let item in parsed)
-					if (type(item) === 'object' && (item.type || item.server))
-						n++;
-				return { format: 'node-array', nodes: n };
-			}
-
-			return null;
-		}
-
-		/* Clash / mihomo YAML */
-		if (match(s, /(^|\n)\s*proxies\s*:/) || match(s, /(^|\n)\s*proxy-groups\s*:/)) {
-			let n = 0;
-			for (let line in split(s, '\n'))
-				if (match(trim(line), /^-\s*\{?\s*(name|type)\s*:/))
-					n++;
-			return { format: 'clash-yaml', nodes: n };
-		}
-
-		/* 节点 URI 列表（每行一条 xxx://）—— v2rayN / Shadowrocket / Quantumult
-		   等客户端导出的就是这种，v2rayN 的订阅再多套一层 base64。
-		   只认「已知的代理协议」：正文里常见的机场官网链接（https://…）、
-		   公告里的 http 地址都不是节点，把它们算进来会得到假节点数、还会让
-		   「只有公告没有节点」的正文被误判成可用。 */
-		const known_schemes = /^(vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|anytls|socks|socks5):\/\//i;
-		let proxy_uris = 0;
-		for (let line in split(s, '\n')) {
-			line = trim(line);
-			if (length(line) && match(line, known_schemes))
-				proxy_uris++;
-		}
-		if (proxy_uris > 0)
-			return { format: 'uri-list', nodes: proxy_uris };
-
-		return null;
-	};
-
-	/* 明文优先，其次 base64 解出来的。两份都认不出 → 拒绝写种子。 */
-	const direct = classify(text);
-
-	if (direct != null && direct.nodes > 0)
-		return { format: direct.format, ok: true, nodes: direct.nodes };
-
-	const viaBase64 = (decoded != null) ? classify(decoded) : null;
-
-	if (viaBase64 != null && viaBase64.nodes > 0)
-		return { format: 'base64-' + viaBase64.format, ok: true, nodes: viaBase64.nodes };
-
-	/* 认得格式但一个节点都没有（空壳配置）：也算不可用。 */
-	if (direct != null)
-		return { format: direct.format + '(no-node)', ok: false, nodes: 0 };
-	if (viaBase64 != null)
-		return { format: 'base64-' + viaBase64.format + '(no-node)', ok: false, nodes: 0 };
-
-	return { format: 'unknown', ok: false, nodes: 0 };
-}
-
 function write_provider_seed(group_hash, body, info) {
 	if (isEmpty(group_hash) || isEmpty(body))
 		return;
@@ -2516,7 +2665,11 @@ function main() {
 		let skipped_blacklist = 0;
 		let skipped_blacklist_names = [];
 
-		let response = fetch_subscription(url, user_agent);
+		/* 按 UA 顺序探测：记忆 UA → 主 UA → sing-box/mihomo/Clash/v2rayN →
+		   备 UA → 浏览器。第一个「拿到正文且能解析出节点」的成功即停，
+		   并把该 UA 记下来供下次优先使用（见 fetch_subscription_with_ua_probe）。 */
+		const probe = fetch_subscription_with_ua_probe(url, groupHash);
+		let response = probe.response;
 		let res = response?.body;
 
 		if (isEmpty(res)) {

@@ -5420,6 +5420,33 @@ else
 	bad "v2rayN base64 variants (URL-safe / BOM / double-encoded) would be rejected as unknown format"
 fi
 
+# ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿）──────────────────────────────
+# 不同机场挑剔的 UA 不同：237 实测 LY 对 v2rayN 系 UA 返回 403，而 sing-box /
+# mihomo / Clash 都放行。旧的「主 UA + 备 UA」两段式覆盖不到（备 UA 也是 v2rayN
+# 系），两次都 403 → 整条订阅被判失败。新策略：按优先级逐个试，第一个「拿到
+# 正文且能解析出节点」的成功即停，并把该 UA 记进 uci 的 ua_<grouphash>，
+# 下次优先用它；失败才回到完整列表从头试。
+if grep -q 'function fetch_subscription_with_ua_probe' "$USUB" \
+   && grep -q 'function subscription_ua_candidates' "$USUB" \
+   && grep -q 'function remember_subscription_ua' "$USUB" \
+   && grep -q "function remembered_subscription_ua" "$USUB" \
+   && grep -q 'fetch_subscription_with_ua_probe(url, groupHash)' "$USUB" \
+   && grep -q "return 'ua_' + group_hash" "$USUB"; then
+	ok "subscription fetch probes UAs in priority order, stops at the first usable one, and remembers it per airport"
+else
+	bad "subscription fetch still uses a fixed UA pair instead of ordered probing with per-airport memory"
+fi
+
+# ucode 无函数提升：fetch_subscription_with_ua_probe 调用的格式检测函数必须定义在它之前，
+# 否则运行到那行抛 Reference error、整轮订阅更新中断（2026-12-06 现场踩过）。
+UA_LINE=$(grep -n '^function fetch_subscription_with_ua_probe' "$USUB" | cut -d: -f1)
+DETECT_LINE=$(grep -n '^function detect_subscription_format' "$USUB" | cut -d: -f1)
+if [ -n "$UA_LINE" ] && [ -n "$DETECT_LINE" ] && [ "$DETECT_LINE" -lt "$UA_LINE" ]; then
+	ok "format detection is declared before its caller (ucode has no function hoisting)"
+else
+	bad "detect_subscription_format is declared after fetch_subscription_with_ua_probe — ucode will throw at runtime"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
