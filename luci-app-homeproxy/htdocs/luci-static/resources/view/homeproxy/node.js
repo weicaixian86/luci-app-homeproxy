@@ -1204,6 +1204,14 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 				.homeproxy-node-form .cbi-value:has(> .cbi-tblsection) { padding-left: 0 !important; }
 				.homeproxy-node-form .cbi-tblsection-create { margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
 				.homeproxy-node-form .cbi-section-create-row { padding-left: 14px !important; padding-right: 14px !important; }
+				/* argon/iStoreOS 主题用 tr::before 伪元素（display:table-cell）在每行
+				   左侧画一截「名称」占位格。路由规则表由 dedupeNameColumn 打上
+				   hp-title-real 后已把它 content:none 关掉；节点表的首列换成了
+				   「序号」，dedupe 判定不出重复名称列、没打该标记，于是这截伪元素
+				   保留下来，成为表头最左一块「没有底色」的空白格（2026-12-06 用户
+				   反馈 pic-2/pic-3，官方 bootstrap 主题无此问题）。这里一并关掉。 */
+				.homeproxy-node-form .cbi-tblsection tr.cbi-section-table-titles::before,
+				.homeproxy-node-form .cbi-tblsection tr.cbi-section-table-row::before { content: none !important; }
 			` ]));
 		}
 		catch (e) {}
