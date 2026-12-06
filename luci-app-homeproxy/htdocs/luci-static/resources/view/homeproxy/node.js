@@ -1184,6 +1184,38 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 	   显示行号，便于对照/汇报（2026-12-06 用户需求）。必须放在 dedupeNameColumn
 	   之后：dedupe 先按原始首列分析，序号列随后再插到最左。 */
 	hp.prependIndexColumn(s, _('No.'));
+	/* 对齐修正（2026-12-06 用户反馈：自建节点/订阅表左边有一块空白，添加框与
+	   表头「序号」不齐，要求参照「路由规则」表）。实测两处差异：
+	     · 节点表包在 form.SectionValue 里，多出一层容器，整表右移 16px
+	       （路由规则表左缘 228，节点表 244）；
+	     · 添加行容器 .cbi-tblsection-create 带 margin-left:20px（路由规则为 0），
+	       使输入框再右移。
+	   这里把本页节点表的容器与添加行外边距归零，与「路由规则」表完全一致：
+	   表格/表头「序号」/添加框左缘都落在同一竖线上。作用域限定在
+	   .homeproxy-node-form，避免影响其它页面。 */
+	if (!window.__hpNodeTableAlign) {
+		window.__hpNodeTableAlign = true;
+
+		try {
+			document.head.appendChild(E('style', [ `
+				.homeproxy-node-form .cbi-tblsection { margin-left: 0 !important; padding-left: 0 !important; }
+				/* form.SectionValue 会给节点表套一层 .cbi-value，其 padding-left:16px
+				   使整表比「路由规则」表右移 16px（实测 244 vs 228）。只对「直接包着
+				   表格的那层 .cbi-value」清零，普通字段行的内距保持不变。 */
+				.homeproxy-node-form .cbi-value:has(> .cbi-tblsection) { padding-left: 0 !important; }
+				.homeproxy-node-form .cbi-tblsection-create { margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
+				.homeproxy-node-form .cbi-section-create-row { padding-left: 14px !important; padding-right: 14px !important; }
+				.homeproxy-node-form .cbi-section-table th:first-child { padding-left: 0 !important; }
+				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td:first-child { padding-left: 0 !important; }
+				/* 「序号」列贴左：主题默认 th/td 居中，会让「序号」表头与下方
+				   数字偏离左缘；参照「路由规则」表统一为左对齐。 */
+				.homeproxy-node-form .cbi-section-table th:first-child,
+				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td:first-child,
+				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td.hp-index-cell { text-align: left !important; }
+			` ]));
+		}
+		catch (e) {}
+	}
 	s.node_latency_row_state = node_latency_row_state;
 	s.getNodeLatencyRowState = function(section_id) {
 		return node_latency_row_state.get(section_id);
@@ -2438,6 +2470,13 @@ return view.extend({
 		/* Subscriptions settings end */
 
 		return m.render().then((el) => {
+			/* 本页表格对齐修正的作用域类（见 renderNodeSettings 里注入的样式）。 */
+			try {
+				if (el && el.nodeType === 1)
+					el.classList.add('homeproxy-node-form');
+			}
+			catch (e) {}
+
 			let bulk_testing = false;
 			let tabmenu_observer = null;
 			let bulk_button = E('button', {
