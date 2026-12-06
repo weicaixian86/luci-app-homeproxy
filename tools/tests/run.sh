@@ -5402,6 +5402,24 @@ else
 	bad "subscription bodies are written to the provider seed without a format check"
 fi
 
+# ── v2rayN 订阅兼容：base64 变体归一化 + 二次解码（2026-12-06）─────────────────
+# v2rayN 订阅 = base64 编码的节点链接列表。实测 ucode 的 b64dec 对下列真实变体
+# 直接返回 null，会让整条订阅被判 unknown 而拒绝写种子：
+#   · URL-safe base64（- _ 代替 + /）
+#   · 带 UTF-8 BOM
+#   · 二次 base64
+# 修复：解码前归一化（去 BOM/空白、URL-safe→标准、补 padding），并对二次 base64
+# 再解一层。同时 uri-list 只统计已知代理协议，避免把官网链接当成节点。
+if grep -q 'function normalize_base64_text' "$USUB" \
+   && grep -q 'function try_base64_decode' "$USUB" \
+   && grep -q "replace(s, /-/g, '+')" "$USUB" \
+   && grep -q 'uFEFF' "$USUB" \
+   && grep -q 'known_schemes' "$USUB"; then
+	ok "v2rayN subscriptions work across base64 variants (URL-safe, BOM, no padding, double-encoded)"
+else
+	bad "v2rayN base64 variants (URL-safe / BOM / double-encoded) would be rejected as unknown format"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'

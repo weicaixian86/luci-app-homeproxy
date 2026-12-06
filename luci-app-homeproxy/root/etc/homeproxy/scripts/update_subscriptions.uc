@@ -2224,8 +2224,57 @@ function sync_group_hashes(old_map, new_map) {
  * 这类内容一旦写进 provider 种子，内核启动时解析失败 → provider 0 节点 →
  * 「no servers found」→ 整个服务起不来。历史现场（2026-12-05）踩过。
  *
+ * v2rayN 兼容（2026-12-06 补充）：v2rayN 的订阅就是「base64 编码的节点链接
+ * 列表」，属于上面的 uri-list 分支。但实测 ucode 的 b64dec 对几种真实存在的
+ * 变体会直接返回 null，导致整条订阅被判成 unknown 而**拒绝写种子**：
+ *   · URL-safe base64（`-` `_` 代替 `+` `/`）—— 部分面板/JS 库这样导出；
+ *   · 带 UTF-8 BOM（`\uFEFF`）—— Windows 记事本保存过的文件；
+ *   · 二次 base64（base64 的内容还是 base64）—— 少见但确实遇到过。
+ * 这里在解码前做归一化，并对二次 base64 再解一层，把这三种救回来。
+ *
  * 返回 { format: '...', ok: bool, nodes: n }：ok=false 时调用方应保留上一份
  * 好的种子、不要覆盖。 */
+function normalize_base64_text(input) {
+	let s = input;
+
+	/* 去掉 UTF-8 BOM 与所有空白（base64 里不允许出现空白，但机场/工具常插入
+	   换行、空格；ucode 的 b64dec 容忍换行却不容忍前导空格）。 */
+	s = replace(s, /\uFEFF/g, '');
+	s = replace(s, /[\r\n\t ]/g, '');
+
+	/* URL-safe → 标准字母表 */
+	s = replace(s, /-/g, '+');
+	s = replace(s, /_/g, '/');
+
+	/* 补回被省略的 '=' padding：长度不是 4 的倍数时补齐。 */
+	const rem = length(s) % 4;
+	if (rem === 2)
+		s += '==';
+	else if (rem === 3)
+		s += '=';
+
+	return s;
+}
+
+function try_base64_decode(input) {
+	const candidates = [ input, normalize_base64_text(input) ];
+
+	for (let candidate in candidates) {
+		if (!length(candidate))
+			continue;
+		try {
+			const out = b64dec(candidate);
+
+			if (type(out) === 'string' && length(trim(out)) > 0)
+				return trim(out);
+		} catch (e) {
+			/* 换下一个候选 */
+		}
+	}
+
+	return null;
+}
+
 function detect_subscription_format(body) {
 	const empty = { format: 'empty', ok: false, nodes: 0 };
 
@@ -2240,17 +2289,33 @@ function detect_subscription_format(body) {
 	if (match(text, /^<!DOCTYPE\s+html/i) || match(text, /^<html[\s>]/i))
 		return { format: 'html', ok: false, nodes: 0 };
 
-	/* base64 正文：先解一次再判断。解不开就当明文继续走下面的分支。 */
+	/* base64 正文：先解一次再判断。解不开就当明文继续走下面的分支。
+	   注意这里放宽了字符集判断 —— 先去掉 BOM/空白、把 URL-safe 字符算进来，
+	   否则 URL-safe 或带 BOM 的正文根本进不了解码分支。 */
 	let decoded = null;
-	if (!match(text, /^[\s]*[{[]/) && match(text, /^[A-Za-z0-9+/=\r\n]+$/)) {
-		try {
-			const candidate = trim(b64dec(text));
+	{
+		const stripped = replace(replace(text, /\uFEFF/g, ''), /[\r\n\t ]/g, '');
+		const looks_b64 = length(stripped) > 0 &&
+			match(stripped, /^[A-Za-z0-9+/=_-]+$/) &&
+			!match(stripped, /^[\s]*[{[]/);
 
-			if (length(candidate) && !match(candidate, /^<!DOCTYPE\s+html/i))
-				decoded = candidate;
-		} catch (e) {
-			decoded = null;
-		}
+		if (looks_b64)
+			decoded = try_base64_decode(text);
+	}
+
+	if (decoded != null && match(decoded, /^<!DOCTYPE\s+html/i))
+		decoded = null;
+
+	/* 二次 base64：解出来仍是纯 base64 字符（且不是 JSON/URI/YAML），再解一层。
+	   v2rayN 的某些导出链路会套两层。 */
+	if (decoded != null && !match(decoded, /^[\s]*[{[]/) &&
+	    !match(decoded, /^[a-z0-9+.-]+:\/\//i) &&
+	    !match(decoded, /(^|\n)\s*(proxies|proxy-groups)\s*:/) &&
+	    match(replace(decoded, /[\r\n\t ]/g, ''), /^[A-Za-z0-9+/=_-]+$/)) {
+		const twice = try_base64_decode(decoded);
+
+		if (twice != null && length(twice) && !match(twice, /^<!DOCTYPE\s+html/i))
+			decoded = twice;
 	}
 
 	/* 判定一份文本属于哪种格式；返回 null 表示认不出来。 */
@@ -2295,15 +2360,20 @@ function detect_subscription_format(body) {
 			return { format: 'clash-yaml', nodes: n };
 		}
 
-		/* 节点 URI 列表（每行一条 xxx://） */
-		let uris = 0;
+		/* 节点 URI 列表（每行一条 xxx://）—— v2rayN / Shadowrocket / Quantumult
+		   等客户端导出的就是这种，v2rayN 的订阅再多套一层 base64。
+		   只认「已知的代理协议」：正文里常见的机场官网链接（https://…）、
+		   公告里的 http 地址都不是节点，把它们算进来会得到假节点数、还会让
+		   「只有公告没有节点」的正文被误判成可用。 */
+		const known_schemes = /^(vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|anytls|socks|socks5):\/\//i;
+		let proxy_uris = 0;
 		for (let line in split(s, '\n')) {
 			line = trim(line);
-			if (length(line) && match(line, /^[a-z0-9+.-]+:\/\//i))
-				uris++;
+			if (length(line) && match(line, known_schemes))
+				proxy_uris++;
 		}
-		if (uris > 0)
-			return { format: 'uri-list', nodes: uris };
+		if (proxy_uris > 0)
+			return { format: 'uri-list', nodes: proxy_uris };
 
 		return null;
 	};
