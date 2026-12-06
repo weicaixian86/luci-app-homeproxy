@@ -5362,15 +5362,16 @@ fi
 
 # ── 节点表（自建节点 / 各订阅 tab）显示「序号」列（2026-12-06 用户需求）──────
 # node.js 的 renderNodeSettings 必须调用 hp.prependIndexColumn 给节点表加序号列；
-# 空表（无数据行）不插序号列，避免表头与 colspan 占位行不匹配造成左侧空白。
+# 空表（无数据行）也要有序号列表头，靠给 colspan 占位行 +1 来对齐，不丢列。
 NODEJS="$PKG/htdocs/luci-static/resources/view/homeproxy/node.js"
 HPJS="$PKG/htdocs/luci-static/resources/homeproxy.js"
 if grep -q 'hp.prependIndexColumn(s' "$NODEJS" \
    && grep -q 'prependIndexColumn(section, headerLabel)' "$HPJS" \
+   && sed -n '/prependIndexColumn(section, headerLabel)/,/^	},/p' "$HPJS" | grep -q "colspan" \
    && sed -n '/prependIndexColumn(section, headerLabel)/,/^	},/p' "$HPJS" | grep -q 'dataRows.length === 0'; then
-	ok "node tables (self-built + subscription tabs) show a row-number '序号' column (empty tables skipped)"
+	ok "node tables (self-built + subscription tabs) always show the '序号' column, empty tables align via colspan"
 else
-	bad "node tables lack the 序号 (row number) column, or empty tables still get a mismatched header"
+	bad "node tables lack the 序号 (row number) column, or empty tables drop it instead of widening the placeholder"
 fi
 
 

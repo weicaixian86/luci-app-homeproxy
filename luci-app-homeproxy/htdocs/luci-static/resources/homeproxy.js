@@ -1273,13 +1273,10 @@ return baseclass.extend({
 						dataRows.push(tr);
 				}
 
-				/* 空表（无数据行）不插入序号列：此时表格只有一行 colspan 占位
-				   （「尚无任何配置」），插入「序号」表头会让表头列数与占位行不匹配、
-				   左侧出现一块对齐不上的空白（2026-12-06 用户反馈 pic-1）。
-				   有数据时表头与数据行同步补列，列结构天然一致。 */
-				if (dataRows.length === 0)
-					return el;
-
+				/* 表头始终补上「序号」列——包括空表。空表时表格只有一行
+				   colspan 占位（「尚无任何配置」），把该占位行的 colspan 加 1
+				   即可与多出来的表头列对齐，既不丢「序号」列、也不产生左侧空白
+				   （2026-12-06 用户反馈：自建节点空表也必须有序号列）。 */
 				for (const tr of el.querySelectorAll('tr')) {
 					if (tr.children.length === 0 || tr.children[0].tagName !== 'TH' ||
 					    tr.querySelector('td'))
@@ -1287,6 +1284,32 @@ return baseclass.extend({
 
 					tr.insertBefore(E('th', { 'class': 'th' }, headerLabel || ''),
 						tr.firstElementChild);
+				}
+
+				if (dataRows.length === 0) {
+					/* 空表占位行形如 <tr class="...placeholder"><td><em>尚无任何配置</em></td></tr>，
+					   通常没有 colspan 属性。序号列加进来后表头多一列，占位行仍是
+					   单 td，会与表头错位（左侧多一块空白）。把占位行的 td 显式设成
+					   跨满所有表头列，占位文字就能居中铺满、不再错位。 */
+					let headCount = 0;
+
+					for (const tr of el.querySelectorAll('tr')) {
+						if (tr.children.length && tr.children[0].tagName === 'TH') {
+							headCount = tr.children.length;
+							break;
+						}
+					}
+
+					if (headCount > 0) {
+						for (const tr of el.querySelectorAll('tr.placeholder')) {
+							for (const td of tr.children) {
+								if (td.tagName === 'TD')
+									td.setAttribute('colspan', String(headCount));
+							}
+						}
+					}
+
+					return el;
 				}
 
 				let index = 0;
