@@ -1273,8 +1273,13 @@ return baseclass.extend({
 						dataRows.push(tr);
 				}
 
-				/* 表头行无条件补上「序号」列：即使当前无数据行（空表），表头也保持
-				   与有数据时一致的列结构，避免自建节点空表 tab 切过去表头缺列。 */
+				/* 空表（无数据行）不插入序号列：此时表格只有一行 colspan 占位
+				   （「尚无任何配置」），插入「序号」表头会让表头列数与占位行不匹配、
+				   左侧出现一块对齐不上的空白（2026-12-06 用户反馈 pic-1）。
+				   有数据时表头与数据行同步补列，列结构天然一致。 */
+				if (dataRows.length === 0)
+					return el;
+
 				for (const tr of el.querySelectorAll('tr')) {
 					if (tr.children.length === 0 || tr.children[0].tagName !== 'TH' ||
 					    tr.querySelector('td'))
@@ -1283,9 +1288,6 @@ return baseclass.extend({
 					tr.insertBefore(E('th', { 'class': 'th' }, headerLabel || ''),
 						tr.firstElementChild);
 				}
-
-				if (dataRows.length === 0)
-					return el;
 
 				let index = 0;
 

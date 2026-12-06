@@ -1184,15 +1184,14 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 	   显示行号，便于对照/汇报（2026-12-06 用户需求）。必须放在 dedupeNameColumn
 	   之后：dedupe 先按原始首列分析，序号列随后再插到最左。 */
 	hp.prependIndexColumn(s, _('No.'));
-	/* 对齐修正（2026-12-06 用户反馈：自建节点/订阅表左边有一块空白，添加框与
-	   表头「序号」不齐，要求参照「路由规则」表）。实测两处差异：
-	     · 节点表包在 form.SectionValue 里，多出一层容器，整表右移 16px
-	       （路由规则表左缘 228，节点表 244）；
-	     · 添加行容器 .cbi-tblsection-create 带 margin-left:20px（路由规则为 0），
-	       使输入框再右移。
-	   这里把本页节点表的容器与添加行外边距归零，与「路由规则」表完全一致：
-	   表格/表头「序号」/添加框左缘都落在同一竖线上。作用域限定在
-	   .homeproxy-node-form，避免影响其它页面。 */
+	/* 对齐修正（2026-12-06 用户反馈，参照「路由规则」表）：节点表比路由规则表
+	   整体右移 16px，添加框又多右移 20px。两个来源：
+	     · 节点表包在 form.SectionValue 里，多一层 .cbi-value（padding-left:16px）；
+	     · 添加行容器 .cbi-tblsection-create 带 margin-left:20px（路由规则为 0）。
+	   这里只消除这两处「容器级偏移」，让表格/表头/添加框左缘落在同一竖线。
+	   注意：**不要**动首列的 padding 与 text-align —— 路由规则表的序号列是
+	   「有内距 + 居中」，照它保留即可；此前清零 padding 并强制左对齐，导致序号
+	   数字顶到表格最左缘、与参照表不一致（2026-12-06 二次反馈）。 */
 	if (!window.__hpNodeTableAlign) {
 		window.__hpNodeTableAlign = true;
 
@@ -1205,13 +1204,6 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 				.homeproxy-node-form .cbi-value:has(> .cbi-tblsection) { padding-left: 0 !important; }
 				.homeproxy-node-form .cbi-tblsection-create { margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
 				.homeproxy-node-form .cbi-section-create-row { padding-left: 14px !important; padding-right: 14px !important; }
-				.homeproxy-node-form .cbi-section-table th:first-child { padding-left: 0 !important; }
-				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td:first-child { padding-left: 0 !important; }
-				/* 「序号」列贴左：主题默认 th/td 居中，会让「序号」表头与下方
-				   数字偏离左缘；参照「路由规则」表统一为左对齐。 */
-				.homeproxy-node-form .cbi-section-table th:first-child,
-				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td:first-child,
-				.homeproxy-node-form .cbi-section-table tr.cbi-section-table-row td.hp-index-cell { text-align: left !important; }
 			` ]));
 		}
 		catch (e) {}
