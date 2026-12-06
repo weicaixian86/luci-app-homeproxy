@@ -1273,9 +1273,8 @@ return baseclass.extend({
 						dataRows.push(tr);
 				}
 
-				if (dataRows.length === 0)
-					return el;
-
+				/* 表头行无条件补上「序号」列：即使当前无数据行（空表），表头也保持
+				   与有数据时一致的列结构，避免自建节点空表 tab 切过去表头缺列。 */
 				for (const tr of el.querySelectorAll('tr')) {
 					if (tr.children.length === 0 || tr.children[0].tagName !== 'TH' ||
 					    tr.querySelector('td'))
@@ -1284,6 +1283,9 @@ return baseclass.extend({
 					tr.insertBefore(E('th', { 'class': 'th' }, headerLabel || ''),
 						tr.firstElementChild);
 				}
+
+				if (dataRows.length === 0)
+					return el;
 
 				let index = 0;
 

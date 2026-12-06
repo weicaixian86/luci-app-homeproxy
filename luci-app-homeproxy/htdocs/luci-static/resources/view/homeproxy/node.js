@@ -1180,6 +1180,10 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 	s.sectiontitle = L.bind(hp.loadDefaultLabel, this, data[0]);
 	/* 去掉 luci-base 额外插入的那列重复名称，见 hp.dedupeNameColumn */
 	hp.dedupeNameColumn(s);
+	/* 名称列左侧插入「序号」列（1、2、3…），自建节点与各订阅 tab 的节点表统一
+	   显示行号，便于对照/汇报（2026-12-06 用户需求）。必须放在 dedupeNameColumn
+	   之后：dedupe 先按原始首列分析，序号列随后再插到最左。 */
+	hp.prependIndexColumn(s, _('No.'));
 	s.node_latency_row_state = node_latency_row_state;
 	s.getNodeLatencyRowState = function(section_id) {
 		return node_latency_row_state.get(section_id);

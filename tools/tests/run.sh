@@ -5360,6 +5360,19 @@ else
 	bad "the service-status page still mounts the score section — page will be heavy again"
 fi
 
+# ── 节点表（自建节点 / 各订阅 tab）显示「序号」列（2026-12-06 用户需求）──────
+# node.js 的 renderNodeSettings 必须调用 hp.prependIndexColumn 给节点表加序号列；
+# 且 prependIndexColumn 在空表时也要给表头补「序号」，保持列结构一致。
+NODEJS="$PKG/htdocs/luci-static/resources/view/homeproxy/node.js"
+HPJS="$PKG/htdocs/luci-static/resources/homeproxy.js"
+if grep -q 'hp.prependIndexColumn(s' "$NODEJS" \
+   && grep -q 'prependIndexColumn(section, headerLabel)' "$HPJS" \
+   && grep -q '表头行无条件补上' "$HPJS"; then
+	ok "node tables (self-built + subscription tabs) show a row-number '序号' column, empty table included"
+else
+	bad "node tables lack the 序号 (row number) column, or empty tables drop the header column"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
