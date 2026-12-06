@@ -1022,6 +1022,19 @@ case $? in
 	*)  bad "po/zh_Hans/homeproxy.po has problems"; sed 's/^/       /' "$WORK/po.out" | tail -25 ;;
 esac
 
+# po2lmo（本地/设备热更新用）：必须能把 PO 编出结构合法、索引升序、值在界内且
+# UTF-8 合法的 .lmo。正式构建走 SDK 的 po2lmo，这里守的是「本地工具与它等价」。
+# 固化了 tools/po2lmo.py 之后，凡是改了 po 又忘了设备热更的人，这条会拦住。
+if [ -f "$ROOT/tools/po2lmo.py" ]; then
+	if "$PY" "$ROOT/tools/po2lmo.py" verify "$PKG/po/zh_Hans/homeproxy.po" > "$WORK/lmo.out" 2>&1; then
+		ok "tools/po2lmo.py builds a structurally valid .lmo from the PO"; sed 's/^/       /' "$WORK/lmo.out" | tail -2
+	else
+		bad "tools/po2lmo.py produced an invalid .lmo"; sed 's/^/       /' "$WORK/lmo.out" | tail -20
+	fi
+else
+	bad "tools/po2lmo.py is missing: local/.lmo hot-updates have no reproducible builder"
+fi
+
 # ---------------------------------------------------------------- conffiles
 section "Makefile conffiles"
 awk '/^define Package\/luci-app-homeproxy\/conffiles/{on=1; next} on && /^endef/{exit} on && /^\//{print}' \
