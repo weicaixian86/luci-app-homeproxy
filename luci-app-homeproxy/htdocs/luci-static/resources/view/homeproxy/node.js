@@ -2336,25 +2336,19 @@ return view.extend({
 		o.depends({'filter_nodes': 'disabled', '!reverse': true});
 		o.rmempty = false;
 
-		/* UA 顺序探测 + 按机场记忆（2026-12-06 用户定稿）。
-		   · 探测顺序：该机场上次成功的 UA → 主 UA(user_agent) → 内置的
-		     sing-box / mihomo / Clash / v2rayN → 备 UA(backup_user_agent)
-		     → 浏览器 UA。第一个「拿到正文且能解析出节点」的成功即停，
-		     并把该 UA 记到 uci 的 ua_<grouphash>，下次优先用它。
-		   · 主 UA 仍是第二顺位（仅次于记忆），所以想让某机场固定用某个 UA，
-		     填在这里即可；备 UA 是「额外补充」，排在内置列表之后。
+		/* UA 顺序探测 + 按机场记忆（2026-12-06 用户定稿，二次定稿：单栏 UA 列表）。
+		   · 用户只填**一个** UA 列表（`;` 分隔，从左到右顺序探测），不再有
+		     「主 UA / 备 UA」两栏。
+		   · 探测顺序：该机场上次成功的 UA（记忆）排第一 → 用户列表按顺序 →
+		     浏览器 UA 兜底。第一个「拿到正文且能解析出节点」的成功即停，
+		     并把该 UA 记到 uci 的 ua_<grouphash>，下次优先用它（提高效率）。
 		   实测背景（237，2026-12-06）：LY 对 v2rayN 系 UA 返回 403，而
 		   sing-box / mihomo / Clash 都放行 —— 旧的「主 UA + 备 UA」两段式
 		   覆盖不到（备 UA 也是 v2rayN 系），整条订阅被判失败。 */
-		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent (primary)'),
-			_('Tried second, right after the User-Agent this airport last succeeded with. If it fails, the plugin automatically tries the built-in sing-box / mihomo / Clash / v2rayN agents in order, then the backup agent below, and remembers whichever one works for this airport.'));
-		o.placeholder = 'sing-box 1.14.4';
-		o.default = 'sing-box 1.14.4';
-
-		o = s.taboption('subscription', form.Value, 'backup_user_agent', _('User-Agent (backup)'),
-			_('An extra agent appended to the probe list, tried after the built-in ones. Leave the default v2rayN-style string for older airports that only accept it.'));
-		o.placeholder = 'Wget/1.21 (HomeProxy, like v2rayN)';
-		o.default = 'Wget/1.21 (HomeProxy, like v2rayN)';
+		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent'),
+			_('A list of User-Agents separated by ";", tried from left to right. The User-Agent this airport last succeeded with is tried first; if it fails, the plugin walks this list in order and remembers whichever one works.'));
+		o.placeholder = 'sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31';
+		o.default = 'sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31';
 
 		o = s.taboption('subscription', form.Flag, 'allow_insecure', _('Allow insecure'),
 			_('Allow insecure connection by default when add nodes from subscriptions.') +

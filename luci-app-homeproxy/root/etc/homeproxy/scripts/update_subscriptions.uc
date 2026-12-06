@@ -35,17 +35,10 @@ const allow_insecure = uci.get(uciconfig, ucisubscription, 'allow_insecure') || 
       filter_keywords = uci.get(uciconfig, ucisubscription, 'filter_keywords') || [],
       packet_encoding = uci.get(uciconfig, ucisubscription, 'packet_encoding') || 'xudp',
       all_subscription_urls = uci.get(uciconfig, ucisubscription, 'subscription_url') || [],
+	  /* 用户可编辑的 UA 列表（2026-12-06 二次定稿）：`;` 分隔，从左到右顺序
+	     探测。旧的「主 UA / 备 UA」两栏已取消，合并进这一个字段。默认值见
+	     下面的 DEFAULT_USER_AGENT（与 node.js 的 o.default 必须一致）。 */
 	  user_agent = uci.get(uciconfig, ucisubscription, 'user_agent'),
-	  /* 方案B（2026-12-05 用户定稿）：主备双 UA。
-	     · 主 UA = 上面 user_agent（默认 Wget/1.21 (HomeProxy)）
-	     · 备 UA = 老的 v2rayN 风格串
-	     抓取时先用主 UA；该机场返回空正文（含 403/网络瞬时失败重试后仍空）
-	     时，用备 UA 再抓一次。目的：部分机场的 Cloudflare 会把某些 UA 关键词
-	     （实测 v2rayN）判为可疑直接 403（LY 就是），而另一些老机场只认
-	     v2rayN 才下发全部节点 —— 主备两条腿走路，两边都照顾到。 */
-	  /* 备 UA（可编辑，方案B）：主 UA 抓不到正文时回退用它。默认老的 v2rayN
-	     风格串（部分只认它的老机场靠这个兜底）。用户在「订阅链接」页可改。 */
-	  backup_user_agent = uci.get(uciconfig, ucisubscription, 'backup_user_agent') || 'Wget/1.21 (HomeProxy, like v2rayN)',
 	  /* choose_subscription_body 的「JSON 节点偏少」阈值：主 UA 若是 sing-box，
 	   有的机场会直接吐 JSON，但那份可能被裁得极简（比如 1~3 个占位节点）。
 	   解析出的节点数低于此值，就补一次 ?flag=singbox 对比，取多的那份。
@@ -1951,7 +1944,7 @@ function fetch_with_ua(url, ua) {
  * 整个订阅更新脚本中断（2026-12-06 现场，日志里只剩一行报错、一条订阅都没更新）。
  * 这里先声明成变量，函数实体在下面赋值，前面的代码就能安全引用。 */
 
-/* ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿）─────────────────────────
+/* ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿，2026-12-06 二次定稿）──────
  *
  * 背景：不同机场对 UA 的挑剔程度差别很大，且会随季节/风控变化。237 实测
  * （2026-12-06，同一条 LY 订阅、同一时刻、直连）：
@@ -1961,24 +1954,23 @@ function fetch_with_ua(url, ua) {
  *     mihomo/1.18.0      → 200 (198030 bytes)
  *     sing-box/1.14.4    → 200 (198030 bytes)
  *   即：v2rayN 系 UA 被这家机场直接拒绝，而 Clash/mihomo/sing-box 都放行。
- *   旧的「主 UA + 备 UA」两段式覆盖不到这种情况 —— 备 UA 恰好也是 v2rayN 系
- *   （`Wget/1.21 (HomeProxy, like v2rayN)`），两次都 403，整条订阅被判失败。
  *
- * 新策略：按**优先级顺序**逐个 UA 试，**第一个成功（拿到正文且能解析出节点）
- * 就停**，不再往下发请求（省流量、少触发风控）。成功的 UA 记到 uci 的
- * `ua_<grouphash>` 里；下次更新这条订阅时**优先用它**，命中就直接过，
- * 失败才回到完整列表从头试。
+ * 策略：用户只填**一个可编辑的 UA 列表**（`user_agent`，`;` 分隔，从左到右
+ * 顺序探测），不再有「主 UA / 备 UA」两栏。默认值
+ *   `sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31`
+ * 就是经验排序（命中率高的在前）。
  *
- * 候选顺序（经验排序，命中率高的在前）：
- *   1. 该机场上次成功的 UA（记忆）
- *   2. 用户配置的主 UA
- *   3. sing-box —— 本插件内核就是 sing-box，拿到的是原生格式
- *   4. mihomo
- *   5. Clash
- *   6. v2rayN
- *   7. 用户配置的备 UA
- *   8. 浏览器 UA（兜底，有些机场只放行浏览器）
+ * 候选顺序：**该机场上次成功的 UA（记忆）排第一** → 用户列表按填写顺序逐个试。
+ *   命中即停，不再往下发请求（省流量、少触发风控）。成功的 UA 记到 uci 的
+ *   `ua_<grouphash>` 里；下次更新这条订阅时优先用它，命中就直接过，
+ *   失败才回到完整列表从头试。
+ *
+ * 去重：按原串（大小写敏感），空项跳过。
  */
+
+/* 界面上 `user_agent` 的默认 UA 列表（`;` 分隔）。改这里同时改 node.js 的
+ * o.default / o.placeholder，两处必须一致。 */
+const DEFAULT_USER_AGENT = 'sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31';
 function subscription_ua_option(group_hash) {
 	return 'ua_' + group_hash;
 }
@@ -1996,8 +1988,42 @@ function remember_subscription_ua(group_hash, ua) {
 	uci.set(uciconfig, ucisubscription, subscription_ua_option(group_hash), ua);
 }
 
-/* 生成候选 UA 列表：记忆优先 → 主 UA → 内置顺序 → 备 UA → 浏览器兜底。
-   去重（忽略大小写与首尾空白），空值跳过。 */
+/* 把用户填的 `user_agent`（`;` 分隔的 UA 列表）拆成数组。
+   去重按原串（大小写敏感，与 fetch 用的一致），空项跳过，保持从左到右顺序。 */
+function user_agent_list() {
+	const raw = user_agent;
+
+	if (isEmpty(raw))
+		return split(DEFAULT_USER_AGENT, ';');
+
+	const parts = split(raw, ';');
+	const ordered = [];
+	const seen = {};
+
+	for (let i = 0; i < length(parts); i++) {
+		const ua = trim(parts[i] || '');
+
+		if (!length(ua))
+			continue;
+
+		const key = ua;
+
+		if (key in seen)
+			continue;
+
+		seen[key] = true;
+		push(ordered, ua);
+	}
+
+	/* 用户把列表清空成 `;;;` 之类：退回默认，不让探测列表变成空。 */
+	if (!length(ordered))
+		return split(DEFAULT_USER_AGENT, ';');
+
+	return ordered;
+}
+
+/* 生成候选 UA 列表：记忆优先 → 用户列表（从左到右）→ 浏览器兜底。
+   去重（大小写敏感，与 fetch 用的一致），空值跳过。 */
 function subscription_ua_candidates(group_hash) {
 	const ordered = [];
 	const seen = {};
@@ -2018,44 +2044,27 @@ function subscription_ua_candidates(group_hash) {
 	};
 
 	push_ua(remembered_subscription_ua(group_hash));
-	push_ua(user_agent);
-	push_ua('sing-box/1.14.4');
-	push_ua('mihomo/1.18.0');
-	push_ua('Clash/1.18.0');
-	push_ua('v2rayN/6.31');
-	push_ua(backup_user_agent);
+
+	const list = user_agent_list();
+
+	for (let i = 0; i < length(list); i++)
+		push_ua(list[i]);
+
+	/* 浏览器 UA 作为最后兜底（有些机场只放行浏览器）。 */
 	push_ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
 	return ordered;
 }
 
-/* 方案B：主 UA 优先，失败回退备 UA（2026-12-05 用户定稿）。
-   - 先用主 UA 抓；拿到正文即返回，不再打扰备 UA（多数机场一次过）。
-   - 主 UA 返回空正文（403 / 重试后仍空）时，若备 UA 与主不同，换备 UA 再抓
-     一次；这次成功就用它的结果，并在日志里说明「主 UA 失败、已回退备 UA」，
-     方便用户知道是哪家机场需要备 UA。
-   - 两次都失败：返回主 UA 那次的结果（保留其 exitcode/stderr 供上层诊断）。 */
+/* 用指定 UA 抓一次；null/空 UA 时走默认。仅用于 `?flag=singbox` 的对比抓取
+   （choose_subscription_body），常规订阅抓取走 fetch_subscription_with_ua_probe
+   的顺序探测。 */
 function fetch_subscription(url, ua) {
 	const primary = fetch_with_ua(url, ua);
 
 	if (!isEmpty(primary?.body))
 		return primary;
 
-	if (!ua || ua === backup_user_agent)
-		return primary;
-
-	log(sprintf('主 UA 抓取失败，回退备 UA 重试：%s', url_log_label(url)));
-
-	const fallback = fetch_with_ua(url, backup_user_agent);
-
-	if (!isEmpty(fallback?.body)) {
-		log(sprintf('备 UA 抓取成功：%s（该机场不认主 UA，已用备 UA 取回节点）。', url_log_label(url)));
-		return fallback;
-	}
-
-	log(sprintf('备 UA 也失败：%s（%s）。', url_log_label(url), describe_fetch_failure(fallback)));
-
-	/* 两次都空：返回主 UA 的结果，保持原有失败诊断口径不变。 */
 	return primary;
 }
 

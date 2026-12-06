@@ -4042,8 +4042,9 @@ msgid "User"
 msgstr "用户"
 
 #: htdocs/luci-static/resources/view/homeproxy/node.js:2283
+#: htdocs/luci-static/resources/view/homeproxy/node.js:2348
 msgid "User-Agent"
-msgstr "用户代理"
+msgstr "用户代理(User-Agent)"
 
 #: htdocs/luci-static/resources/view/homeproxy/node.js:1341
 #: htdocs/luci-static/resources/view/homeproxy/server.js:211
@@ -4691,21 +4692,6 @@ msgid "When you click Save & Apply, download and install the UPX-compressed core
 msgstr "勾选后，点击「保存并应用」会自动下载并安装 UPX 压缩内核；不勾选时会改为下载并安装未压缩内核。即使当前版本已是最新也会切换。默认不勾选（使用未压缩内核）。下载或安装失败时会保留当前内核。"
 
 #: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "User-Agent (primary)"
-msgstr "主用户代理(User-Agent)"
+msgid "A list of User-Agents separated by \";\", tried from left to right. The User-Agent this airport last succeeded with is tried first; if it fails, the plugin walks this list in order and remembers whichever one works."
+msgstr "用「;」分隔的 User-Agent 列表，从左到右依次探测。该机场上次成功的 UA 会最先尝试；失败后按此列表顺序继续，并记住生效的那一个。"
 
-
-
-
-#: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "User-Agent (backup)"
-msgstr "备用户代理(User-Agent)"
-
-
-#: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "An extra agent appended to the probe list, tried after the built-in ones. Leave the default v2rayN-style string for older airports that only accept it."
-msgstr "追加到探测列表末尾的额外代理，在内置列表之后尝试。默认的 v2rayN 风格字符串用于只认它的老机场。"
-
-#: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "Tried second, right after the User-Agent this airport last succeeded with. If it fails, the plugin automatically tries the built-in sing-box / mihomo / Clash / v2rayN agents in order, then the backup agent below, and remembers whichever one works for this airport."
-msgstr "第二顺位尝试（排在该机场上次成功的 UA 之后）。若失败，插件会自动按顺序尝试内置的 sing-box / mihomo / Clash / v2rayN 用户代理，再试下方的备用代理，并记住该机场适用的那一个。"

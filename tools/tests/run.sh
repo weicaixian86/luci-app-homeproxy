@@ -5278,27 +5278,26 @@ else
 	bad "filter_sub passes full sing-box configs through unchanged: nodes keep domain_resolver:local and the core crashes with 'domain resolver not found: local'"
 fi
 
-# ── 订阅抓取：主备双 UA（2026-12-05 用户定稿） ─────────────────────────────
-# 主 UA 用 sing-box 客户端 UA（机场按正经 sing-box 客户端对待：SNY 满节点、
-# LY 不被 Cloudflare 按 UA 关键词风控误拦）；失败回退备 UA
-# Wget/1.21 (HomeProxy, like v2rayN)（个别老机场只认它）。
-if grep -q "ua = 'sing-box 1.14.4'" "$HP_UC" \
-   && grep -q "backup_user_agent = uci.get(uciconfig, ucisubscription, 'backup_user_agent')" "$SUB_UC" \
-   && grep -q 'function fetch_with_ua' "$SUB_UC" \
-   && grep -q 'fetch_with_ua(url, backup_user_agent)' "$SUB_UC"; then
-	ok "subscription fetch uses sing-box primary UA with an editable v2rayN backup fallback"
+# ── 订阅抓取：单栏 UA 列表 + 记忆优先（2026-12-06 用户二次定稿）─────────────
+# 旧的「主 UA / 备 UA」两栏已取消，合并成一个可编辑的 UA 列表（`;` 分隔），
+# 从左到右顺序探测；该机场上次成功的 UA（ua_<hash>）排第一优先。
+if grep -q "DEFAULT_USER_AGENT = 'sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31'" "$SUB_UC" \
+   && grep -q 'function user_agent_list' "$SUB_UC" \
+   && grep -q "split(raw, ';')" "$SUB_UC" \
+   && ! grep -q 'backup_user_agent' "$SUB_UC" \
+   && grep -q 'push_ua(remembered_subscription_ua(group_hash))' "$SUB_UC"; then
+	ok "subscription fetch walks a single ';'-separated UA list, remembering the airport's working UA first"
 else
-	bad "subscription fetch lost the primary/backup UA scheme (some airport will 403 or lose nodes)"
+	bad "subscription fetch is not a single ordered UA list with per-airport memory"
 fi
 
-# 主/备 UA 在界面上都必须是可编辑的 form.Value（2026-12-05 用户定稿），
-# 不能是只读展示 —— 两个都要能填。
+# UA 列表在界面上必须仍是一个可编辑的 form.Value，且不得残留备 UA 字段。
 if grep -q "form.Value, 'user_agent'" "$NODE_JS" \
-   && grep -q "form.Value, 'backup_user_agent'" "$NODE_JS" \
-   && ! grep -q "DummyValue, '_backup_user_agent'" "$NODE_JS"; then
-	ok "both primary and backup User-Agent fields are editable inputs"
+   && grep -q "o.default = 'sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31'" "$NODE_JS" \
+   && ! grep -q "backup_user_agent" "$NODE_JS"; then
+	ok "the single User-Agent list field is editable and the backup field is gone"
 else
-	bad "a User-Agent field is not editable (primary/backup must both be form.Value)"
+	bad "the User-Agent field is not a single editable list (or the backup field lingers)"
 fi
 
 # ── 订阅抓取：JSON 节点偏少时仍补 flag 探测（2026-12-05 小保护） ────────────
