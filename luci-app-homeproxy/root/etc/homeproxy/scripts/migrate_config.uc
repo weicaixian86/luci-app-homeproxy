@@ -489,10 +489,17 @@ uci.foreach(uciconfig, uciserver, (cfg) => {
    打分会让可用节点在面板上一直显示「不通」（需求书 46 条）。
    只替换「还留着旧默认值」的段，用户显式设过的地址一律不动。 */
 const old_urltest_url = 'https://www.gstatic.com/generate_204',
-      new_urltest_url = 'https://www.google.com/generate_204';
+      new_urltest_url = 'https://cp.cloudflare.com/generate_204';
+
+/* 2026-12-06 二次定稿：探测默认地址再从 google 迁到 cloudflare。
+   国内直连 google 不稳，经节点到 google 也常失败/高延迟，会把大量可用节点
+   在面板判成「超时/失败」（238 现场一整片超时，实测节点 15/15 全通）。
+   cp.cloudflare.com/generate_204 全球可达、延迟稳定。只迁移「还是旧默认
+   google」的段，用户显式设过的地址不动。 */
+const old_google_urltest_url = 'https://www.google.com/generate_204';
 
 uci.foreach(uciconfig, uciroutingnode, (cfg) => {
-	if (cfg.urltest_url === old_urltest_url)
+	if (cfg.urltest_url === old_urltest_url || cfg.urltest_url === old_google_urltest_url)
 		uci.set(uciconfig, cfg['.name'], 'urltest_url', new_urltest_url);
 
 	/* 探测间隔同理：旧默认 180 秒 → 300 秒。面板一次整批测速就有几十个

@@ -55,14 +55,22 @@ const CORE_LOG_FILE = RUN_DIR + '/sing-box-c.log';
    老战绩长期绑架。HALF_LIFE 原来只用于状态 GC，现复用为可靠性衰减常数。 */
 const HALF_LIFE = 30 * 60;
 const DELAY_FRESH = 10 * 60;
-const PROBE_TIMEOUT_MS = 4000;
+/* 全量探测每节点超时（2026-12-06 二次定稿）：150+ 节点要做「全量」一轮，单个
+   节点不能给 4s——否则最坏 150×4=600s 远超 round_deadline、大批节点被 deadline
+   截断又回到「沿用旧样本 → 看起来超时」。正常节点实测真实延迟 140~500ms，
+   2.5s 足够且零误判；真卡死的坏节点 2.5s 就判失败，代价可接受。 */
+const PROBE_TIMEOUT_MS = 2500;
 /* quick 快速检测专用超时：2s。quick 语义是「尽快发现当前节点故障」，
    而卡死的坏节点会白占满分超时。238 实测：正常节点真实延迟仅 140~480ms
    （远小于 2s，零误判）；卡住的坏节点 4s 超时白等 4 秒、双确认最坏 9 秒，
-   2s 后最坏仅 5 秒（快 44%）。全量评分仍用 4s（给慢节点留余量）。 */
+   2s 后最坏仅 5 秒（快 44%）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
-const ROUND_DEADLINE = 100;     // 单轮评分总时限（秒），超时提前收尾，避免锁长占用
-/* quick 等锁要覆盖一整轮全量评分（实测 90–105s）；等不到再放弃。
+/* 单轮评分总时限（秒）。2026-12-06 二次定稿：全量探测所有成员，一轮要做
+   150+ 次串行探测；通节点 ~0.2~0.5s、少数慢/坏节点 ~2.5s，实测一轮约
+   60~120s。放到 240s 留足余量，仍远小于 cron 间隔（30 分钟）与 quick 锁等待，
+   不会堆积。超时仍会提前收尾（group_deadline 逐组递减，保护单组不独占）。 */
+const ROUND_DEADLINE = 240;     // 单轮评分总时限（秒），超时提前收尾，避免锁长占用
+/* quick 等锁要覆盖一整轮全量评分（全量后一轮可到 ~120s）；等不到再放弃。
    等锁结束后必须复测当前节点，避免用陈旧故障记录误切。 */
 const QUICK_LOCK_WAIT = ROUND_DEADLINE + 30;
 
@@ -129,10 +137,18 @@ const RECOVER_STEPS = [5 * 60, 10 * 60, 15 * 60, 30 * 60];
 /* ① 快速检测：当前 now 节点延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR，或探测失败即判故障，触发全量评分 */
 const QUICK_FACTOR = 1.5;
 const QUICK_MIN_BAD_DELAY = 500;
-/* 与 urltest 同口径：google.com/generate_204（别用 gstatic —— 它在 china_list 里，
-   且实测有节点通 gstatic 却连不上 google.com，会选出口径上"最优"实则不通的节点，
-   237 现场：台湾高速01 gstatic 158ms 最优，google.com 却 000。 */
-const PROBE_URL_ENC = 'https%3A%2F%2Fwww.google.com%2Fgenerate_204';
+/* 探测目标 URL（2026-12-06 二次定稿）。
+   ★ 为什么不再用 google.com/generate_204：
+     国内网络直连 google 不稳定，即使节点本身通、经节点到 google 也常失败/高延迟，
+     评分器于是把大量「其实可用」的节点判成「超时/失败」——238 现场面板「全球自动」
+     一整片超时，而手工逐节点测（gstatic/cloudflare）15/15 全通。google 作为统一
+     探测口径会把「节点可用性」和「到 google 的可达性」混为一谈。
+   ★ 改用 cp.cloudflare.com/generate_204：Cloudflare 全球 Anycast CDN、国内可达、
+     不被 china_list 收编（不像 gstatic 曾被质疑），且实测 15/15 全通、延迟稳定低。
+     urltest 出站（generate_client.uc 的 provider_probe_url）的默认值也应与之同口径
+     —— 见 generate_client.uc 里对 google/gstatic 的说明；两边都在 0.4.61+ 统一到
+     cloudflare。若用户在某分组显式配了 urltest_url，仍以用户配置为准。 */
+const PROBE_URL_ENC = 'https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204';
 
 /* ===== 系统性故障退避（0.4.41，238 现场教训）=====
    238 现场（2026-11-28 20:03）：sing-box 被 OOM 杀掉 → procd 重启后出站尚未就绪
@@ -549,6 +565,66 @@ function probe_member(tag, timeout_ms) {
 	return (type(d) === 'object' && d.delay != null) ? d.delay : null;
 }
 
+/* 并发批量探测（2026-12-06 二次定稿）。
+   ★ 为什么需要：probe_member 每次 popen 一个 curl（-m 8）串行探测，「全球自动」
+   159 个节点一轮最坏 159×2.5s≈400s，远超 round_deadline → 大批节点被截断、
+   面板显示超时（237 现场）。这里一次性把所有节点并发探测，总耗时≈最慢那个
+   （约 2.5s），一轮全量秒级完成。
+   做法：① 复用一份 api config（含 secret，0600）；
+         ② 在一个 /bin/sh 里对每个节点起后台 curl，写 <idx>.out；
+         ③ wait 等全部完成；④ 读回每个 .out 解析 delay。
+   返回 { tag: delay_or_null }。nodes 是节点名数组。 */
+function batch_probe_map(nodes, timeout_ms) {
+	let result = {};
+	if (type(nodes) !== 'array' || !length(nodes))
+		return result;
+
+	const sec = api_secret();
+	const cfg = api_config(sec, null);
+	if (!cfg) {
+		/* 拿不到 api 配置：退化为逐个串行，保证功能不失效 */
+		for (let i = 0; i < length(nodes); i++)
+			result[nodes[i]] = probe_member(nodes[i], timeout_ms);
+		return result;
+	}
+
+	const tm = timeout_ms ?? PROBE_TIMEOUT_MS;
+	const dir = sprintf('%s/score_batch_%d', RUN_DIR, time());
+	system(sprintf('rm -rf %s; mkdir -p %s', shellQuote(dir), shellQuote(dir)));
+
+	/* 生成一个 shell 脚本：每个节点后台并发 curl，结果写 idx.out */
+	let script = '#!/bin/sh\n';
+	for (let i = 0; i < length(nodes); i++) {
+		const enc = uri_escape(nodes[i]);
+		const url = sprintf('http://127.0.0.1:9095/proxies/%s/delay?timeout=%d&url=%s',
+			enc, tm, PROBE_URL_ENC);
+		script += sprintf("curl -s -m %d --config %s %s -o %s/%d.out 2>/dev/null &\n",
+			int(tm / 1000) + 4, shellQuote(cfg), shellQuote(url), shellQuote(dir), i);
+	}
+	script += 'wait\n';
+	const spath = dir + '/run.sh';
+	writefile(spath, script);
+	system(sprintf('sh %s', shellQuote(spath)));
+
+	for (let i = 0; i < length(nodes); i++) {
+		let resp = '';
+		try { resp = trim(readfile(sprintf('%s/%d.out', dir, i)) || ''); } catch (e) { resp = ''; }
+		let delay = null;
+		if (!isEmpty(resp)) {
+			try {
+				const d = json(resp);
+				if (type(d) === 'object' && d.delay != null)
+					delay = d.delay;
+			} catch (e) { delay = null; }
+		}
+		result[nodes[i]] = delay;
+	}
+
+	system(sprintf('rm -rf %s', shellQuote(dir)));
+	system('rm -f ' + shellQuote(cfg));
+	return result;
+}
+
 /* 更新单个成员的 EMA 延迟基线 + 退化标记（借鉴 mihomo Smart）：
    · 成功：样本<BASE_MIN_SAMPLES 用算术平均 bootstrap，之后用 EMA（新 20%）；
      延迟 > 基线×SPIKE_FACTOR 视为 spike 不更新；单次上涨限 BASE_MAX_STEP_UP。
@@ -871,12 +947,23 @@ function run(already_locked, reuse_fresh) {
 	if (length(speed_vals) > 0)
 		log(sprintf('速度采样: %d 个节点有吞吐, P90参考=%d KB/s', length(speed_vals), int(speed_ref / 1024)));
 
-	/* 组间均分时间预算：把剩余可用时间按剩余评分组数均分，每组从
-	   当前时刻起获得自己的软性上限；前面组提前结束，后面组自动继承
-	   剩余时间。预算必须基于「当前时刻」而不是整轮起点，否则前面的
-	   组一耗时，后面组的截止时间会直接落到过去（0s / 负预算），导致
-	   该组不探测却继续用旧样本做切换判断。 */
+	/* 组间时间预算（2026-12-06 二次定稿）：原来把剩余时间按「剩余组数」均分，
+	   可各组节点数差异巨大 —— 「全球自动」一组就 159 个节点，却和只有几个节点的
+	   小组合拿一样多时间（1/N），于是大组被 deadline 截断、大量节点没测完，
+	   面板又回到「一整片超时」的观感（237 现场：全量后只有 37/159 有延迟）。
+	   改为**按成员数加权**：某组拿到的软预算 ≈ 剩余时间 × (该组成员数 / 剩余待测
+	   成员总数)。节点多的组自然分到更多时间；小组成员少、很快做完，剩余时间
+	   自动回流给后面的组。仍以 round_deadline 为硬上限。 */
 	let _groups_left = length(score_groups);
+	/* 预统计「还没轮到的组」的成员节点数之和（去重前先按组累加，够用即可） */
+	let _members_left = 0;
+	{
+		let _cnted = {};
+		for (let _g2 in score_groups) {
+			for (let _m2 in (_group_members[_g2] ?? []))
+				if (!_cnted[_m2]) { _cnted[_m2] = true; _members_left++; }
+		}
+	}
 
 	for (let tag in score_groups) {
 		_groups_left--;
@@ -884,7 +971,20 @@ function run(already_locked, reuse_fresh) {
 		if (type(score_proxy) !== 'object' || isEmpty(score_proxy.all))
 			continue;
 		const remaining_time = max(round_deadline - time(), 0);
-		const group_deadline = time() + int(remaining_time / max(_groups_left + 1, 1));
+		/* 本组独占的成员数（去重到「还没被前面组消耗」的口径太复杂，这里用
+		   本组占剩余待测的比例近似即可，偏差由 round_deadline 硬兜底）。 */
+		const this_n = length(_group_members[tag] ?? []);
+		let share;
+		if (_members_left > 0 && this_n > 0)
+			share = remaining_time * (this_n / _members_left);
+		else
+			share = remaining_time / max(_groups_left + 1, 1);
+		/* 至少给一点时间，避免比例算成 0 直接跳过整组 */
+		if (share < 5) share = 5;
+		const group_deadline = time() + int(share);
+		/* 扣掉本组已消耗的成员数，供后续组计算剩余 */
+		_members_left -= this_n;
+		if (_members_left < 0) _members_left = 0;
 		/* 组级锁：另一进程正在评同一组则跳过本组（不阻塞其它组）。
 		   总时限到了也停止进入新组，尽快收尾释放全局锁。 */
 		const glock = group_lock_acquire(tag);
@@ -912,12 +1012,15 @@ function run(already_locked, reuse_fresh) {
 			if ((biz_fail_global[_m] ?? 0) > 0) { _bt += biz_fail_global[_m]; _bn++; }
 		if (_bt > 0)
 			log(sprintf('业务失败观测[%s]：日志尾 %d 条点名本组节点(%d 个)', tag, _bt, _bn));
-		/* 探测预算：原来 sqrt(n)+1（82 → 10）太小，每轮只测 10 个、其余用
-		   十几分钟前的旧样本，导致「98 分现任 vs 99 分挑战者」这种接近的候选
-		   分数在轮间反复翻转、now 抖动。实测完整一轮仅 6 秒，扩预算代价很小。
-		   现改为 ~2*sqrt(n)+6 且至少 20、至多全量（82 → 22）。 */
-		let budget = int(sqrt(n)) * 2 + 6;
-		if (budget < 20 && n > 20) budget = 20;
+		/* 探测预算（2026-12-06 二次定稿）：改为**全量**——每轮把所有成员都测一遍。
+		   原 ~2*sqrt(n)+6 且至少 20（150 → 约 30）：每轮只测约 30 个，其余沿用
+		   十几分钟前的旧样本，面板上大量节点直到轮次很久才被刷新、看起来像
+		   「超时/失败」（238 现场：节点实测 15/15 全通，面板却一整片超时）。
+		   全量的代价是单轮变长，用三处配合控制：① 每节点超时降到
+		   FULL_PROBE_TIMEOUT_MS（2.5s，正常节点实测 140~500ms 足够）；②
+		   round_deadline 放宽；③ group_deadline 仍是硬保护，真跑不完按 deadline
+		   收尾（沿用旧样本），不会无限拖。 */
+		let budget = n;
 		if (budget > n) budget = n;
 		let probe_count = 0;
 
@@ -979,6 +1082,11 @@ function run(already_locked, reuse_fresh) {
 		if (length(probe_list) > budget)
 			probe_list = slice(probe_list, 0, budget);
 
+		/* 并发预探测（2026-12-06 二次定稿）：把本轮要测的 probe_list 一次性
+		   并发探完（秒级），循环里只查缓存。原来逐个串行 probe_member，
+		   159 节点要几分钟、被 deadline 截断——面板大片超时。 */
+		const batch = batch_probe_map(probe_list, PROBE_TIMEOUT_MS);
+
 		let best_tag = '', best_score = 9999;
 		for (let m in members) {
 			let st = state.members?.[m] ?? null;
@@ -989,7 +1097,7 @@ function run(already_locked, reuse_fresh) {
 			    (~index(probe_list, m) && probe_count < budget) &&
 			    time() < group_deadline) {
 				probe_count++;
-				const delay = probe_member(m);
+				const delay = batch[m] ?? null;
 				const success = (delay != null);
 				if (!st) st = { ok_cnt: 0, fail_cnt: 0 };
 				st.delay = delay;
@@ -1181,22 +1289,30 @@ function quick_check() {
 	}
 
 	/* 阶段 1：对去重后的节点各探一次（QUICK 用 2s 超时）。缓存 delay 供各组分摊。
-	   探测失败做二次确认（sleep 1 再探），两次都失败才算该节点故障。 */
+	   探测失败做二次确认（sleep 1 再探），两次都失败才算该节点故障。
+	   2026-12-06：改用并发批量探测（batch_probe_map），把「首轮探测」和
+	   「需二次确认的节点」各并发跑一批，替代逐个串行的 probe_member。 */
 	let node_delay = {};         /* node -> delay 或 null(故障) */
+	const first_batch = batch_probe_map(uniq_nodes, QUICK_PROBE_TIMEOUT_MS);
+	let recheck = [];            /* 需要二次确认的节点 */
 	for (let node in uniq_nodes) {
-		let delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
+		let delay = first_batch[node] ?? null;
 		if (delay == null) {
-			/* 单次失败做二次确认，过滤瞬时抖动。两测皆失败才算真故障。 */
-			system('sleep 1');
-			delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
+			push(recheck, node);
 		} else {
 			const st = state.members?.[node] ?? null;
-			if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR) {
-				system('sleep 1');
-				delay = probe_member(node, QUICK_PROBE_TIMEOUT_MS);
-			}
+			if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR)
+				push(recheck, node);
 		}
-		node_delay[node] = delay;   /* null 表示确认故障 */
+		node_delay[node] = delay;
+	}
+	/* 二次确认：所有需复测节点并发再探一次（不再逐个 sleep 1，省时且行为一致：
+	   两次都失败才算真故障）。 */
+	if (length(recheck)) {
+		system('sleep 1');
+		const second_batch = batch_probe_map(recheck, QUICK_PROBE_TIMEOUT_MS);
+		for (let node in recheck)
+			node_delay[node] = second_batch[node] ?? null;
 	}
 
 	/* 阶段 2：按组判定。故障 = 探测确认失败(null)，或延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR。 */

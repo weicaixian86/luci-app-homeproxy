@@ -1187,9 +1187,11 @@ function provider_content_has_nodes(path) {
 	return false;
 }
 
-/* 全局面板测速地址：取第一个配了 urltest_url 的分组，兜底 google
-   generate_204（与 urltest 出站的默认值保持同一口径，别用 gstatic ——
-   它在 china_list 里且实测会把可用节点判成不可用）。 */
+/* 全局面板测速地址：取第一个配了 urltest_url 的分组，兜底 cp.cloudflare.com
+   generate_204（2026-12-06 统一口径）。默认不再用 google.com —— 国内直连
+   google 不稳，即使节点通、经节点到 google 也常失败/高延迟，会把可用节点判
+   成不可用；cloudflare 全球 CDN、国内可达、延迟稳定。此值同时用于 provider
+   的 health_check.url 与 urltest 出站，和 score_nodes.uc 的 PROBE_URL_ENC 对齐。 */
 function provider_probe_url() {
 	let url = null;
 	uci.foreach(uciconfig, uciroutingsetting, (cfg) => {
@@ -1199,7 +1201,7 @@ function provider_probe_url() {
 		if (!isEmpty(candidate))
 			url = candidate;
 	});
-	return url ?? 'https://www.google.com/generate_204';
+	return url ?? 'https://cp.cloudflare.com/generate_204';
 }
 
 /* 从 uci 节点反向合成某机场的 provider 种子（2026-12-06）。
@@ -2042,10 +2044,10 @@ if (!isEmpty(main_node)) {
 				/* 没配 urltest_url（老配置/手工建的段）时显式写成 google 的
 				   generate_204，而不是留 null 让内核用自己的默认值：两边默认值
 				   一旦分岔，同一个组的打分口径就变了，日志里还看不出来。
-				   ⚠️ 别改回 `www.gstatic.com` —— 它在本项目 china_list（直连域名）
-				   里，且实测有节点通 google 却对 gstatic 失败/超时，会把可用节点
-				   判成不可用（0.2.9 现场）。 */
-				url: length(cfg.urltest_url ?? '') ? cfg.urltest_url : 'https://www.google.com/generate_204',
+				   2026-12-06 二次定稿：默认改用 cp.cloudflare.com/generate_204
+				   （全球 CDN、国内可达、延迟稳定）。别改回 www.gstatic.com
+				   （在 china_list 里）或 www.google.com（国内直连不稳）。 */
+				url: length(cfg.urltest_url ?? '') ? cfg.urltest_url : 'https://cp.cloudflare.com/generate_204',
 				interval: strToTime(cfg.urltest_interval),
 				tolerance: strToInt(cfg.urltest_tolerance),
 				idle_timeout: strToTime(cfg.urltest_idle_timeout),

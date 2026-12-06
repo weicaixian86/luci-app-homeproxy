@@ -333,21 +333,22 @@ fi
 # https://www.gstatic.com/generate_204，而 www.gstatic.com 恰好在本项目的
 # china_list（直连域名表）里，且实测有节点能通 google.com/generate_204 却
 # 对 gstatic 失败/超时 —— 这些节点在面板上就一直显示「不通」，用户以为
-# 节点坏了（0.2.9 现场）。默认改成 google 的 generate_204，并让生成器在
+# 节点坏了（0.2.9 现场）。2026-12-06 二次定稿：默认改成 cp.cloudflare.com 的
+# generate_204（google 国内直连不稳，会把可用节点判成超时），并让生成器在
 # 段里没有 urltest_url 时也显式写这一条，避免内核默认值与 UI 默认值分岔。
 section "urltest probe URL default"
 
 CLIENT_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/client.js"
 GEN_UC="$PKG/root/etc/homeproxy/scripts/generate_client.uc"
 
-if grep -q "so.default = 'https://www.google.com/generate_204'" "$CLIENT_JS" \
-   && grep -q "so.placeholder = 'https://www.google.com/generate_204'" "$CLIENT_JS"; then
-	ok "the Test URL field defaults to www.google.com/generate_204"
+if grep -q "so.default = 'https://cp.cloudflare.com/generate_204'" "$CLIENT_JS" \
+   && grep -q "so.placeholder = 'https://cp.cloudflare.com/generate_204'" "$CLIENT_JS"; then
+	ok "the Test URL field defaults to cp.cloudflare.com/generate_204"
 else
-	bad "the Test URL field still defaults to gstatic: nodes that fail it look dead in the panel"
+	bad "the Test URL field does not default to the stable cloudflare probe URL"
 fi
 
-if grep -q "length(cfg.urltest_url ?? '') ? cfg.urltest_url : 'https://www.google.com/generate_204'" "$GEN_UC"; then
+if grep -q "length(cfg.urltest_url ?? '') ? cfg.urltest_url : 'https://cp.cloudflare.com/generate_204'" "$GEN_UC"; then
 	ok "generate_client falls back to the same URL when a group has no urltest_url"
 else
 	bad "a group without urltest_url silently inherits the core default, so the two defaults can drift apart"
@@ -357,6 +358,25 @@ if grep -q 'https://www.gstatic.com/generate_204' "$CLIENT_JS" "$GEN_UC"; then
 	bad "gstatic is back as the urltest URL (it is in china_list and misjudges nodes)"
 else
 	ok "no gstatic URL left in the urltest defaults"
+fi
+
+# score_nodes.uc 的探测目标必须与上面同口径（cloudflare），不能再是 google/gstatic，
+# 否则面板评分与 urltest 出站两套口径会把同一节点判出不同结果。
+SCORE_UC="$PKG/root/etc/homeproxy/scripts/score_nodes.uc"
+if grep -q "PROBE_URL_ENC = 'https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204'" "$SCORE_UC" \
+   && ! grep -q "PROBE_URL_ENC = 'https%3A%2F%2Fwww.google.com" "$SCORE_UC"; then
+	ok "score_nodes probes cp.cloudflare.com/generate_204 (same as urltest)"
+else
+	bad "score_nodes probe URL drifted from the urltest default (google/gstatic misjudges available nodes)"
+fi
+
+# 全量探测：budget 必须 = n（全量），不能再用 2*sqrt(n)+6 只测子集，否则面板
+# 大量节点沿用旧样本、看起来像「超时/失败」。
+if grep -q 'let budget = n;' "$SCORE_UC" \
+   && ! grep -q 'int(sqrt(n)) \* 2 + 6' "$SCORE_UC"; then
+	ok "score_nodes probes every member each round (full budget, no stale-sample gaps)"
+else
+	bad "score_nodes still probes only a subset: most nodes keep stale samples and look dead"
 fi
 
 # 改默认值只对「新建的段」生效 —— 老配置升级后仍是 gstatic/180，等于修复
