@@ -625,7 +625,12 @@ core_variant_wanted() {
 # 手工替换后的二进制不一致。grep -q 命中即停，29MB 内核在设备上开销很小。
 core_installed_variant() {
 	[ -x "$CORE_BIN" ] || return 1
-	if LC_ALL=C grep -q 'UPX!' "$CORE_BIN" 2>/dev/null; then
+	# UPX 压缩过的 ELF 会在文件头附近留下 "UPX!" 标记。只读前 512KB 判断即可，
+	# 切勿 grep 整个二进制：sing-box 解压后 ~87MB，全文件扫描在冷缓存 / 低内存
+	# 设备上要 6 秒以上——这会让 singbox_core_status（内核管理）卡到 5~6 秒，
+	# 进而拖住整个「服务状态」页（2026-12-06 用户反馈：内核管理一直「加载中」、
+	# 切选项卡卡顿）。head -c 512K 只读首块，恒定 ~0ms。
+	if head -c 524288 "$CORE_BIN" 2>/dev/null | LC_ALL=C grep -q 'UPX!' 2>/dev/null; then
 		printf '%s\n' "upx"
 	else
 		printf '%s\n' "normal"
