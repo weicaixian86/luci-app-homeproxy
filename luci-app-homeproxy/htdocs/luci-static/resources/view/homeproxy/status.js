@@ -981,13 +981,10 @@ return view.extend({
 	};
 
 
-		/* 综合评分：只展示 node=='score' 的组，每组独立排行（手动选择 /
-		   延时最低不参与）。无评分组时整个区块仍显示一句提示。 */
-		s = m.section(form.NamedSection, 'config', 'homeproxy', _('Comprehensive score'));
-		s.anonymous = true;
-		o = s.option(form.DummyValue, '_score_status');
-		o.rawhtml = true;
-		o.render = renderScoreCards;
+		/* 综合评分卡片已拆到独立的「评分数据」一级选项卡（score.js，
+		   2026-12-06）。本页不再渲染评分表，服务状态页更轻、进出不再被
+		   大量评分 DOM/请求拖慢。renderScoreCards() 保留在本文件仅供历史
+		   参考已无调用，实际渲染在 score.js。 */
 
 	return m.render();
 	},

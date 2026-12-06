@@ -41,6 +41,14 @@
 			"path": "homeproxy/configfile"
 		}
 	},
+	"admin/services/homeproxy/score": {
+		"title": "Score Data",
+		"order": 28,
+		"action": {
+			"type": "view",
+			"path": "homeproxy/score"
+		}
+	},
 	"admin/services/homeproxy/status": {
 		"title": "Service Status",
 		"order": 30,

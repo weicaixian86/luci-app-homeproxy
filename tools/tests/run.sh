@@ -5327,6 +5327,38 @@ else
 	bad "table row action buttons have no focus ring: keyboard users lose track of focus"
 fi
 
+# ── 评分数据拆成独立一级选项卡（2026-12-06）────────────────────────────────
+# 服务状态页原本一次性装载评分卡片 + 连接检查 + 资源版本 + 内核状态，并发请求多、
+# DOM 重，进出该页时切换一级选项卡卡顿。把评分卡片拆到独立页 score.js（菜单项在
+# 服务状态之前，order 28 < 30），服务状态页不再挂 renderScoreCards。
+SCOREJS="$PKG/htdocs/luci-static/resources/view/homeproxy/score.js"
+MENU="$PKG/root/usr/share/luci/menu.d/luci-app-homeproxy.json"
+STATUSJS="$PKG/htdocs/luci-static/resources/view/homeproxy/status.js"
+if [ -f "$SCOREJS" ] \
+   && grep -q 'function renderScoreCards' "$SCOREJS" \
+   && grep -q 'return container;' "$SCOREJS" \
+   && grep -q 'homeproxy/score' "$MENU"; then
+	ok "score cards live on their own 'Score Data' page (score.js), rendered asynchronously"
+else
+	bad "score cards were not split into a dedicated score page (or it is missing the async container)"
+fi
+
+# 菜单里 score 必须排在 status 之前（用户要求：服务状态前面新增评分数据）。
+SCORE_ORDER=$(grep -A3 'homeproxy/score"' "$MENU" | grep -o '"order": *[0-9]*' | grep -o '[0-9]*' | head -1)
+STATUS_ORDER=$(grep -A3 'homeproxy/status"' "$MENU" | grep -o '"order": *[0-9]*' | grep -o '[0-9]*' | head -1)
+if [ -n "$SCORE_ORDER" ] && [ -n "$STATUS_ORDER" ] && [ "$SCORE_ORDER" -lt "$STATUS_ORDER" ]; then
+	ok "the Score Data tab is ordered before Service Status ($SCORE_ORDER < $STATUS_ORDER)"
+else
+	bad "the Score Data tab is not ordered before Service Status (got score=$SCORE_ORDER status=$STATUS_ORDER)"
+fi
+
+# 服务状态页不得再挂评分 section（否则又变重、卡顿回归）。
+if ! grep -q "_score_status" "$STATUSJS" \
+   && ! grep -q 'o.render = renderScoreCards' "$STATUSJS"; then
+	ok "the service-status page no longer mounts the score section (kept light)"
+else
+	bad "the service-status page still mounts the score section — page will be heavy again"
+fi
 
 
 # ----------------------------------------------------------------- summary

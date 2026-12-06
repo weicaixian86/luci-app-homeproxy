@@ -3072,6 +3072,9 @@ msgstr "服务器设置"
 msgid "Service Status"
 msgstr "服务状态"
 
+msgid "Score Data"
+msgstr "评分数据"
+
 #: htdocs/luci-static/resources/view/homeproxy/client.js:1343
 #: htdocs/luci-static/resources/view/homeproxy/client.js:1363
 msgid "Service is not running or this policy group is disabled."
