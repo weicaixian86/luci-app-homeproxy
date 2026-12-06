@@ -4703,9 +4703,9 @@ msgstr "备用户代理(User-Agent)"
 
 
 #: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "Used only when the primary User-Agent returns nothing. Defaults to the v2rayN-style string that some older airports still require."
-msgstr "仅当主用户代理拉取不到内容时才使用。默认为部分老机场仍要求的 v2rayN 风格字符串。"
+msgid "An extra agent appended to the probe list, tried after the built-in ones. Leave the default v2rayN-style string for older airports that only accept it."
+msgstr "追加到探测列表末尾的额外代理，在内置列表之后尝试。默认的 v2rayN 风格字符串用于只认它的老机场。"
 
 #: htdocs/luci-static/resources/view/homeproxy/node.js
-msgid "Fetched with this User-Agent first. If a subscription returns nothing (e.g. HTTP 403 from Cloudflare due to UA filtering), it retries once with the backup User-Agent below."
-msgstr "优先用此用户代理(User-Agent)拉取；若某订阅返回空（例如被 Cloudflare 按 UA 风控返回 HTTP 403），会自动改用下方的备用户代理再试一次。"
+msgid "Tried second, right after the User-Agent this airport last succeeded with. If it fails, the plugin automatically tries the built-in sing-box / mihomo / Clash / v2rayN agents in order, then the backup agent below, and remembers whichever one works for this airport."
+msgstr "第二顺位尝试（排在该机场上次成功的 UA 之后）。若失败，插件会自动按顺序尝试内置的 sing-box / mihomo / Clash / v2rayN 用户代理，再试下方的备用代理，并记住该机场适用的那一个。"

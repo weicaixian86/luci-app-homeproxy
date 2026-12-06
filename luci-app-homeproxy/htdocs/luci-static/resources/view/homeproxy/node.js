@@ -2336,19 +2336,23 @@ return view.extend({
 		o.depends({'filter_nodes': 'disabled', '!reverse': true});
 		o.rmempty = false;
 
-		/* 方案B：主/备双 UA，均可编辑。
-		   · 主 UA = user_agent，默认 sing-box 客户端 UA（实测 6 家机场全过：
-		     SNY 拿满节点、LY 不被 Cloudflare 按 UA 风控误拦）。
-		   · 备 UA = backup_user_agent，仅当主 UA 拉不到正文时回退用它；
-		     默认老的 v2rayN 风格串（少数只认它的老机场兜底）。
-		   两个都可编辑，用户按需调整。 */
+		/* UA 顺序探测 + 按机场记忆（2026-12-06 用户定稿）。
+		   · 探测顺序：该机场上次成功的 UA → 主 UA(user_agent) → 内置的
+		     sing-box / mihomo / Clash / v2rayN → 备 UA(backup_user_agent)
+		     → 浏览器 UA。第一个「拿到正文且能解析出节点」的成功即停，
+		     并把该 UA 记到 uci 的 ua_<grouphash>，下次优先用它。
+		   · 主 UA 仍是第二顺位（仅次于记忆），所以想让某机场固定用某个 UA，
+		     填在这里即可；备 UA 是「额外补充」，排在内置列表之后。
+		   实测背景（237，2026-12-06）：LY 对 v2rayN 系 UA 返回 403，而
+		   sing-box / mihomo / Clash 都放行 —— 旧的「主 UA + 备 UA」两段式
+		   覆盖不到（备 UA 也是 v2rayN 系），整条订阅被判失败。 */
 		o = s.taboption('subscription', form.Value, 'user_agent', _('User-Agent (primary)'),
-			_('Fetched with this User-Agent first. If a subscription returns nothing (e.g. HTTP 403 from Cloudflare due to UA filtering), it retries once with the backup User-Agent below.'));
+			_('Tried second, right after the User-Agent this airport last succeeded with. If it fails, the plugin automatically tries the built-in sing-box / mihomo / Clash / v2rayN agents in order, then the backup agent below, and remembers whichever one works for this airport.'));
 		o.placeholder = 'sing-box 1.14.4';
 		o.default = 'sing-box 1.14.4';
 
 		o = s.taboption('subscription', form.Value, 'backup_user_agent', _('User-Agent (backup)'),
-			_('Used only when the primary User-Agent returns nothing. Defaults to the v2rayN-style string that some older airports still require.'));
+			_('An extra agent appended to the probe list, tried after the built-in ones. Leave the default v2rayN-style string for older airports that only accept it.'));
 		o.placeholder = 'Wget/1.21 (HomeProxy, like v2rayN)';
 		o.default = 'Wget/1.21 (HomeProxy, like v2rayN)';
 

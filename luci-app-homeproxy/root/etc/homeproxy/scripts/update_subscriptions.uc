@@ -784,7 +784,10 @@ function cleanup_subscription_info() {
 		active_options[subscription_info_option(url)] = true;
 
 	const subscription = uci.get_all(uciconfig, ucisubscription) || {};
-	for (let option in keys(subscription))
+	/* ucode 的 for-in 直接遍历键名；套 keys() 会抛
+	   `Type error: left-hand side is not a function`，让整个清理静默失效
+	   （2026-12-06 发现：这里和 UA 清理两处都有这个写法）。 */
+	for (let option in subscription)
 		if (match(option, /^subinfo_/) && !active_options[option])
 			uci.delete(uciconfig, ucisubscription, option);
 }
@@ -2142,8 +2145,34 @@ function detect_subscription_format(body) {
 			try { parsed = json(s); } catch (e) { parsed = null; }
 
 			if (type(parsed) === 'object') {
-				if (type(parsed.outbounds) === 'array')
-					return { format: 'sing-box', nodes: length(parsed.outbounds) };
+				if (type(parsed.outbounds) === 'array') {
+					/* ⚠️ 不能只看「有 outbounds 数组」就认成 sing-box：
+					   V2Ray/Xray 客户端配置同样有 outbounds，但条目用的是
+					   `protocol`（+ settings/vnext 嵌套），而 sing-box 用
+					   `type`（+ 扁平字段）。前者内核解析不了，误判成可用会
+					   把垃圾正文写进 provider 种子、内核启动即 FATAL。
+					   判据：outbounds 里至少有一条带 `type` 才算 sing-box；
+					   全是 `protocol` 则明确判为不支持的 v2ray 配置。 */
+					let typed = 0, protocolled = 0;
+
+					for (let ob in parsed.outbounds) {
+						if (type(ob) !== 'object')
+							continue;
+						if (length(ob.type))
+							typed++;
+						if (length(ob.protocol))
+							protocolled++;
+					}
+
+					if (typed > 0)
+						return { format: 'sing-box', nodes: length(parsed.outbounds) };
+
+					if (protocolled > 0)
+						return { format: 'v2ray-config', nodes: 0, unusable: true };
+
+					/* 空 outbounds 或字段都不认识：当作空壳，不可用。 */
+					return { format: 'sing-box(no-node)', nodes: 0, unusable: true };
+				}
 				if (type(parsed.proxies) === 'array')
 					return { format: 'clash-json', nodes: length(parsed.proxies) };
 				if (type(parsed.servers) === 'array')
@@ -2201,11 +2230,23 @@ function detect_subscription_format(body) {
 	if (viaBase64 != null && viaBase64.nodes > 0)
 		return { format: 'base64-' + viaBase64.format, ok: true, nodes: viaBase64.nodes };
 
-	/* 认得格式但一个节点都没有（空壳配置）：也算不可用。 */
+	/* 认得格式但一个节点都没有（空壳配置 / v2ray 客户端配置）：也算不可用。
+	   classify() 对这类内容已经标了 unusable 或带了 '(no-node)' 后缀，
+	   这里不重复追加。 */
+	const with_no_node = function(info) {
+		const fmt = info.format || 'unknown';
+
+		if (info.unusable || match(fmt, /\(no-node\)$/))
+			return { format: fmt, ok: false, nodes: 0 };
+
+		return { format: fmt + '(no-node)', ok: false, nodes: 0 };
+	};
+
 	if (direct != null)
-		return { format: direct.format + '(no-node)', ok: false, nodes: 0 };
+		return with_no_node(direct);
 	if (viaBase64 != null)
-		return { format: 'base64-' + viaBase64.format + '(no-node)', ok: false, nodes: 0 };
+		return with_no_node({ format: 'base64-' + viaBase64.format,
+			unusable: viaBase64.unusable, nodes: 0 });
 
 	return { format: 'unknown', ok: false, nodes: 0 };
 }
@@ -2989,6 +3030,45 @@ function main() {
 		if (length(keys(new_subscription_hashes)))
 			uci.set(uciconfig, ucisubscription, subscription_hash_map_option(),
 				sprintf('%.J', new_subscription_hashes));
+
+		/* 清掉「订阅 URL 已不存在」的 UA 记忆项（ua_<hash>）。
+		   用户换过 URL（换 token / 换域名）后，旧 hash 的 ua_ 记录会一直留在
+		   uci 里；改几次 URL 就攒几条，越积越多且永远不会再被用到。
+		   只保留当前 subscription_url 列表算出来的 hash 对应的记录。 */
+		const live_hashes = {};
+
+		for (let u in all_subscription_urls)
+			live_hashes[md5(replace(u, /#.*$/, ''))] = true;
+
+		const stale_ua = [];
+		const subcfg = uci.get_all(uciconfig, ucisubscription) || {};
+
+		/* ⚠️ ucode 的 `for (let k in obj)` 直接遍历键名，不要再套 keys() ——
+		   写成 `for (let k in keys(subcfg))` 会抛
+		     Type error: left-hand side is not a function
+		   （2026-12-06 现场：整段清理被 catch 吞掉，只剩一行 Failed to sync）。 */
+		for (let key in subcfg) {
+			if (!match(key, /^ua_[0-9a-f]+$/))
+				continue;
+			const hash = substr(key, 3);
+
+			if (!(hash in live_hashes))
+				push(stale_ua, key);
+		}
+
+		if (length(stale_ua))
+			log(sprintf('Found %d stale User-Agent memor(ies) to drop: %s',
+				length(stale_ua), join(' ', map(stale_ua, (k) => substr(k, 3, 8)))));
+
+		for (let key in stale_ua) {
+			/* ⚠️ ucode 的 uci 游标**没有 unset() 方法**，只有 delete()。
+			   写成 uci.unset(...) 会抛 `left-hand side is not a function`，
+			   整段清理被外层 catch 吞掉、只留下一条 Failed to sync
+			   （2026-12-06 现场：Found 1 stale 打出来了，但记录没删掉）。 */
+			uci.delete(uciconfig, ucisubscription, key);
+			log(sprintf('Dropped stale User-Agent memory for a subscription URL that no longer exists (%s).',
+				substr(key, 3, 8)));
+		}
 	} catch (e) {
 		log(sprintf('Failed to sync policy-group subscription hashes: %s', trim(sprintf('%s', e))));
 	}

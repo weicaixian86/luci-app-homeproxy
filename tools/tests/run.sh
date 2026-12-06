@@ -5447,6 +5447,34 @@ else
 	bad "detect_subscription_format is declared after fetch_subscription_with_ua_probe — ucode will throw at runtime"
 fi
 
+# v2ray/Xray 客户端配置同样有 outbounds，但条目用 protocol（+settings/vnext 嵌套），
+# sing-box 用 type。只看「有 outbounds 数组」会把 v2ray 配置误判成可用，把内核
+# 解析不了的内容写进 provider 种子 → 内核启动即 FATAL。
+if grep -q "format: 'v2ray-config'" "$USUB" \
+   && grep -q 'protocolled' "$USUB" \
+   && grep -q 'if (typed > 0)' "$USUB"; then
+	ok "v2ray/Xray client configs (outbounds use 'protocol') are rejected instead of being taken for sing-box"
+else
+	bad "v2ray client configs would pass the sing-box check and poison the provider seed"
+fi
+
+# uci 游标只有 delete()，没有 unset()；写 uci.unset 会抛 left-hand side is not
+# a function，被外层 catch 吞掉后清理静默失效（2026-12-06 现场）。
+# 只看真正的调用（行首非注释、非说明文字里的提及）。
+if grep -nE '^[[:space:]]*uci\.unset\(' "$USUB" >/dev/null 2>&1; then
+	bad "code calls uci.unset(), which does not exist — cleanup will throw and be silently swallowed"
+else
+	ok "no uci.unset() calls (the uci cursor only exposes delete())"
+fi
+
+# 换过订阅 URL 后，旧 hash 的 ua_<hash> 记忆项应被清掉，否则 uci 里越攒越多。
+if grep -q 'Dropped stale User-Agent memory' "$USUB" \
+   && grep -q 'live_hashes' "$USUB"; then
+	ok "User-Agent memory for subscription URLs that no longer exist is dropped"
+else
+	bad "stale ua_<hash> entries are never cleaned up"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
