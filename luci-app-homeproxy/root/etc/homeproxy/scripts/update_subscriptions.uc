@@ -2094,6 +2094,240 @@ function provider_seed_info_line(info) {
 	return length(parts) ? join(';', parts) : null;
 }
 
+/* ── 订阅 URL 变更时同步策略组引用（2026-12-06）─────────────────────────────
+ *
+ * 背景：grouphash = md5(订阅 URL)。用户改了 URL（换 token / 加参数 / 换域名）
+ * 之后 hash 就变了，而策略组的 subscription_groups 里存的是**旧 hash**：
+ *   · 旧 hash 的节点本轮变成孤儿被删除；
+ *   · 新 hash 的节点虽然拉到了，却没有任何策略组引用它；
+ *   · generate_client.uc 的 collect_group_nodes 只收「被策略组引用的 hash」下的
+ *     节点 → 这个机场的节点**全部不进配置**，面板上整个机场消失。
+ * 237 现场（2026-12-06）：LY 改 URL 后 47 个节点全部消失，正是这条链路。
+ *
+ * ⚠️ 关键：不能「本轮开头快照一次、结尾再快照一次」来比对 —— 用户是先在
+ * LuCI 里改好 URL 再点更新的，脚本跑起来时 uci 里已经是新 URL，两次快照
+ * 完全一样，永远发现不了变化（第一版就栽在这里，237 实测同步日志一行都没有）。
+ *
+ * 所以把「上一次成功更新时的 机场名→hash」持久化到 uci 的
+ * `subscription_hash_map` 选项里，本轮拿它当「旧值」：
+ *   prev_map[名字] = 上次的 hash，cur_map[名字] = 本轮的 hash
+ * 两者不同且都非空 → 该机场改过 URL → 把策略组里的 prev 换成 cur。
+ * 全部只在内存里算完，最后随主流程一次 uci.commit。 */
+function subscription_hash_map_option() {
+	return 'subscription_hash_map';
+}
+
+/* 从当前 uci 的 subscription_url / subscription_name 算出 { 机场名: hash }。 */
+function current_subscription_hash_map() {
+	const names = normalize_list(uci.get(uciconfig, ucisubscription, 'subscription_name')) || [];
+	const urls = normalize_list(uci.get(uciconfig, ucisubscription, 'subscription_url')) || [];
+	const map = {};
+
+	for (let i = 0; i < length(urls); i++) {
+		const clean = replace(urls[i] || '', /#.*$/, '');
+		if (isEmpty(clean))
+			continue;
+		const name = trim(names[i] || '');
+		if (isEmpty(name))
+			continue;
+		map[name] = md5(clean);
+	}
+
+	return map;
+}
+
+/* 读上一轮存下的 { 机场名: hash }；没有/坏了就返回空对象。 */
+function previous_subscription_hash_map() {
+	const raw = uci.get(uciconfig, ucisubscription, subscription_hash_map_option());
+
+	if (isEmpty(raw))
+		return {};
+
+	try {
+		const parsed = json(raw);
+
+		if (type(parsed) === 'object')
+			return parsed;
+	} catch (e) {}
+
+	return {};
+}
+
+/* 把策略组里「指向 old_map 中某个机场旧 hash」的引用，换成 new_map 里同名机场
+   的新 hash。返回替换次数（0 表示无需改动）。 */
+function sync_group_hashes(old_map, new_map) {
+	let changed = 0;
+
+	uci.foreach(uciconfig, 'routing_node', (cfg) => {
+		const groups = uci.get(uciconfig, cfg['.name'], 'subscription_groups');
+		if (type(groups) !== 'array' || !length(groups))
+			return null;
+
+		let dirty = false;
+		const next = [];
+
+		for (let h in groups) {
+			let replaced = null;
+
+			/* 这个 hash 是不是某个机场「改 URL 前」的旧值？ */
+			for (let name in old_map) {
+				if (old_map[name] !== h)
+					continue;
+				const fresh = new_map[name];
+				/* 新旧相同（URL 没变）或新值缺失（该机场本轮被删了）→ 不动 */
+				if (isEmpty(fresh) || fresh === h)
+					break;
+				replaced = fresh;
+				break;
+			}
+
+			if (replaced === null) {
+				push(next, h);
+				continue;
+			}
+
+			/* 去重：新 hash 可能已经在列表里（用户手动加过） */
+			if (!~index(next, replaced))
+				push(next, replaced);
+			dirty = true;
+			changed++;
+			log(sprintf('Subscription URL changed: group %s now uses %s instead of %s.',
+				cfg.label || cfg['.name'], substr(replaced, 0, 8), substr(h, 0, 8)));
+		}
+
+		if (dirty)
+			uci.set(uciconfig, cfg['.name'], 'subscription_groups', next);
+
+		return null;
+	});
+
+	return changed;
+}
+
+/* ── 订阅正文格式自动识别与规范化（2026-12-06）───────────────────────────────
+ *
+ * 需求：用户只会复制粘贴订阅链接，分不清机场返回的是什么格式。插件必须自己
+ * 认出来并转成 sing-box 能吃的形态，而不是把原始正文直接丢给内核。
+ *
+ * 实测（237，sing-box 1.14.4-reF1nd）内核 provider 能吃这些：
+ *   · sing-box JSON         {"outbounds":[...]}              ✅
+ *   · Clash/mihomo JSON     {"proxies":[...]}                ✅（内核认 proxies）
+ *   · Clash/mihomo YAML     明文 `port: 7890 / proxies:`      ✅
+ *   · base64 包裹的上面任一种                                  ✅
+ *   · base64 节点列表       `dmxlc3M6Ly8...`（解出 vless://…） ✅
+ *   · SIP008 JSON           {"servers":[...]}                 ✅
+ *
+ * 所以「识别」不是为了挑格式，而是为了**挡住内核解析不了的东西**：
+ *   · 机场风控/维护时返回的 HTML 错误页（`<!DOCTYPE html>`、403 页面）；
+ *   · 返回空正文、或只有提示文字没有节点的正文；
+ *   · 被 gzip/br 压坏、或半截截断的正文。
+ * 这类内容一旦写进 provider 种子，内核启动时解析失败 → provider 0 节点 →
+ * 「no servers found」→ 整个服务起不来。历史现场（2026-12-05）踩过。
+ *
+ * 返回 { format: '...', ok: bool, nodes: n }：ok=false 时调用方应保留上一份
+ * 好的种子、不要覆盖。 */
+function detect_subscription_format(body) {
+	const empty = { format: 'empty', ok: false, nodes: 0 };
+
+	if (isEmpty(body))
+		return empty;
+
+	let text = trim(body);
+	if (!length(text))
+		return empty;
+
+	/* HTML 错误页：机场风控、维护页、CDN 报错。绝对不能让内核看到。 */
+	if (match(text, /^<!DOCTYPE\s+html/i) || match(text, /^<html[\s>]/i))
+		return { format: 'html', ok: false, nodes: 0 };
+
+	/* base64 正文：先解一次再判断。解不开就当明文继续走下面的分支。 */
+	let decoded = null;
+	if (!match(text, /^[\s]*[{[]/) && match(text, /^[A-Za-z0-9+/=\r\n]+$/)) {
+		try {
+			const candidate = trim(b64dec(text));
+
+			if (length(candidate) && !match(candidate, /^<!DOCTYPE\s+html/i))
+				decoded = candidate;
+		} catch (e) {
+			decoded = null;
+		}
+	}
+
+	/* 判定一份文本属于哪种格式；返回 null 表示认不出来。 */
+	const classify = function(s) {
+		if (isEmpty(s))
+			return null;
+
+		const head = substr(trim(s), 0, 1);
+
+		if (head === '{' || head === '[') {
+			let parsed = null;
+			try { parsed = json(s); } catch (e) { parsed = null; }
+
+			if (type(parsed) === 'object') {
+				if (type(parsed.outbounds) === 'array')
+					return { format: 'sing-box', nodes: length(parsed.outbounds) };
+				if (type(parsed.proxies) === 'array')
+					return { format: 'clash-json', nodes: length(parsed.proxies) };
+				if (type(parsed.servers) === 'array')
+					return { format: 'sip008', nodes: length(parsed.servers) };
+				/* 顶层就是单节点（少数机场这么给） */
+				if (parsed.type && parsed.server)
+					return { format: 'sing-box', nodes: 1 };
+			}
+			if (type(parsed) === 'array') {
+				let n = 0;
+				for (let item in parsed)
+					if (type(item) === 'object' && (item.type || item.server))
+						n++;
+				return { format: 'node-array', nodes: n };
+			}
+
+			return null;
+		}
+
+		/* Clash / mihomo YAML */
+		if (match(s, /(^|\n)\s*proxies\s*:/) || match(s, /(^|\n)\s*proxy-groups\s*:/)) {
+			let n = 0;
+			for (let line in split(s, '\n'))
+				if (match(trim(line), /^-\s*\{?\s*(name|type)\s*:/))
+					n++;
+			return { format: 'clash-yaml', nodes: n };
+		}
+
+		/* 节点 URI 列表（每行一条 xxx://） */
+		let uris = 0;
+		for (let line in split(s, '\n')) {
+			line = trim(line);
+			if (length(line) && match(line, /^[a-z0-9+.-]+:\/\//i))
+				uris++;
+		}
+		if (uris > 0)
+			return { format: 'uri-list', nodes: uris };
+
+		return null;
+	};
+
+	/* 明文优先，其次 base64 解出来的。两份都认不出 → 拒绝写种子。 */
+	const direct = classify(text);
+
+	if (direct != null && direct.nodes > 0)
+		return { format: direct.format, ok: true, nodes: direct.nodes };
+
+	const viaBase64 = (decoded != null) ? classify(decoded) : null;
+
+	if (viaBase64 != null && viaBase64.nodes > 0)
+		return { format: 'base64-' + viaBase64.format, ok: true, nodes: viaBase64.nodes };
+
+	/* 认得格式但一个节点都没有（空壳配置）：也算不可用。 */
+	if (direct != null)
+		return { format: direct.format + '(no-node)', ok: false, nodes: 0 };
+	if (viaBase64 != null)
+		return { format: 'base64-' + viaBase64.format + '(no-node)', ok: false, nodes: 0 };
+
+	return { format: 'unknown', ok: false, nodes: 0 };
+}
+
 function write_provider_seed(group_hash, body, info) {
 	if (isEmpty(group_hash) || isEmpty(body))
 		return;
@@ -2192,6 +2426,12 @@ function main() {
 	}
 
 	let succeeded = 0, failed = 0, failed_groups = {}, unchanged = 0;
+
+	/* 读「上一次成功更新时」存下的 机场名→hash 作为旧值。用户改过订阅 URL 时，
+	   策略组里存的还是旧 hash，更新结束后要把它们换成新 hash（见
+	   sync_group_hashes）。注意不能在本函数开头现算一次当旧值——那时 uci 里
+	   已经是用户改好的新 URL 了，算出来跟结尾一样，永远发现不了变化。 */
+	const old_subscription_hashes = previous_subscription_hash_map();
 
 	for (let url in subscription_urls) {
 		url = replace(url, /#.*$/, '');
@@ -2422,7 +2662,23 @@ function main() {
 			      重启后流量就变 0 —— 237 现场 LX/PKM/SNY 就是这样）。
 			   内核 loadInitialPath/loadCacheFile → decodeContent → parseInfo 会读首行，
 			   因此重启后**不联网**也能还原上次的流量与到期。 */
-			write_provider_seed(groupHash, res, subscription_info);
+			/* 写种子前先认格式：认不出（HTML 错误页 / 空壳 / 半截正文）就**不覆盖**
+			   上一份好种子，并明确记一行，免得用户只看到「内核起不来」。
+			   能认出的格式（sing-box / clash-json / clash-yaml / sip008 /
+			   uri-list / base64 包裹）内核都吃得下，原样落盘即可 —— 不必转换成
+			   统一 JSON，那样反而会在转换里丢字段（reality / ech / plugin 等）。 */
+			const body_format = detect_subscription_format(res);
+
+			if (body_format.ok) {
+				write_provider_seed(groupHash, res, subscription_info);
+				/* 每轮都记一行「认成了什么格式、几个节点」：用户贴的链接五花八门，
+				   出问题时这一行能立刻区分「机场换了格式」和「我们没认出来」。 */
+				log(sprintf('Subscription %s body detected as %s (%d node(s)) — accepted by the kernel as-is.',
+					url_log_label(url), body_format.format, body_format.nodes));
+			} else {
+				log(sprintf('Subscription %s body is %s and cannot be used by the kernel; keeping the previous provider seed untouched.',
+					url_log_label(url), body_format.format));
+			}
 			uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', subscription_info));
 			/* 正文指纹只在成功解析后写：这样下次同内容的非手动触发才能跳过。
 			   放在这里而非抓取后立刻写——解析失败时不落指纹，下一轮该重试。 */
@@ -2491,6 +2747,28 @@ function main() {
 	const valid_group_hashes = {};
 	for (let u in all_subscription_urls)
 		valid_group_hashes[md5(replace(u, /#.*$/, ''))] = true;
+
+	/* ★ 先同步「改过 URL 的订阅」在策略组里的 hash 引用，再走下面的清理逻辑。
+	   顺序很重要：
+	     · 先同步 —— 旧 hash 被换成新 hash，新 hash 进了策略组，节点才不会被
+	       collect_group_nodes 漏掉；
+	     · 后清理 —— 清理只删「不在 valid_group_hashes 里」的幽灵 hash，此时列表
+	       里已经没有旧 hash 了，不会把刚换上的新 hash 误删。 */
+	try {
+		const new_subscription_hashes = current_subscription_hash_map();
+		const synced = sync_group_hashes(old_subscription_hashes, new_subscription_hashes);
+
+		if (synced > 0)
+			log(sprintf('Synced %d policy-group reference(s) to the new subscription hash(es).', synced));
+
+		/* 把本轮结果存成下一轮的「旧值」。只有本轮真的拿到过订阅信息才写，
+		   避免一次全失败把映射冲成空、下次改 URL 时无从比对。 */
+		if (length(keys(new_subscription_hashes)))
+			uci.set(uciconfig, ucisubscription, subscription_hash_map_option(),
+				sprintf('%.J', new_subscription_hashes));
+	} catch (e) {
+		log(sprintf('Failed to sync policy-group subscription hashes: %s', trim(sprintf('%s', e))));
+	}
 
 	let added = 0, removed = 0;
 	const orphan_body_md5_cleaned = {};

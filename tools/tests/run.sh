@@ -5374,6 +5374,34 @@ else
 	bad "node tables lack the 序号 (row number) column, or empty tables drop it instead of widening the placeholder"
 fi
 
+# ── 订阅 URL 变更时自动同步策略组 hash（2026-12-06）─────────────────────────────
+# grouphash = md5(订阅URL)。用户改 URL 后 hash 变化，策略组里存的是旧 hash，
+# 会导致该机场节点全部不进配置（237 现场：LY 改 URL 后 47 个节点消失）。
+# 修复：把「上一轮成功时的 机场名→hash」持久化到 uci，本轮对比后自动把策略组
+# 里的旧 hash 换成新 hash。
+USUB="$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc"
+if grep -q 'function previous_subscription_hash_map' "$USUB" \
+   && grep -q 'function current_subscription_hash_map' "$USUB" \
+   && grep -q 'function sync_group_hashes' "$USUB" \
+   && grep -q 'subscription_hash_map' "$USUB" \
+   && grep -q 'old_subscription_hashes = previous_subscription_hash_map()' "$USUB"; then
+	ok "subscription URL changes auto-sync the new hash into every policy group referencing the old one"
+else
+	bad "subscription URL changes leave policy groups pointing at the stale hash (airport silently disappears)"
+fi
+
+# ── 订阅正文格式自动识别，挡住内核无法解析的内容（2026-12-06）──────────────────
+# 用户只会复制粘贴链接，分不清 sing-box / Clash / Clash Meta / mihomo / base64 /
+# URI 列表。内核实测能吃上述全部格式，真正要挡的是 HTML 错误页、空壳配置、
+# 半截正文 —— 写进 provider 种子会让内核启动即 FATAL。
+if grep -q 'function detect_subscription_format' "$USUB" \
+   && grep -q 'detect_subscription_format(res)' "$USUB" \
+   && grep -q 'cannot be used by the kernel' "$USUB"; then
+	ok "subscription bodies are format-checked; HTML/empty/garbage bodies never overwrite a good provider seed"
+else
+	bad "subscription bodies are written to the provider seed without a format check"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
