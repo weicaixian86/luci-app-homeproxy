@@ -4539,6 +4539,24 @@ msgstr "查看全部"
 msgid "Scoring"
 msgstr "评分中"
 
+msgid "Score all now"
+msgstr "立即全量评分"
+
+msgid "Scoring all groups… this may take a while"
+msgstr "正在对全部分组评分…可能需要一点时间"
+
+msgid "Scoring… (please keep this page open)"
+msgstr "评分中…（请保持本页打开）"
+
+msgid "Already scoring, please wait…"
+msgstr "已在评分中，请稍候…"
+
+msgid "Failed to start scoring."
+msgstr "启动评分失败。"
+
+msgid "Done, refreshing…"
+msgstr "完成，正在刷新…"
+
 msgid "Score"
 msgstr "评分"
 

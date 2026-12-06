@@ -86,6 +86,24 @@ const css = '				\
 	max-width: 860px;			\
 	margin: 0 auto;			\
 }						\
+.homeproxy-score-wrap {				\
+	max-width: 860px;			\
+	margin: 0 auto;				\
+}						\
+.homeproxy-score-toolbar {			\
+	display: flex;				\
+	align-items: center;			\
+	gap: 12px;				\
+	flex-wrap: wrap;			\
+	margin: 0 0 14px 0;			\
+}						\
+.homeproxy-score-toolbar-status {		\
+	font-size: 13px;			\
+	color: var(--hp-text-muted);		\
+}						\
+.homeproxy-score-toolbar button:focus-visible {	\
+	outline: 2px solid var(--hp-focus); outline-offset: 2px;	\
+}						\
 .homeproxy-score-card {				\
 	background: var(--hp-surface);			\
 	border-radius: 8px;			\
@@ -185,10 +203,72 @@ function renderScoreCards() {
 		params: ['group'],
 		expect: { '': {} }
 	});
+	/* 手动触发一次全量综合评分（后台脱管执行 score_nodes.uc，不阻塞页面）。 */
+	const callScoreUpdate = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_group_update',
+		expect: { '': {} }
+	});
 
 	const container = E('div', { 'class': 'homeproxy-score-grid' }, [
 		E('div', { 'class': 'homeproxy-score-empty' }, [ _('Loading...') ])
 	]);
+
+	/* 页头工具栏：一个「立即全量评分」按钮 + 状态提示。无论有没有分组数据都显示，
+	   方便用户随时手动触发一轮全量评分（探测所有成员、刷新延迟/评分）。
+	   点击后：禁用按钮 → 调 score_group_update → 轮询 score_status，等评分器
+	   结束（scoring=false 且 updated 变化）→ 自动重载页面。 */
+	function buildToolbar() {
+		const status = E('span', {
+			'class': 'homeproxy-score-toolbar-status',
+			'role': 'status', 'aria-live': 'polite'
+		}, []);
+		const btn = E('button', {
+			'class': 'btn cbi-button cbi-button-apply',
+			'type': 'button'
+		}, [ _('Score all now') ]);
+
+		btn.addEventListener('click', () => {
+			btn.disabled = true;
+			status.textContent = _('Scoring all groups… this may take a while');
+			L.resolveDefault(callScoreUpdate(), {}).then((ret) => {
+				if (ret && ret.result === false) {
+					btn.disabled = false;
+					status.textContent = (ret.error === 'already_running')
+						? _('Already scoring, please wait…')
+						: _('Failed to start scoring.');
+					/* 已在跑：就当成本轮在评，转去轮询等它结束 */
+					if (ret.error === 'already_running')
+						pollUntilDone();
+					return;
+				}
+				pollUntilDone();
+			}).catch(() => {
+				btn.disabled = false;
+				status.textContent = _('Failed to start scoring.');
+			});
+		});
+
+		/* 轮询：每 3 秒查一次 score_status，直到 scoring=false（评分器锁释放），
+		   再多等 1 拍后重载，让卡片显示最新结果。最多等 12 分钟（全量最坏几十秒，
+		   给足余量），超时也直接重载。 */
+		function pollUntilDone(elapsed) {
+			elapsed = elapsed || 0;
+			window.setTimeout(() => {
+				L.resolveDefault(callScoreStatus(), {}).then((st) => {
+					if (st && st.scoring === true && elapsed < 720) {
+						status.textContent = _('Scoring… (please keep this page open)');
+						pollUntilDone(elapsed + 3);
+					} else {
+						status.textContent = _('Done, refreshing…');
+						window.setTimeout(() => window.location.reload(), 800);
+					}
+				}).catch(() => window.location.reload());
+			}, 3000);
+		}
+
+		return E('div', { 'class': 'homeproxy-score-toolbar' }, [ btn, status ]);
+	}
 
 	function fmtLoss(m) {
 		/* 无样本（loss 未定义）显示 —，有样本显示百分比 */
@@ -379,7 +459,7 @@ function renderScoreCards() {
 	});
 
 	/* 同步返回带「加载中」骨架的容器；上面的 RPC 填充是异步的。 */
-	return container;
+	return E('div', { 'class': 'homeproxy-score-wrap' }, [ buildToolbar(), container ]);
 }
 
 /* Brand logos are inlined so the cards render without external assets and

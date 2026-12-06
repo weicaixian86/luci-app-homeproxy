@@ -5435,11 +5435,20 @@ MENU="$PKG/root/usr/share/luci/menu.d/luci-app-homeproxy.json"
 STATUSJS="$PKG/htdocs/luci-static/resources/view/homeproxy/status.js"
 if [ -f "$SCOREJS" ] \
    && grep -q 'function renderScoreCards' "$SCOREJS" \
-   && grep -q 'return container;' "$SCOREJS" \
    && grep -q 'homeproxy/score' "$MENU"; then
 	ok "score cards live on their own 'Score Data' page (score.js), rendered asynchronously"
 else
 	bad "score cards were not split into a dedicated score page (or it is missing the async container)"
+fi
+
+# 评分数据页必须有一个「立即全量评分」按钮：手动触发 score_group_update（后台脱管
+# 跑 score_nodes.uc 全量评分），点击后轮询 score_status 直到评分结束再刷新。
+if grep -q "method: 'score_group_update'" "$SCOREJS" \
+   && grep -q "Score all now" "$SCOREJS" \
+   && grep -q 'function buildToolbar' "$SCOREJS"; then
+	ok "the Score Data page has a 'Score all now' button that triggers a full rescore"
+else
+	bad "the Score Data page lacks a manual full-rescore button (score_group_update)"
 fi
 
 # 菜单里 score 必须排在 status 之前（用户要求：服务状态前面新增评分数据）。
