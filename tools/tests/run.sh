@@ -2894,18 +2894,35 @@ else
 fi
 
 if grep -q "type: 'remote'" "$GC" \
-   && grep -q 'url: provider_mirror_exists(group_hash) ? provider_mirror_url(group_hash) : url' "$GC" \
+   && grep -q 'url: mirror_ready ? provider_mirror_url(group_hash) : url' "$GC" \
    && grep -q 'initial_path: provider_seed_path(group_hash)' "$GC"; then
 	ok "native providers are remote, pointed at the loopback filtered mirror (traffic info survives)"
 else
 	bad "native providers are not mirror-backed remote (either unfiltered nodes or no traffic info)"
 fi
 
-# 三重护栏：cache_file 关 / 机场无节点 / 镜像文件不存在 —— 任一情况都不下发。
+# 0.4.60（237 现场）：抓取**持续失败**的机场（LY 长期被 Cloudflare 403）永远
+# 拿不到正文 → 永远没有镜像 → 旧代码 `if (!provider_mirror_exists) continue`
+# 把 provider 整个跳过 → 面板看不到该机场，尽管 uci 里旧节点还在。
+# 修法：镜像缺失时，只要**旧种子**里还有可解析节点，就仍下发 provider
+# （url 退回原始订阅、initial_path 用旧种子），面板继续显示旧节点。
+if grep -q 'const mirror_ready = provider_mirror_exists(group_hash)' "$GC" \
+   && grep -q 'let seed_ready = provider_content_has_nodes(provider_seed_path(group_hash))' "$GC" \
+   && grep -q 'function rebuild_provider_seed_from_uci' "$GC" \
+   && grep -q 'seed_ready = rebuild_provider_seed_from_uci(group_hash)' "$GC" \
+   && grep -q 'if (!mirror_ready) {' "$GC" \
+   && grep -q 'if (!seed_ready)' "$GC"; then
+	ok "a fetch-failing airport with kept nodes still gets a provider (mirror missing, seed rebuilt from uci)"
+else
+	bad "an airport whose fetch keeps failing vanishes from the panel even though uci still holds its nodes"
+fi
+
+# 三重护栏：cache_file 关 / 机场无节点 —— 任一情况都不下发。
+# （「镜像文件不存在」不再单独构成跳过条件：镜像缺失但旧种子可用时会兜底下发，
+#   见上一条；镜像与种子都无节点时下面的 content_has_nodes 校验会拦住。）
 if grep -q "if (cache_file_enabled === '0')" "$GC" \
-   && grep -q 'if (!has_nodes)' "$GC" \
-   && grep -q 'if (!provider_mirror_exists(group_hash))' "$GC"; then
-	ok "providers are skipped when cache_file is off, the airport has no nodes, or the mirror is missing"
+   && grep -q 'if (!has_nodes)' "$GC"; then
+	ok "providers are skipped when cache_file is off or the airport has no nodes"
 else
 	bad "a provider can still be emitted in a state the kernel rejects fatally"
 fi
@@ -3250,6 +3267,32 @@ if grep -q 'Fetched %s via %s.' "$SUB_UC" \
 	ok "the two fetch modes are mutually exclusive (checked=proxy-only, unchecked=direct-only)"
 else
 	bad "fetch modes are not mutually exclusive, or the old direct-then-proxy fallback is still present"
+fi
+
+# 0.4.60（237 现场）：直连抓取必须**真正直连**，不能被 eBPF local 数据面劫持进
+# 代理出站（否则机场看到的出口是代理节点 IP，被风控拉黑的机场 403；实测 LY：
+# 停服务直连 200、服务运行 403，换 UA / Accept-Encoding 都无效）。
+# 修法：generate_client.uc 把专用 UID（SUBSCRIPTION_FETCH_UID=nobody 65534）写进
+# ebpf.local.exclude_uid；homeproxy.uc / update_provider_mirror.sh 直连时以该 UID
+# 运行下载器（su nobody）。
+if grep -q 'const SUBSCRIPTION_FETCH_UID = 65534' "$GC" \
+   && grep -q 'local_opt.exclude_uid = \[ SUBSCRIPTION_FETCH_UID \]' "$GC" \
+   && grep -q 'export const SUBSCRIPTION_FETCH_UID = 65534' "$HP_LIB" \
+   && grep -q 'function suWrap(cmd)' "$HP_LIB" \
+   && grep -q 'suWrap(body_opt)' "$HP_LIB" \
+   && grep -q 'suWrap(direct_wget)' "$HP_LIB"; then
+	ok "direct subscription fetch runs as the eBPF-excluded UID (true direct, not hijacked into the proxy)"
+else
+	bad "direct fetch is still hijacked by the eBPF cgroup: a proxy-IP-banned airport keeps returning 403"
+fi
+
+# 镜像刷新脚本也必须对直连抓取用该 UID（否则单机场「更新」按钮链路的镜像刷新会被劫持）。
+if grep -q 'UPDATE_VIA_PROXY' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'SU_BIN' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q '"\$SU_BIN" nobody -s /bin/sh -c' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "the mirror refresher fetches direct as the excluded UID too"
+else
+	bad "the mirror refresher still fetches as root: its direct fetch is hijacked by eBPF"
 fi
 
 # 临时性失败要重试一次，且只重试**这一秒的事**：

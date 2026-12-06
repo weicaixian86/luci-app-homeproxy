@@ -20,6 +20,12 @@ import {
 
 const ubus = connect();
 
+/* 订阅抓取「只走直连」时以这个 UID 运行 curl，并把该 UID 从 eBPF local 拦截里
+   排除（exclude_uid），从而在内核层真正直连、不被 eBPF 劫持进代理出站。
+   65534 = nobody（OpenWrt/iStoreOS 标准低权限账号，不用 root）。
+   ⚠️ 必须与 homeproxy.uc 里的 SUBSCRIPTION_FETCH_UID 一致。 */
+const SUBSCRIPTION_FETCH_UID = 65534;
+
 /* const features = ubus.call('luci.homeproxy', 'singbox_get_features') || {}; */
 
 /* UCI config start */
@@ -1196,6 +1202,56 @@ function provider_probe_url() {
 	return url ?? 'https://www.google.com/generate_204';
 }
 
+/* 从 uci 节点反向合成某机场的 provider 种子（2026-12-06）。
+   用途：机场订阅**持续抓取失败**、从没成功过（无镜像、无种子），但 uci 里
+   还留着它上次成功时的节点 —— 让 provider 至少能加载出这批旧节点、面板能看见。
+   复用 generate_outbound() 的完整映射（含 tls/reality/transport），首行带上
+   subinfo 的 userinfo（有则带），写成 `{"outbounds":[...]}` 到 providers/<hash>.sub。
+   返回 true 表示已写出且含节点。 */
+function rebuild_provider_seed_from_uci(group_hash) {
+	if (isEmpty(group_hash))
+		return false;
+
+	let outbounds = [];
+	uci.foreach(uciconfig, ucinode, (cfg) => {
+		if (cfg.grouphash !== group_hash)
+			return null;
+		const ob = generate_outbound(cfg);
+		if (type(ob) === 'object' && !isEmpty(ob))
+			push(outbounds, removeBlankAttrs(ob));
+		return null;
+	});
+
+	if (!length(outbounds))
+		return false;
+
+	/* userinfo 首行（可选）：来自持久化的 subinfo_<hash16>。 */
+	let ui_line = null;
+	try {
+		const raw = uci.get(uciconfig, 'subscription', 'subinfo_' + substr(group_hash, 0, 16));
+		if (!isEmpty(raw)) {
+			const j = json(raw);
+			if (type(j) === 'object' && (j.total || j.download || j.expire))
+				ui_line = sprintf('upload=%s;download=%s;total=%s;expire=%s',
+					j.upload ?? 0, j.download ?? 0, j.total ?? 0, j.expire ?? 0);
+		}
+	} catch (e) { ui_line = null; }
+
+	const payload = (ui_line != null ? ui_line + '\n' : '') + sprintf('%.J\n', { outbounds });
+
+	try {
+		writefile(provider_seed_path(group_hash), payload);
+	} catch (e) {
+		_hp_log(sprintf('警告：无法为 %s 重建 provider 种子：%s', group_hash, trim(sprintf('%s', e))));
+		return false;
+	}
+
+	_hp_log(sprintf('订阅 %s 抓取失败但 uci 仍有 %d 个节点，已从 uci 反向重建 provider 种子（面板可继续看到该机场）。',
+		substr(group_hash, 0, 8), length(outbounds)));
+
+	return true;
+}
+
 /* 原生 `providers`（reF1nd 1.14.4 的顶层字段）——恢复面板「代理供应商」页。
    与已归档的 002 补丁（`clash_api.proxy_providers`，tags-only）不同，
    原生 provider 的 outbounds 由内核自己解析订阅正文生成，因此：
@@ -1239,8 +1295,37 @@ function build_native_providers() {
 			continue;
 
 		/* 方案 D：remote provider + 本机回环镜像 url（含过滤后节点 + userinfo 首行）。 */
-		if (!provider_mirror_exists(group_hash))
-			continue;
+
+		/* 兜底（2026-12-06）：订阅抓取**持续失败**的机场（如 LY 长期被 Cloudflare
+		   按出口 IP 403），update_provider_mirror.sh 永远拿不到正文、也就永远
+		   生成不了镜像。若这里照旧 `if (!provider_mirror_exists) continue`，
+		   该机场的 provider 会被整个跳过 → 内核 /providers/proxies 里没有它 →
+		   **面板看不到这个机场、策略组里它的节点也不参与选择**，尽管 uci 里
+		   旧节点还在（`keep 旧节点` 只保住了 uci，保不住 provider）。
+		   所以镜像不存在时不能直接放弃：只要旧种子 providers/<hash>.sub 里
+		   **还有可解析节点**（provider_content_has_nodes 已能识别），就仍然下发
+		   provider —— url 退回原始订阅（此时不会用到，因为初始加载先读
+		   initial_path 的旧种子；下次刷新若仍 403 也只是保留旧内容，不会崩），
+		   initial_path 用旧种子，让面板继续显示这批旧节点。
+		   ⚠️ 放宽的只是「镜像缺失」这一种情况；镜像/种子都拿不到节点时仍跳过
+		   （否则内核 provider 0 节点 → 启动即 FATAL，见 0.4.40）。 */
+		const mirror_ready = provider_mirror_exists(group_hash);
+		let seed_ready = provider_content_has_nodes(provider_seed_path(group_hash));
+
+		/* 2026-12-06 再加一层：若镜像和种子**都没有**，但 uci 里该机场仍有节点
+		   （抓取持续失败、从没成功过，如 LY 的 token 服务端失效前留下的 47 个节点），
+		   则现场从 uci 节点反向合成一份最小 sing-box JSON 种子写到
+		   providers/<hash>.sub，让 provider 至少能加载出这批旧节点、面板能看见。
+		   合成失败（uci 无节点）才放弃。 */
+		if (!mirror_ready && !seed_ready) {
+			seed_ready = rebuild_provider_seed_from_uci(group_hash);
+		}
+
+		if (!mirror_ready) {
+			/* 没有镜像，就只能靠旧种子兜底。旧种子也没节点 → 放弃（避免内核崩）。 */
+			if (!seed_ready)
+				continue;
+		}
 
 		/* 0.4.40：下发前必须校验「镜像/种子文件里真有可解析节点」。否则
 		   订阅抓取失败 kept 旧节点、但文件已被写坏/清空时，内核 provider
@@ -1248,7 +1333,7 @@ function build_native_providers() {
 		   → core_guard 停服务 → 整夜宕机）。镜像优先校验镜像，镜像缺失
 		   退回原始 URL 时校验种子（initial_path）。任一含节点才下发。 */
 		if (!provider_content_has_nodes(provider_mirror_path(group_hash)) &&
-		    !provider_content_has_nodes(provider_seed_path(group_hash)))
+		    !seed_ready)
 			continue;
 
 		push(providers, {
@@ -1270,7 +1355,9 @@ function build_native_providers() {
 			   镜像缺失时退回原始 URL（行为同旧版，不影响可用性）。 */
 			type: 'remote',
 			tag: unique_provider_name(subscription_provider_name(subscription_name), used_names),
-			url: provider_mirror_exists(group_hash) ? provider_mirror_url(group_hash) : url,
+			/* 镜像就绪 → 走回环镜像；镜像缺失（该机场持续抓取失败）→ 退回原订阅，
+			   此时初始加载先读 initial_path 的旧种子，面板仍显示旧节点。 */
+			url: mirror_ready ? provider_mirror_url(group_hash) : url,
 			initial_path: provider_seed_path(group_hash),
 			/* provider 更新时要自己解析机场域名；sing-box 1.14 不让 provider
 			   继承 route.default_domain_resolver（实测 237：已设 dnspod 仍报
@@ -1729,6 +1816,14 @@ if (ebpf_spec) {
 	/* 默认跳过私有地址：LAN 内部访问不该被劫持（ebpf_bypass_private 默认开）。 */
 	if (ebpf_bypass_private === '1')
 		local_opt.bypass_private_address = true;
+	/* 订阅抓取「只走直连」（update_via_proxy=0）时，本机的 curl 也在 cgroup root
+	   下，会被 eBPF local 一并劫持进代理出站 —— 结果机场看到的出口是**代理节点
+	   IP**，被风控拉黑就 403（237 现场：LY 停服务直连 200、服务运行 403，且换
+	   任何 UA / Accept-Encoding 都救不了）。修法：把「订阅抓取专用 UID」
+	   （SUBSCRIPTION_FETCH_UID，见 homeproxy.uc）排除出 eBPF 拦截，让它在内核层
+	   直连。仅当没有任何 include_uid 时才配 exclude_uid（有 include 时语义是
+	   「只拦 include 里、排除 exclude」，本插件不用 include）。 */
+	local_opt.exclude_uid = [ SUBSCRIPTION_FETCH_UID ];
 	ebpf_inbound.local = local_opt;
 
 	let shared_opt = { enabled: true, data_plane: ebpf_spec.shared };
@@ -2498,3 +2593,65 @@ system('mkdir -p ' + RUN_DIR);
 system('mkdir -p ' + RULESET_DIR);
 ensure_outbound_refs(config);
 writefile(RUN_DIR + '/sing-box-c.json', sprintf('%.J\n', removeBlankAttrs(config)));
+
+/* ── 从 uci 节点重建某机场的 provider 种子（2026-12-06，0.4.60）──────────────
+ *
+ * 背景：订阅抓取**持续失败**的机场（如 LY 长期被 Cloudflare 按出口 IP 403），
+ * update_provider_mirror.sh 永远拿不到正文 → 永远生成不了镜像和种子；而 provider
+ * 只认镜像/种子文件，于是该机场在内核 /providers/proxies 里消失、面板看不到它，
+ * 尽管 uci 里旧节点还在（`keep 旧节点` 只保住了 uci，保不住 provider 文件）。
+ *
+ * 修法：允许从 uci 里该机场的现有节点**反向合成**一份最小 sing-box JSON 种子
+ * （`{"outbounds":[...]}`，条目直接复用 generate_outbound() 的完整映射，含 tls/
+ * reality/transport 等），写到 providers/<hash>.sub，provider 即可照常下发。
+ * 这份种子只用于「内核加载出这批旧节点」，不参与插件自己的解析逻辑。
+ *
+ * 用法：`ucode generate_client.uc --emit-provider-seed <hash>`，stdout 打印种子
+ * 正文（含 userinfo 首行若有），调用方（update_subscriptions.uc 或 shell）负责
+ * 落盘。找不到节点时退出码 1。
+ */
+if (type(ARGV) === 'array' && ARGV[0] === '--emit-provider-seed') {
+	const want = trim(ARGV[1] || '');
+
+	if (isEmpty(want)) {
+		printf('');
+		exit(2);
+	}
+
+	let outbounds = [];
+	uci.foreach(uciconfig, ucinode, (cfg) => {
+		if (cfg.grouphash !== want)
+			return null;
+		if (!isSectionEnabled(cfg.enabled) && cfg.enabled === '0')
+			return null;
+		const ob = generate_outbound(cfg);
+		if (type(ob) === 'object' && !isEmpty(ob))
+			push(outbounds, removeBlankAttrs(ob));
+		return null;
+	});
+
+	if (!length(outbounds)) {
+		/* 没有节点 → 不产出，交给调用方保持现状 */
+		exit(1);
+	}
+
+	/* 首行 userinfo：从插件持久化的 subinfo_<hash16> 取，缺省则省略。
+	   内核 provider 的 remote 解析会读首行还原流量/到期（无首行则显示空）。 */
+	const hash16 = substr(want, 0, 16);
+	let ui_line = null;
+	try {
+		const raw = uci.get(uciconfig, 'subscription', 'subinfo_' + hash16);
+		if (!isEmpty(raw)) {
+			const j = json(raw);
+			if (type(j) === 'object' && (j.total || j.download || j.expire))
+				ui_line = sprintf('upload=%s;download=%s;total=%s;expire=%s',
+					j.upload ?? 0, j.download ?? 0, j.total ?? 0, j.expire ?? 0);
+		}
+	} catch (e) { ui_line = null; }
+
+	if (ui_line != null)
+		printf('%s\n', ui_line);
+	printf('%.J\n', { outbounds });
+	exit(0);
+}
+

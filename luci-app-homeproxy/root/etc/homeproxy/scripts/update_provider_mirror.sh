@@ -45,6 +45,15 @@ config_get MODE subscription filter_nodes disabled
 config_list_foreach subscription filter_keywords handle_kw
 config_get UA subscription user_agent "$UA"
 config_get MIXED_PORT infra mixed_port 5330
+config_get UPDATE_VIA_PROXY subscription update_via_proxy 0
+
+# 直连抓取用的 su（BusyBox 常见 /bin/su 或 /usr/bin/su）。有它才能以 nobody
+# 运行 curl、命中 eBPF exclude_uid 真正直连；没有就退化为原 UID。
+SU_BIN=""
+for _s in /bin/su /usr/bin/su /sbin/su; do
+	[ -x "$_s" ] && { SU_BIN="$_s"; break; }
+done
+unset _s
 
 URLS=""
 handle_url() { URLS="$URLS
@@ -72,9 +81,20 @@ trap 'exit 143' TERM
 fetch_sub() {
 	local u="$1" hdr="$RUN_DIR/mirror-hdr.$$"
 	: > "$FETCH_BODY"; : > "$FETCH_UI"
-	curl -fsSL -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
-	if [ ! -s "$FETCH_BODY" ]; then
+	# 直连时以 nobody 运行 curl：generate_client.uc 把该 UID 写进 eBPF
+	# local.exclude_uid，从而在内核层绕过 eBPF、真正直连（否则 eBPF 把本机
+	# 所有进程劫持进代理出站，出口变成代理节点 IP，被风控拉黑的机场 403）。
+	# ⚠️ BusyBox su 必须显式带用户名 nobody：`su nobody -s /bin/sh -c '<cmd>'`，
+	#    否则 `su -s /bin/sh <路径>` 会把路径当用户名报 No passwd entry。
+	# 只有「通过代理更新」走 mixed 端口时才用原身份。
+	if [ "$UPDATE_VIA_PROXY" = "1" ]; then
 		curl -fsSL -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+	else
+		if [ -n "$SU_BIN" ]; then
+			HOME=/tmp "$SU_BIN" nobody -s /bin/sh -c "curl -fsSL -m 15 --compressed -D '$hdr' -A '$UA' '$u' -o '$FETCH_BODY' 2>/dev/null" 2>/dev/null
+		else
+			curl -fsSL -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+		fi
 	fi
 	if [ -s "$FETCH_BODY" ]; then
 		# 从响应头提取 subscription-userinfo（去掉 CR）写到文件

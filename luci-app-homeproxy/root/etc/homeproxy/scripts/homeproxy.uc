@@ -21,12 +21,38 @@ const CMD_READ_CHUNK = 64 * 1024;
 
 /* 二进制探测只需要看开头：对 16 MiB 的正文逐字节 ord() 太浪费。 */
 const CMD_BINARY_SCAN = 4096;
+
+/* 订阅抓取「只走直连」时运行的 UID（nobody）。必须与 generate_client.uc 的
+   ebpf.local.exclude_uid 一致 —— 该 UID 被 eBPF 排除，从而真正直连。 */
+export const SUBSCRIPTION_FETCH_UID = 65534;
 /* Global variables end */
 
 /* Utilities start */
 /* Kanged from luci-app-commands */
 export function shellQuote(s) {
 	return `'${replace(s, "'", "'\\''")}'`;
+};
+
+/* 把一条 shell 命令包成「以 SUBSCRIPTION_FETCH_UID（nobody）身份运行」。
+   ⚠️ BusyBox su 语法是 `su [options] [-] [username [args...]]` —— **必须显式给
+   用户名 nobody**，否则路径会被当成用户名（`No passwd entry for user '/tmp/x.sh'`）。
+   用内联 `su nobody -s /bin/sh -c shellQuote(cmd)`：cmd 由 shellQuote 完整包裹，
+   在 su 拉起的 shell 里原样执行，参数不被拆分（237 实测：这与手工 su 完全等价，
+   拿到 200）。曾试过 heredoc 写脚本再 `sh 脚本`，结果 curl 仍 403（脚本执行路径
+   下环境与内联不同），故改回内联。
+   - 找不到 su 时退化为原命令（原 UID，不阻断更新）。 */
+export function suWrap(cmd) {
+	const user = 'nobody';
+
+	let su = null;
+	for (let p in [ '/bin/su', '/usr/bin/su', '/sbin/su' ])
+		if (!su && lstat(p))
+			su = p;
+
+	if (!su)
+		return cmd;
+
+	return sprintf("HOME=/tmp %s %s -s /bin/sh -c %s", shellQuote(su), user, shellQuote(cmd));
 };
 
 export function isBinary(str) {
@@ -150,6 +176,14 @@ function httpFetch(url, ua, timeout, proxy) {
 	if (!fetcher)
 		return null;
 
+	/* 订阅抓取「只走直连」（proxy 为空、update_via_proxy=0）时，以专用低权限
+	   UID（SUBSCRIPTION_FETCH_UID=nobody）运行下载器。原因：eBPF local 数据面
+	   挂在 cgroup root 上，会把本机所有进程（含这里起的 curl）都劫持进代理
+	   出站 → 机场看到的出口是代理节点 IP，被风控拉黑的机场直接 403（237 现场：
+	   LY 停服务直连 200、服务运行 403，换 UA / Accept-Encoding 全无效）。
+	   generate_client.uc 已把该 UID 写进 ebpf.local.exclude_uid，于是「以该 UID
+	   运行的进程」在内核层绕过 eBPF、真正直连。走代理（proxy 非空）时不换 UID：
+	   那种情况本就期望从 mixed 入口出去。 */
 	/* proxy 非空（形如 http://127.0.0.1:5330）时让请求走本地代理入口。
 	   订阅更新需要外网时用得上：走 mixed 入口后不再依赖 nft 对路由器
 	   自身出站的劫持，也不会被 dnsmasq / 内核 DNS 的当前状态拖住——
@@ -162,7 +196,9 @@ function httpFetch(url, ua, timeout, proxy) {
 	   （identity）即放行。Passwall 的 subscribe.lua 一直带这个头，所以它能
 	   成功、HomeProxy 不能。实测同一出口、同一 URL：不带此头 5/5 全 403，
 	   带上 200。因此这里所有分支都必须带它。
-	   curl 用 --header；wget 用 --header= 写法（busybox wget 同名参数）。 */
+	   curl 用 --header；wget 用 --header= 写法（busybox wget 同名参数）。
+	   ⚠️ 2026-12-06 补：237 实测真正让 LY 200 的是「直连（不被 eBPF 劫持）」，
+	   identity 头在本机不是决定性因素；但保留它无害，继续带。 */
 	if (fetcher.name === 'curl') {
 		if (proxy)
 			return executeCommand(fetcher.path, '-fsSL',
@@ -173,12 +209,19 @@ function httpFetch(url, ua, timeout, proxy) {
 				'--max-time', sprintf('%d', timeout),
 				'-D', '/proc/self/fd/2', url);
 
-			return executeCommand(fetcher.path, '-fsSL',
-				'--user-agent', ua,
-				'--header', 'Accept-Encoding: identity',
-				'--connect-timeout', '10',
-				'--max-time', sprintf('%d', timeout),
-				'-D', '/proc/self/fd/2', url);
+		/* 直连：以 SUBSCRIPTION_FETCH_UID 运行 curl（该 UID 被 eBPF exclude_uid
+		   排除 → 真正直连）。
+		   ⚠️ 不能沿用 `-D /proc/self/fd/2`：那是 root 用 mkstemp 建的 fd，nobody
+		   打不开（`curl: Failed to open /proc/self/fd/2`）。改为：nobody 把响应头
+		   写到自己可写的 /tmp 临时文件（用 shell 的 $$ 生成唯一名），成功后外层
+		   `cat` 到 stderr —— wGETResponse 仍从 output.stderr 取 headers，结构不变。
+		   失败（403/网络错）时 curl 的 stderr 也原样带出，供诊断。 */
+		const body_opt = sprintf(
+			'H=/tmp/.hp_hdr_$$; %s -fsSL --user-agent %s --header %s --connect-timeout 10 --max-time %d -D "$H" %s; rc=$?; cat "$H" >&2 2>/dev/null; rm -f "$H"; exit $rc',
+			shellQuote(fetcher.path), shellQuote(ua), shellQuote('Accept-Encoding: identity'),
+			timeout, shellQuote(url));
+
+		return executeCommand('/bin/sh', '-c', suWrap(body_opt));
 	}
 
 	if (proxy)
@@ -187,9 +230,13 @@ function httpFetch(url, ua, timeout, proxy) {
 			shellQuote(proxy), shellQuote(proxy), shellQuote(fetcher.path),
 			shellQuote(ua), shellQuote('Accept-Encoding: identity'), timeout, shellQuote(url)));
 
-	return executeCommand(fetcher.path, '-O-', '-S',
-		'--user-agent', ua, '--header=Accept-Encoding: identity',
-		sprintf('--timeout=%d', timeout), url);
+	/* 直连：同上，以 SUBSCRIPTION_FETCH_UID 运行 wget（-S 的 headers 已走 stderr）。 */
+	const direct_wget = sprintf(
+		'%s -O- -S --user-agent %s --header=%s --timeout=%d %s',
+		shellQuote(fetcher.path), shellQuote(ua), shellQuote('Accept-Encoding: identity'),
+		timeout, shellQuote(url));
+
+	return executeCommand('/bin/sh', '-c', suWrap(direct_wget));
 };
 
 export function getTime(epoch) {
