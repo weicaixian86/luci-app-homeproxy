@@ -4751,6 +4751,30 @@ else
 	bad "update id filtering is not scoped to the panel path: cron would update a single airport"
 fi
 
+# 面板「单机场更新」的标识有两种形态，必须都认。
+# 004 补丁写的是 **provider.url** 的 md5；而 provider.url 在镜像就位后是
+# `http://127.0.0.1:8595/<grouphash>.sub`（方案 D，见 generate_client.uc），
+# 它的 md5 与 grouphash 不等。237 现场（0.4.59，2026-12-06 15:03）：面板点 LY，
+# 日志 `Provider 92f3b6ec… does not match any subscription.`，而
+# 92f3b6ec… = md5('http://127.0.0.1:8595/d2a7847e….sub')，LY 真实 hash 是
+# d2a7847e… —— 六个机场的单机场更新全部 rc=1。
+if grep -q 'function provider_identity_hashes' "$UPD_UC" \
+   && grep -q 'function subscription_matches_identity' "$UPD_UC" \
+   && grep -q "http://127.0.0.1:%d/%s.sub" "$UPD_UC" \
+   && grep -q 'subscription_matches_identity(url, provider_update_id)' "$UPD_UC"; then
+	ok "panel update id accepts both the subscription hash and the loopback mirror hash"
+else
+	bad "panel update id only matches md5(subscription url): every per-airport update fails once the mirror exists"
+fi
+
+# 镜像端口的唯一来源：generate_client.uc 用 8595，本脚本的标识推导也必须一致。
+if grep -q '127.0.0.1:8595' "$PKG/root/etc/homeproxy/scripts/generate_client.uc" \
+   && grep -q 'PROVIDER_MIRROR_PORT = 8595' "$UPD_UC"; then
+	ok "mirror port 8595 is consistent between generate_client.uc and the update id"
+else
+	bad "mirror port drifted between generate_client.uc and update_subscriptions.uc"
+fi
+
 # ── 订阅更新：成功才允许碰服务（0.2.2 用户定稿） ────────────────────────────
 # 「更新成功应该会重载服务，更新不成功不应该影响当前服务」。旧版两处违反：
 #   · 下载前就 stop（所谓绕过自身代理），失败再 start 回来——失败也断流一次；

@@ -95,9 +95,49 @@ if (type(ARGV) === 'array') {
 	}
 }
 
+/* provider-update-id 的两种形态（顺序敏感：调用点在下面，ucode 不做函数提升）。
+
+   面板「更新」按钮走内核 Clash API，004 补丁把 **provider 的 url** 的 md5 写进
+   provider-update-id。可 provider 的 url 在「本机镜像已就位」时并不是用户填的
+   订阅地址，而是方案 D 的回环镜像
+   `http://127.0.0.1:8595/<grouphash>.sub`（见 generate_client.uc 的
+   provider_mirror_url）——它的 md5 与 grouphash 根本不等。
+
+   237 现场（0.4.59，2026-12-06 15:03）：面板点 LY 更新，日志
+   `Provider 92f3b6ec12b5d814847e53901f80c4c8 does not match any subscription.`，
+   而 92f3b6ec… = md5('http://127.0.0.1:8595/d2a7847e….sub')，
+   LY 的真实 grouphash 是 d2a7847e… —— 单机场更新因此全部失败（rc=1），
+   六个机场点了都一样。所以两种形态都必须认：
+     · md5(原始订阅 URL)   —— 内核直连原始 URL、或镜像缺失时的形态；
+     · md5(镜像 URL)       —— 镜像就位后的常态（也是 0.4.59 出厂的常态）。 */
+const PROVIDER_MIRROR_PORT = 8595;
+
+/* 一个订阅 URL 可能对应的全部 provider 标识。 */
+function provider_identity_hashes(clean_url) {
+	const hash = md5(clean_url);
+
+	return [hash, md5(sprintf('http://127.0.0.1:%d/%s.sub', PROVIDER_MIRROR_PORT, hash))];
+}
+
+/* 该订阅 URL 的任一形态是否等于 identity。 */
+function subscription_matches_identity(url, identity) {
+	const clean = replace(url, /#.*$/, '');
+
+	if (isEmpty(clean))
+		return false;
+
+	const list = provider_identity_hashes(clean);
+
+	for (let i = 0; i < length(list); i++)
+		if (list[i] === identity)
+			return true;
+
+	return false;
+}
+
 let subscription_urls = all_subscription_urls;
 /* 「只更新某一个机场」只应在**面板单机场「更新」按钮**这条链路上生效：
-   它把 md5(订阅URL) 写进 provider-update-id，然后由 update_provider.sh 以
+   它把 provider 标识写进 provider-update-id，然后由 update_provider.sh 以
    --source "面板单个机场「更新」按钮" 调用本脚本。其它任何触发——定时任务、
    手动「更新全部」、服务启动自愈——都必须更新全部订阅。
    历史 bug：这个文件写进去后**再没人删**，于是只要点过一次单机场更新，
@@ -109,7 +149,7 @@ const provider_update_trigger = (provider_update_id !== '' &&
 	match(cli_source, /面板单个机场/));
 if (provider_update_trigger)
 	subscription_urls = filter(all_subscription_urls, (url) =>
-		md5(replace(url, /#.*$/, '')) === provider_update_id);
+		subscription_matches_identity(url, provider_update_id));
 else if (provider_update_id !== '')
 	system('rm -f ' + RUN_DIR + '/provider-update-id');
 
