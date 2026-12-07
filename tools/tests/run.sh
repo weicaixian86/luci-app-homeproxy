@@ -3029,6 +3029,18 @@ else
 	bad "score split is not base-90 + speed-10 (or the speed penalty is not persisted)"
 fi
 
+# score_settings_set 的 args 必须用「空对象字面量」声明嵌套对象参数：
+#   rpcd-mod-ucode 不认 'object' 这个类型名字符串，会退化成 String，于是前端
+#   传 {"settings":{...}} 被 ubus 判 Invalid argument（result:[2]），保存永远
+#   不落盘（0.4.63 实机 237：uci 里 5 个 score_* 键全空，cron 一直停在默认）。
+#   正确写法参考 docker_rpc.uc 的 body: {}。这里锁死不回退。
+if grep -q 'args: { settings: {} },' "$LP" \
+   && ! grep -q "args: { settings: 'object' }," "$LP"; then
+	ok "score_settings_set declares the settings arg as a real object (not the bogus 'object' type)"
+else
+	bad "score_settings_set arg type regression: nested object will be rejected by rpcd"
+fi
+
 # writeHeaderFile() 的判空不能借用 homeproxy.uc 的 isEmpty()：rpcd 插件没有
 # import 它，调用会抛 Reference error；score_status 的 try/catch 会把它吞成
 # 「没有任何综合评分组」，于是页面上明明有评分组却显示空提示。

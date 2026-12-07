@@ -2872,7 +2872,7 @@ const methods = {
 	},
 
 	score_settings_set: {
-		args: { settings: 'object' },
+		args: { settings: {} },
 		call: function(req) {
 			const s = req.args?.settings;
 			if (type(s) !== 'object')
