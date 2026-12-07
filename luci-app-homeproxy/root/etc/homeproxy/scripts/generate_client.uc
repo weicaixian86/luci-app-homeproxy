@@ -184,6 +184,8 @@ if (routing_mode !== 'custom') {
 	main_node = uci.get(uciconfig, ucimain, 'main_node') || 'nil';
 	main_udp_node = uci.get(uciconfig, ucimain, 'main_udp_node') || 'nil';
 	dedicated_udp_node = !isEmpty(main_udp_node) && !(main_udp_node in ['same', main_node]);
+	default_outbound_dns = uci.get(uciconfig, uciroutingsetting, 'default_outbound_dns');
+	dns_default_server = 'default-dns';
 
 	dns_server = uci.get(uciconfig, ucimain, 'dns_server');
 	if (isEmpty(dns_server) || dns_server === 'wan')
@@ -1533,7 +1535,7 @@ if (!isEmpty(ntp_server))
 		   "detour to an empty direct outbound makes no sense"），表现为
 		   `ERROR ntp: initialize time: detour to an empty direct outbound makes no sense`
 		   —— 时间同步完全失效（237 实测）。省略 detour 时内核用隐式默认出站，正常。 */
-		domain_resolver: 'default-dns',
+		domain_resolver: get_resolver(default_outbound_dns) || 'default-dns',
 	};
 
 /* DNS start */
@@ -1558,6 +1560,30 @@ config.dns = {
 	disable_expire: strToBool(dns_disable_cache_expire),
 	client_subnet: dns_client_subnet
 };
+
+uci.foreach(uciconfig, ucidnsserver, (cfg) => {
+	if (!isSectionEnabled(cfg.enabled))
+		return;
+
+	let outbound = get_outbound(cfg.outbound);
+	if (outbound === 'direct-out' && isEmpty(self_mark))
+		outbound = null;
+
+	push(config.dns.servers, {
+		tag: 'cfg-' + cfg['.name'] + '-dns',
+		...parse_custom_dnsserver(cfg),
+		headers: cfg.headers,
+		tls: cfg.tls_sni ? {
+			enabled: true,
+			server_name: cfg.tls_sni
+		} : null,
+		domain_resolver: (cfg.address_resolver || cfg.address_strategy) ? {
+			server: get_resolver(cfg.address_resolver || dns_default_server),
+			strategy: cfg.address_strategy
+		} : null,
+		detour: outbound
+	});
+});
 
 if (!isEmpty(main_node)) {
 	/* Main DNS */
@@ -1629,31 +1655,6 @@ if (!isEmpty(main_node)) {
 		});
 	}
 } else if (!isEmpty(default_outbound)) {
-	/* DNS servers */
-	uci.foreach(uciconfig, ucidnsserver, (cfg) => {
-		if (!isSectionEnabled(cfg.enabled))
-			return;
-
-		let outbound = get_outbound(cfg.outbound);
-		if (outbound === 'direct-out' && isEmpty(self_mark))
-			outbound = null;
-
-		push(config.dns.servers, {
-			tag: 'cfg-' + cfg['.name'] + '-dns',
-			...parse_custom_dnsserver(cfg),
-			headers: cfg.headers,
-			tls: cfg.tls_sni ? {
-				enabled: true,
-				server_name: cfg.tls_sni
-			} : null,
-			domain_resolver: (cfg.address_resolver || cfg.address_strategy) ? {
-				server: get_resolver(cfg.address_resolver || dns_default_server),
-				strategy: cfg.address_strategy
-			} : null,
-			detour: outbound
-		});
-	});
-
 	/* 本地 .lan 域名交给系统解析器（dnsmasq），避免被送到公共 DoH 后
 	   NXDOMAIN 并泄露内网主机名。必须放在用户 DNS 规则之前。
 	   面板 routing.lan_system_dns=0 可关闭。 */
@@ -2222,9 +2223,11 @@ if (sniff_override === '1')
 /* Routing rules */
 if (!isEmpty(main_node)) {
 	/* Avoid DNS loop */
+	const ddr_resolver = get_resolver(default_outbound_dns);
+	const ddr_fallback = (routing_mode === 'bypass_mainland_china') ? 'china-dns' : 'default-dns';
 	config.route.default_domain_resolver = {
 		action: 'route',
-		server: (routing_mode === 'bypass_mainland_china') ? 'china-dns' : 'default-dns',
+		server: (ddr_resolver && ddr_resolver !== 'default-dns' && ddr_resolver !== 'system-dns') ? ddr_resolver : ddr_fallback,
 		strategy: (ipv6_support !== '1') ? 'prefer_ipv4' : null
 	};
 

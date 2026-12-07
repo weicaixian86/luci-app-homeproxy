@@ -312,12 +312,20 @@ uci.foreach(uciconfig, ucidnsserver, (cfg) => {
 		uci.delete(uciconfig, cfg['.name'], 'address');
 	}
 
-	if (cfg.strategy) {
-		if (cfg['.name'] === default_dns_server)
+	/* 「默认」在旧配置里是空串或缺项：空串不能写回 default_strategy，
+	   否则会被当成显式设置；缺项与空串都要保证该项不存在。 */
+	if (cfg['.name'] === default_dns_server) {
+		if (cfg.strategy)
 			uci.set(uciconfig, ucidns, 'default_strategy', cfg.strategy);
-		dns_server_migration[cfg['.name']] = { strategy: cfg.strategy };
-		uci.delete(uciconfig, cfg['.name'], 'strategy');
+		else
+			uci.delete(uciconfig, ucidns, 'default_strategy');
 	}
+
+	if (cfg.strategy)
+		dns_server_migration[cfg['.name']] = { strategy: cfg.strategy };
+
+	/* 旧 dns_server.strategy 字段已废弃，空值也一并清掉。 */
+	uci.delete(uciconfig, cfg['.name'], 'strategy');
 
 	if (cfg.client_subnet) {
 		if (cfg['.name'] === default_dns_server)
