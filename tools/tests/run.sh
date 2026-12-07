@@ -3019,7 +3019,7 @@ fi
 #   ② 两段相加才是综合分，不再是「基础分满分 100 + 速度额外加分再截断」；
 #   ③ 没有速度样本时 speed_score 为 null（面板显示「—」），不能当 0 分。
 if grep -q 'base_sc = int(q \* 0.9 + 0.5)' "$LP" \
-   && grep -q 'sc = base_sc + (speed_sc ?? 0)' "$LP" \
+   && grep -q 'base_sc + (speed_sc ?? 0)' "$LP" \
    && grep -q 'const SPEED_MAX_PENALTY = 0.10' "$LP" \
    && grep -q 'st.speed_pen = spen' "$SN" \
    && grep -q 'Base %d/90 + speed %s/10 = %d/100' "$SJ" \
@@ -3027,6 +3027,41 @@ if grep -q 'base_sc = int(q \* 0.9 + 0.5)' "$LP" \
 	ok "scores split into base 90 + speed 10 = 100, with a persisted speed penalty"
 else
 	bad "score split is not base-90 + speed-10 (or the speed penalty is not persisted)"
+fi
+
+# 速度分及时并入排行与切换（2026-12-08 用户定稿）：
+#   ① 有有效速度样本时，选优/切换一律用综合分 sc_rank，不再只比基础分；
+#   ② 没有速度样本时退回纯基础分（与旧行为一致）——靠 active_has_speed 切换口径；
+#   ③ 现任评分与选优同一口径（含速度），否则 "best" 和 "incumbent" 不在同一把尺子上；
+#   ④ 手动测速（score_speed_update）完成后自动补跑一轮评分，排行即时更新，不用等 cron。
+if grep -q 'let active_has_speed = (speed_n > 0);' "$SN" \
+   && grep -q 'const sc_rank = (active_has_speed && speeds\[m\] != null && speeds\[m\] > 0) ? sc : sc_base;' "$SN" \
+   && grep -q 'if (sc_rank < best_score)' "$SN" \
+   && ! grep -q 'if (sc_base < best_score)' "$SN" \
+   && grep -q 'compute_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, now_ts)' "$SN"; then
+	ok "switching ranks by total score (base+speed) when speed samples exist, else by base score"
+else
+	bad "switching still ignores the speed score (or lost the base-only fallback)"
+fi
+
+if grep -q 'score_speedtest.uc --manual' "$LP" \
+   && grep -q 'score_nodes.uc >/dev/null 2>&1 ) &' "$LP"; then
+	ok "a manual speed test is followed by a scoring round so the ranking updates immediately"
+else
+	bad "manual speed test does not re-score afterwards (ranking would wait for cron)"
+fi
+
+# 展示层（score_status / score_group_members）与评分器口径必须一致：
+#   只有「全组可用成员都有速度样本」才把速度分并入排行分，否则按纯基础分。
+#   否则 speed_sc=null（缺样本）被当 0，有样本的快节点凭空多 0~10 分，
+#   与前端的切换依据（评分器只比综合成本分）打架，出现「榜单第1 却不是当前节点」
+#   且 never-switch 的假象（2026-12-08 237 现场）。
+if grep -q 'let group_has_speed = false;' "$LP" \
+   && grep -q 'sc = group_has_speed ? (base_sc + (speed_sc ?? 0)) : base_sc;' "$LP" \
+   && ! grep -q 'sc = base_sc + (speed_sc ?? 0);$' "$LP"; then
+	ok "score ranking only adds the speed score when the whole group has speed samples"
+else
+	bad "score ranking mixes speed/no-speed nodes (speed shown as bonus, switching uses cost)"
 fi
 
 # score_settings_set 的 args 必须用「空对象字面量」声明嵌套对象参数：

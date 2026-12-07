@@ -960,6 +960,13 @@ function run(already_locked, reuse_fresh) {
 	else
 		log('无有效主动测速样本：速度项不计分（可在「评分数据」页开启主动全量测速）。');
 
+	/* 全局是否有有效速度样本（2026-12-08 用户定稿）：
+	   · 有 → 选优/切换/排行一律用「基础分+速度分」（综合分），速度分及时生效；
+	   · 无 → 全部退回纯基础分，和旧行为完全一致。
+	   用全局标志而不是逐节点判断：避免「部分节点有速度样本、部分没有」时，
+	   同一组里有的按综合分有的按基础分，口径不一致导致排序错乱。 */
+	let active_has_speed = (speed_n > 0);
+
 	/* 组间时间预算（2026-12-06 二次定稿）：原来把剩余时间按「剩余组数」均分，
 	   可各组节点数差异巨大 —— 「全球自动」一组就 159 个节点，却和只有几个节点的
 	   小组合拿一样多时间（1/N），于是大组被 deadline 截断、大量节点没测完，
@@ -1157,11 +1164,15 @@ function run(already_locked, reuse_fresh) {
 			}
 			if (!st || !st.ok || st.delay == null)
 				continue;
-			/* 基础分：延时+丢包+抖动+退化+业务失败，不含速度。切换只看
-			   基础分；速度只参与展示/排行，避免带宽抖动导致来回切。 */
+			/* 基础分：延时+丢包+抖动+退化+业务失败，不含速度。 */
 			const sc_base = compute_score(st, null, 0, now_ts);
 			/* 综合分：基础分 + 主动测速项（封顶 0.10，百分制 10 分）。 */
 			const sc = compute_score(st, speeds[m] ?? null, speed_ref, now_ts);
+			/* 切换/排行用分（2026-12-08 用户定稿）：有有效速度样本时用「综合分」
+			   （基础分+速度分），速度分及时加入排行、并按总分切换最优；没有
+			   速度样本时退回纯基础分（与旧行为一致）。这样「速度分完成即生效」，
+			   而没测速的组/节点仍按基础分排序，两者不冲突。 */
+			const sc_rank = (active_has_speed && speeds[m] != null && speeds[m] > 0) ? sc : sc_base;
 			/* 速度惩罚单独存：面板要按「基础分满分 90 + 速度分满分 10」拆分
 			   展示。不能靠 sc - sc_base 反推——样本新鲜度衰减会同时作用在
 			   两个原始分上，差值不等于真实速度惩罚。
@@ -1185,8 +1196,8 @@ function run(already_locked, reuse_fresh) {
 			   有效期判断都会失真。 */
 			if (speeds[m] != null && active.updated > 0)
 				st.speed_ts = active.updated;
-			if (sc_base < best_score) {
-				best_score = sc_base;
+			if (sc_rank < best_score) {
+				best_score = sc_rank;
 				best_tag = m;
 			}
 		}
@@ -1216,10 +1227,14 @@ function run(already_locked, reuse_fresh) {
 			continue;
 		}
 
-		/* 现任评分（用于容差防抖） */
+		/* 现任评分（用于容差防抖）：与选优同一口径——有速度样本用综合分，
+		   没有就用基础分，保证「最优」和「现任」在同一把尺子上比较。 */
 		const inc_st = state.members?.[incumbent] ?? null;
-		/* 现任基础分（用于容差防抖）：不含速度，切换只按质量门槛。 */
-		const incumbent_score = (inc_st && inc_st.ok) ? compute_score(inc_st, null, 0, now_ts) : 9999;
+		const incumbent_score = (inc_st && inc_st.ok)
+			? (active_has_speed
+				? compute_score(inc_st, speeds[incumbent] ?? null, speed_ref, now_ts)
+				: compute_score(inc_st, null, 0, now_ts))
+			: 9999;
 
 		const score_gain = incumbent_score - best_score;
 		const required_gain = (incumbent_score * TOLERANCE > MIN_SCORE_GAIN) ? incumbent_score * TOLERANCE : MIN_SCORE_GAIN;

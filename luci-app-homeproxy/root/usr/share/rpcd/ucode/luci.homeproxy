@@ -2985,7 +2985,11 @@ const methods = {
 				return { result: false, error: 'tester_missing' };
 			if (access('/var/run/homeproxy/score_speedtest.lock'))
 				return { result: false, error: 'already_running' };
-			system('( ucode -L /etc/homeproxy/scripts -S /etc/homeproxy/scripts/score_speedtest.uc --manual >/dev/null 2>&1 ) &');
+			/* 只测速不评分（基础分保持不变）。测速完成后立刻补跑一轮基础评分，
+			   让速度分及时并入综合分、排行与切换依据立即更新，不用等下一次
+			   cron。`;` 串联：测速失败也照样重评分（速度项按无样本处理）。 */
+			system('( ucode -L /etc/homeproxy/scripts -S /etc/homeproxy/scripts/score_speedtest.uc --manual >/dev/null 2>&1; ' +
+				'ucode -L /etc/homeproxy/scripts -S /etc/homeproxy/scripts/score_nodes.uc >/dev/null 2>&1 ) &');
 			return { result: true };
 		}
 	},
@@ -3114,6 +3118,21 @@ const methods = {
 				}
 
 				const ok_count = length(filter(list, (x) => x.ok));
+				/* 速度分是否参与本组排行（2026-12-08 用户定稿，与评分器口径一致）：
+				   只有「组内所有可用成员都有速度样本」时才把速度分计入 sc，
+				   否则退回纯基础分排行。理由：speed_sc 在缺样本时是 null，若按
+				   0 加成，有样本的快节点会凭空多 0~10 分、把没样本的节点挤下
+				   排行，且与实际切换依据（评分器只比综合成本分）不一致。
+				   评分器侧同样是 active_has_speed 全组口径，两边必须同源。 */
+				let group_has_speed = false;
+				{
+					let ok_members = filter(list, (x) => x.ok);
+					let with_speed = filter(ok_members, (x) => {
+						const sp = members_state[x.name]?.speed_pen;
+						return sp != null && sp >= 0;
+					});
+					group_has_speed = (length(ok_members) > 0 && length(with_speed) === length(ok_members));
+				}
 				/* 评分拆成两段、合计 100 分（2026-12-07 用户定稿）：
 				     基础分 = 延时/丢包/退化/业务失败 → 满分 90
 				     速度分 = 主动全量测速          → 满分 10
@@ -3154,7 +3173,9 @@ const methods = {
 							speed_sc = int(s10 + 0.5);
 							if (speed_sc > 10) speed_sc = 10;
 						}
-						sc = base_sc + (speed_sc ?? 0);
+						/* 只有全组都有速度样本才把速度分并入排行分；否则按纯基础分
+						   排序，避免「缺样本=0」把有样本节点抬高的口径混乱。 */
+						sc = group_has_speed ? (base_sc + (speed_sc ?? 0)) : base_sc;
 					}
 					x.score = sc;
 					x.base = base_sc;
@@ -3265,6 +3286,16 @@ const methods = {
 				const deg = (st && st.deg) ? 1 : 0;
 				push(list, { name: name, delay: delay, ok: ok, loss: loss, speed: speed, speed_ts: speed_ts, deg: deg });
 			}
+			/* 与 score_status 同口径：全组可用成员都有速度样本才把速度并入排行分。 */
+			let group_has_speed = false;
+			{
+				let ok_members = filter(list, (x) => x.ok);
+				let with_speed = filter(ok_members, (x) => {
+					const sp = ms[x.name]?.speed_pen;
+					return sp != null && sp >= 0;
+				});
+				group_has_speed = (length(ok_members) > 0 && length(with_speed) === length(ok_members));
+			}
 			for (let x in list) {
 				let base_sc = 0, speed_sc = null, sc = 0;
 				/* 同上：失败成员一律 0 分，绝不读残留的 score。
@@ -3289,7 +3320,8 @@ const methods = {
 						speed_sc = int(s10 + 0.5);
 						if (speed_sc > 10) speed_sc = 10;
 					}
-					sc = base_sc + (speed_sc ?? 0);
+					/* 与 score_status 同口径：全组都有速度样本才把速度并入排行分。 */
+					sc = group_has_speed ? (base_sc + (speed_sc ?? 0)) : base_sc;
 				}
 				x.score = sc;
 				x.base = base_sc;
