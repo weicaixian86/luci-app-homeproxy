@@ -5729,8 +5729,9 @@ else
 fi
 
 # 预览稿的默认测速时间点应为 04:00（与真实页 score.js / rpcd 默认一致）。
-if [ -f "$SCORE_PREVIEW" ] \
-   && grep -q 'value="04:00"' "$SCORE_PREVIEW" \
+if [ ! -f "$SCORE_PREVIEW" ]; then
+	skip "score preview not present (optional local mock)"
+elif grep -q 'value="04:00"' "$SCORE_PREVIEW" \
    && grep -q '速度评分每天 04:00' "$SCORE_PREVIEW"; then
 	ok "score preview defaults the speed test time to 04:00"
 else
