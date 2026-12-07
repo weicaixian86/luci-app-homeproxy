@@ -42,7 +42,7 @@
 		}
 	},
 	"admin/services/homeproxy/score": {
-		"title": "Score Data",
+		"title": "Overall Score",
 		"order": 28,
 		"action": {
 			"type": "view",

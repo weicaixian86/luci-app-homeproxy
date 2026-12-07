@@ -40,6 +40,10 @@ function hasKernelModule(kmod) {
 
 const HP_DIR = '/etc/homeproxy';
 const RUN_DIR = '/var/run/homeproxy';
+/* 速度分满分对应的算法惩罚上限（与 score_nodes.uc 的 SPEED_MAX_PENALTY
+   必须一致）：评分器把速度项折算成 0~0.10 的扣分，这里反推成 0~10 分。
+   两处硬编码是既有约定（rpcd 插件不 import 评分器脚本），改动时同步。 */
+const SPEED_MAX_PENALTY = 0.10;
 /* 生成器的 RULESET_DIR（generate_client.uc:52），内置规则集与用户规则集
    都落在同一个目录里，路径必须逐字一致。 */
 const RULESET_DIR = HP_DIR + '/ruleset';
@@ -766,8 +770,7 @@ const methods = {
 					interval: '30m'
 				},
 				dns: {
-					default_server: 'default-dns',
-					default_strategy: 'ipv4_only'
+					default_server: 'default-dns'
 				},
 				subscription: {
 					auto_update: '1',
@@ -2793,10 +2796,206 @@ const methods = {
 		}
 	},
 
+	/* 评分页「全量测试设置」：基础分与速度分分开配置。
+	   基础分 = 延时/丢包/退化探测的定时（分钟间隔）。
+	   速度分 = 主动全量测速，调度支持 off / interval（每 N 分钟）/
+	   daily（每天 HH:MM）/ weekly（每周几 HH:MM），另含线程、数据量、
+	   超时、地址等参数。
+	   保存后只重写 cron（score_cron.sh），不重启生产内核。 */
+	score_settings_get: {
+		call: function() {
+			const uci = cursor();
+			uci.load('homeproxy');
+			const g = (k, d) => {
+				const v = trim(uci.get('homeproxy', 'config', k) ?? '');
+				return length(v) ? v : d;
+			};
+			const ok_interval = (n) => (n === 0 || (n >= 1 && n <= 59) ||
+				(n >= 60 && n <= 1440 && n % 60 === 0));
+			/* 基础评分是必做项（2026-12-07 用户定稿）：不允许 0（关闭）。
+			   老配置里残留的 0 一律按 30 分钟处理，UI 也不再提供「关闭」。 */
+			const ok_base = (n) => (n >= 1 && n <= 59) ||
+				(n >= 60 && n <= 1440 && n % 60 === 0);
+			let base = int(g('score_update_interval', '30'));
+			if (!ok_base(base)) base = 30;
+
+			/* 调度模式：新键优先；老配置只有 enable+interval，按同一口径映射。 */
+			let speed_int = int(g('score_speed_interval', '0'));
+			if (!ok_interval(speed_int)) speed_int = 0;
+			let speed_enable = g('score_speed_enable', '0') === '1' ? 1 : 0;
+			let sched = g('score_speed_schedule', '');
+			if (sched !== 'off' && sched !== 'interval' && sched !== 'daily' && sched !== 'weekly')
+				sched = (speed_enable && speed_int > 0) ? 'interval' : 'off';
+
+			/* 时间点归一化成 HH:MM；非法则回落 04:00。 */
+			const norm_at = (v) => {
+				const m = match(v, /^([0-9]{1,2}):([0-9]{2})$/);
+				if (!m) return '04:00';
+				const hh = int(m[1]), mm = int(m[2]);
+				if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '04:00';
+				return sprintf('%02d:%02d', hh, mm);
+			};
+			let speed_at = norm_at(g('score_speed_at', '04:00'));
+			let speed_wd = int(g('score_speed_weekday', '1'));
+			if (speed_wd < 0 || speed_wd > 6) speed_wd = 1;
+
+			/* 默认值与 score_speedtest.uc 保持一致（200 节点友好）：
+			   2 MB × 200 ≈ 400 MB/轮，1 线程、5 秒超时。 */
+			let threads = int(g('score_speed_threads', '1'));
+			if (threads < 1) threads = 1;
+			if (threads > 8) threads = 8;
+			let size = int(g('score_speed_size', '2'));
+			if (size < 1) size = 1;
+			if (size > 100) size = 100;
+			let timeout = int(g('score_speed_timeout', '5'));
+			if (timeout < 5) timeout = 5;
+			if (timeout > 60) timeout = 60;
+			let url = g('score_speed_url', 'https://speed.cloudflare.com/__down');
+			if (!match(url, /^https?:\/\/[^ ]+$/))
+				url = 'https://speed.cloudflare.com/__down';
+			return {
+				result: true,
+				settings: {
+					score_update_interval: base,
+					score_speed_schedule: sched,
+					score_speed_interval: speed_int,
+					score_speed_at: speed_at,
+					score_speed_weekday: speed_wd,
+					score_speed_enable: (sched === 'off') ? 0 : 1,
+					score_speed_threads: threads,
+					score_speed_size: size,
+					score_speed_timeout: timeout,
+					score_speed_url: url
+				}
+			};
+		}
+	},
+
+	score_settings_set: {
+		args: { settings: 'object' },
+		call: function(req) {
+			const s = req.args?.settings;
+			if (type(s) !== 'object')
+				return { result: false, error: 'missing_settings' };
+
+			const ok_interval = (n) => (n === 0 || (n >= 1 && n <= 59) ||
+				(n >= 60 && n <= 1440 && n % 60 === 0));
+			/* 基础评分必做：0 不再接受，非法值直接回落 30 分钟（见 get 处注释）。 */
+			const ok_base = (n) => (n >= 1 && n <= 59) ||
+				(n >= 60 && n <= 1440 && n % 60 === 0);
+			let base = int(s.score_update_interval ?? 30);
+			if (!ok_base(base)) base = 30;
+
+			let sched = trim(s.score_speed_schedule ?? '');
+			if (sched !== 'off' && sched !== 'interval' && sched !== 'daily' && sched !== 'weekly') {
+				/* 兼容只传 enable+interval 的旧调用方。 */
+				const legacy_on = (s.score_speed_enable === true || s.score_speed_enable === 1 ||
+					s.score_speed_enable === '1');
+				sched = legacy_on ? 'interval' : 'off';
+			}
+			let speed_int = int(s.score_speed_interval ?? 0);
+			if (!ok_interval(speed_int)) speed_int = 0;
+			if (sched === 'interval' && speed_int === 0)
+				return { result: false, error: 'invalid_speed_interval' };
+
+			let speed_at = trim(s.score_speed_at ?? '04:00');
+			const am = match(speed_at, /^([0-9]{1,2}):([0-9]{2})$/);
+			if (!am)
+				return { result: false, error: 'invalid_speed_time' };
+			const ahh = int(am[1]), amm = int(am[2]);
+			if (ahh < 0 || ahh > 23 || amm < 0 || amm > 59)
+				return { result: false, error: 'invalid_speed_time' };
+			speed_at = sprintf('%02d:%02d', ahh, amm);
+
+			let speed_wd = int(s.score_speed_weekday ?? 1);
+			if (speed_wd < 0 || speed_wd > 6)
+				return { result: false, error: 'invalid_speed_weekday' };
+
+			let threads = int(s.score_speed_threads ?? 1);
+			if (threads < 1) threads = 1;
+			if (threads > 8) threads = 8;
+			let size = int(s.score_speed_size ?? 2);
+			if (size < 1) size = 1;
+			if (size > 100) size = 100;
+			let timeout = int(s.score_speed_timeout ?? 5);
+			if (timeout < 5) timeout = 5;
+			if (timeout > 60) timeout = 60;
+			let url = trim(s.score_speed_url ?? 'https://speed.cloudflare.com/__down');
+			if (!length(url)) url = 'https://speed.cloudflare.com/__down';
+			if (!match(url, /^https?:\/\/[^ ]+$/))
+				return { result: false, error: 'invalid_url' };
+
+			const uci = cursor();
+			uci.load('homeproxy');
+			uci.set('homeproxy', 'config', 'score_update_interval', sprintf('%d', base));
+			uci.set('homeproxy', 'config', 'score_speed_schedule', sched);
+			uci.set('homeproxy', 'config', 'score_speed_enable', (sched === 'off') ? '0' : '1');
+			uci.set('homeproxy', 'config', 'score_speed_interval', sprintf('%d', speed_int));
+			uci.set('homeproxy', 'config', 'score_speed_at', speed_at);
+			uci.set('homeproxy', 'config', 'score_speed_weekday', sprintf('%d', speed_wd));
+			uci.set('homeproxy', 'config', 'score_speed_threads', sprintf('%d', threads));
+			uci.set('homeproxy', 'config', 'score_speed_size', sprintf('%d', size));
+			uci.set('homeproxy', 'config', 'score_speed_timeout', sprintf('%d', timeout));
+			uci.set('homeproxy', 'config', 'score_speed_url', url);
+			if (!uci.commit('homeproxy'))
+				return { result: false, error: 'commit_failed' };
+
+			system('sh /etc/homeproxy/scripts/score_cron.sh >/dev/null 2>&1');
+			return { result: true };
+		}
+	},
+
+	score_speed_status: {
+		call: function() {
+			let d = null;
+			try { d = json(readfile(HP_DIR + '/score_speed.json') || ''); } catch (e) {}
+			let prog = { done: 0, total: 0 };
+			try {
+				/* 运行中优先读测速临时目录里的实时进度：run.sh 每换一个
+				   节点就更新，root 的 rpcd 可直接读 nobody 的 700 目录。 */
+				let raw = readfile('/tmp/hp-speedtest/progress.txt');
+				if (!length(raw ?? ''))
+					raw = readfile(RUN_DIR + '/score_speed_progress.json');
+				const f = split(trim(raw || ''), ' ');
+				if (length(f) >= 2) {
+					prog.done = int(f[0]) || 0;
+					prog.total = int(f[1]) || 0;
+				}
+			} catch (e) {}
+			const running = access(RUN_DIR + '/score_speedtest.lock') ? true : false;
+			if (type(d) !== 'object')
+				return { result: true, updated: 0, total: 0, ok: 0, running: running, progress: prog, config: {} };
+			return {
+				result: true,
+				updated: int(d.updated ?? 0),
+				total: int(d.total ?? 0),
+				ok: int(d.ok ?? 0),
+				duration: int(d.duration ?? 0),
+				running: running,
+				progress: prog,
+				config: d.config ?? {}
+			};
+		}
+	},
+
+	score_speed_update: {
+		call: function() {
+			const script = '/etc/homeproxy/scripts/score_speedtest.uc';
+			if (!access(script))
+				return { result: false, error: 'tester_missing' };
+			if (access('/var/run/homeproxy/score_speedtest.lock'))
+				return { result: false, error: 'already_running' };
+			system('( ucode -L /etc/homeproxy/scripts -S /etc/homeproxy/scripts/score_speedtest.uc --manual >/dev/null 2>&1 ) &');
+			return { result: true };
+		}
+	},
+
 	/* 综合评分触发（异步脱管）：评分要对组内成员逐个实测（预算
 	   ceil(sqrt(n))+1 次探测，实测 60~90 秒），远超 rpcd 30 秒上限，
 	   所以与切换配置同一套写法 —— 子壳脱管执行，立即返回。
-	   注意：本文件未 import HP_DIR/shellQuote，路径硬编码（本文件惯例）。 */
+	   注意：本文件未 import HP_DIR/shellQuote，路径硬编码（本文件惯例）。
+	   语义（2026-12-07 用户定稿）：只做「基础评分」——延时/丢包/退化。
+	   速度分要单独点 score_speed_update，两者都做用 score_full_update。 */
 	score_group_update: {
 		call: function() {
 			const script = '/etc/homeproxy/scripts/score_nodes.uc';
@@ -2806,6 +3005,32 @@ const methods = {
 				return { result: false, error: 'already_running' };
 
 			system('( ucode -L /etc/homeproxy/scripts -S /etc/homeproxy/scripts/score_nodes.uc >/dev/null 2>&1 ) &');
+			return { result: true };
+		}
+	},
+
+	/* 全量评分：先跑主动测速（拿速度样本），再跑一轮基础评分。
+	   两者必须串行 —— 评分器要读 score_speed.json 才能把速度分算进去，
+	   并行会让这一轮读到上一轮的速度数据。用 shell 串起来，整条链在
+	   后台脱管执行，前端轮询 score_status 看结果。
+
+	   互斥：任一锁存在就直接返回 already_running，不排队 —— 手动触发
+	   排队会让人等很久还不知道在等什么，直接告诉用户「正在跑」更好。 */
+	score_full_update: {
+		call: function() {
+			const scorer = '/etc/homeproxy/scripts/score_nodes.uc';
+			const tester = '/etc/homeproxy/scripts/score_speedtest.uc';
+			if (!access(scorer) || !access(tester))
+				return { result: false, error: 'script_missing' };
+			if (access('/var/run/homeproxy/score_nodes.lock') ||
+			    access('/var/run/homeproxy/score_speedtest.lock'))
+				return { result: false, error: 'already_running' };
+
+			/* `;` 而不是 `&&`：测速失败（比如全部 403/429 无样本）也要继续
+			   跑基础评分，否则用户点了「全量」却什么都没发生。
+			   测速用 --manual：手动触发不受定时开关限制。 */
+			system('( ucode -L /etc/homeproxy/scripts -S ' + tester + ' --manual >/dev/null 2>&1; ' +
+				'ucode -L /etc/homeproxy/scripts -S ' + scorer + ' >/dev/null 2>&1 ) &');
 			return { result: true };
 		}
 	},
@@ -2883,38 +3108,57 @@ const methods = {
 					const tot = okc + failc;
 					const loss = (tot >= 3) ? (failc / (tot * 1.0)) : null;
 					const speed = (st && st.speed) ? st.speed : 0;
+					const speed_ts = (st && st.speed_ts) ? st.speed_ts : 0;
 					const deg = (st && st.deg) ? 1 : 0;
-					push(list, { name: name, delay: delay, ok: ok, loss: loss, speed: speed, deg: deg });
+					push(list, { name: name, delay: delay, ok: ok, loss: loss, speed: speed, speed_ts: speed_ts, deg: deg });
 				}
 
 				const ok_count = length(filter(list, (x) => x.ok));
-				/* 评分：优先用评分器持久化的算法分（多维评分，分越低越好）
-				   → 转成 0-100 质量分（quality = 100 - min(100, 分×SCORE_QUALITY_SCALE)，
-				   越高越好，与「评分」列语义一致）。评分器没跑过/成员失败时回退
-				   延迟映射（最优=100，每慢 8ms 减 1 分），保证有内容可显示。
+				/* 评分拆成两段、合计 100 分（2026-12-07 用户定稿）：
+				     基础分 = 延时/丢包/退化/业务失败 → 满分 90
+				     速度分 = 主动全量测速          → 满分 10
+				   评分器持久化的是「分越低越好」的原始分（0~1.5），这里先转成
+				   0-100 质量分（quality = 100 - min(100, 原始分×100)），再乘
+				   0.9 折成 90 分制。速度分用评分器持久化的 speed_pen
+				   （0~0.10 的惩罚）反推：10 × (1 - pen/0.10)；没有有效样本时
+				   为 null，面板显示「—」，不当作 0 分。
 
-				   ⚠ 系数取 100（不是 50）：算法分在好节点区间高度聚集
-				   （237 现场 43 个有分节点：p00=0.0925、p25=0.1096、中位=0.1563、
-				   p90=0.3290）。×50 时前 10 名全被压成 95 分，Top3 之间完全看不出
-				   差距；×100 后前 10 名落在 89-91 三档、中位 84、最差 62，既保住
-				   「好节点高分」又不丢区分度。 */
+				   ⚠ 为什么不用 score - base_score 反推速度分：样本新鲜度衰减
+				   会同时作用在两个原始分上，差值只是惩罚的一部分，反推出来的
+				   速度分偏小且随样本变旧而漂移。 */
 				for (let x in list) {
-					let sc = 0;
+					let base_sc = 0, speed_sc = null, sc = 0;
 					/* ⚠ 失败/无样本成员一律 0 分：state.members[].score 是评分器
 					   上次成功时算的分，节点现在超时失败后该字段不会清零——
 					   若仍读它，界面会把「超时/失败」的节点显示成 74 分并排到
 					   首位（2026-11-20 现场：香港高速05 ok=false 但 score 残留
 					   0.53 → 74 分，弹窗列表第一名）。所以先判 x.ok。 */
-					if (!x.ok || x.delay == null)
+					if (!x.ok || x.delay == null) {
+						base_sc = 0;
+						speed_sc = 0;
 						sc = 0;
-					else {
-						const alg = members_state[x.name]?.score ?? null;
-						if (alg != null)
-							sc = max(0, 100 - min(100, int(alg * 100 + 0.5)));
+					} else {
+						let q = 0;   /* 基础质量分 0-100 */
+						const alg_b = members_state[x.name]?.base_score ?? null;
+						if (alg_b != null)
+							q = max(0, 100 - min(100, int(alg_b * 100 + 0.5)));
 						else if (best != null)
-							sc = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
+							q = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
+						/* 90 分制：四舍五入到整分，上限 90 */
+						base_sc = int(q * 0.9 + 0.5);
+						if (base_sc > 90) base_sc = 90;
+						const spen = members_state[x.name]?.speed_pen ?? null;
+						if (spen != null && spen >= 0) {
+							let s10 = 10 * (1 - spen / SPEED_MAX_PENALTY);
+							if (s10 < 0) s10 = 0;
+							speed_sc = int(s10 + 0.5);
+							if (speed_sc > 10) speed_sc = 10;
+						}
+						sc = base_sc + (speed_sc ?? 0);
 					}
 					x.score = sc;
+					x.base = base_sc;
+					x.speed_score = speed_sc;
 				}
 
 				/* 按评分降序、延迟升序取前三 */
@@ -2926,16 +3170,25 @@ const methods = {
 				let c = 0;
 				for (let x in sorted) {
 					if (!x.ok) continue;
-					push(top, { name: x.name, delay: x.delay, score: x.score, loss: x.loss, speed: x.speed, deg: x.deg });
+					push(top, { name: x.name, delay: x.delay, score: x.score, base: x.base, speed_score: x.speed_score, loss: x.loss, speed: x.speed, speed_ts: x.speed_ts, deg: x.deg });
 					if (++c >= 3) break;
 				}
 
 				/* 当前选中成员的评分 */
 				const now = p.now ?? '';
-				let now_delay = null, now_score = 0, now_loss = 0, now_speed = 0, now_deg = 0;
+				let now_delay = null, now_score = 0, now_base = 0, now_speed_score = null;
+				let now_loss = 0, now_speed = 0, now_speed_ts = 0, now_deg = 0;
 				for (let x in list) {
-					if (x.name === now) { now_delay = x.delay; now_score = x.score; now_loss = x.loss; now_speed = x.speed; now_deg = x.deg; break; }
+					if (x.name === now) { now_delay = x.delay; now_score = x.score; now_base = x.base; now_speed_score = x.speed_score; now_loss = x.loss; now_speed = x.speed; now_speed_ts = x.speed_ts; now_deg = x.deg; break; }
 				}
+
+				/* 速度样本覆盖率：只有足够样本（≥3 且覆盖≥50%）时评分器才会
+				   启用组内 P90 锚定；否则速度只展示、不参与排行。 */
+				let speed_n = 0;
+				const now_check = time();
+				for (let x in list)
+					if (x.speed > 0 && x.speed_ts > 0 && now_check - x.speed_ts <= 86400)
+						speed_n++;
 
 				push(groups, {
 					tag: tag,
@@ -2943,10 +3196,15 @@ const methods = {
 					now_delay: now_delay,
 					now_loss: now_loss,
 					now_speed: now_speed,
+					now_speed_ts: now_speed_ts,
 					now_deg: now_deg,
 					score: now_score,
+					base: now_base,
+					speed_score: now_speed_score,
 					ok: ok_count,
 					total: length(list),
+					speed_count: speed_n,
+					speed_applied: (speed_n >= 3 && speed_n >= length(list) * 0.5),
 					top: top,
 					updated: state.updated ?? 0
 				});
@@ -3003,23 +3261,39 @@ const methods = {
 				const tot = okc + failc;
 				const loss = (tot >= 3) ? (failc / (tot * 1.0)) : null;
 				const speed = (st && st.speed) ? st.speed : 0;
+				const speed_ts = (st && st.speed_ts) ? st.speed_ts : 0;
 				const deg = (st && st.deg) ? 1 : 0;
-				push(list, { name: name, delay: delay, ok: ok, loss: loss, speed: speed, deg: deg });
+				push(list, { name: name, delay: delay, ok: ok, loss: loss, speed: speed, speed_ts: speed_ts, deg: deg });
 			}
 			for (let x in list) {
-				let sc = 0;
+				let base_sc = 0, speed_sc = null, sc = 0;
 				/* 同上：失败成员一律 0 分，绝不读残留的 score。
-				   系数与 score_status 保持一致（×100，见该处注释）。 */
-				if (!x.ok || x.delay == null)
+				   基础分/速度分口径与 score_status 完全一致（90 + 10 = 100）。 */
+				if (!x.ok || x.delay == null) {
+					base_sc = 0;
+					speed_sc = 0;
 					sc = 0;
-				else {
-					const alg = ms[x.name]?.score ?? null;
-					if (alg != null)
-						sc = max(0, 100 - min(100, int(alg * 100 + 0.5)));
+				} else {
+					let q = 0;
+					const alg_b = ms[x.name]?.base_score ?? null;
+					if (alg_b != null)
+						q = max(0, 100 - min(100, int(alg_b * 100 + 0.5)));
 					else if (best != null)
-						sc = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
+						q = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
+					base_sc = int(q * 0.9 + 0.5);
+					if (base_sc > 90) base_sc = 90;
+					const spen = ms[x.name]?.speed_pen ?? null;
+					if (spen != null && spen >= 0) {
+						let s10 = 10 * (1 - spen / SPEED_MAX_PENALTY);
+						if (s10 < 0) s10 = 0;
+						speed_sc = int(s10 + 0.5);
+						if (speed_sc > 10) speed_sc = 10;
+					}
+					sc = base_sc + (speed_sc ?? 0);
 				}
 				x.score = sc;
+				x.base = base_sc;
+				x.speed_score = speed_sc;
 			}
 			/* 失败成员（score=0）自然沉底；同为 0 分时把失败/无延迟的排最后。 */
 			list = sort(list, (a, b) => { if (b.score !== a.score) return b.score - a.score; return (a.delay ?? 999999) - (b.delay ?? 999999); });

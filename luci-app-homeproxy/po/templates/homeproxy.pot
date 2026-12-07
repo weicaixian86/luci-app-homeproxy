@@ -3237,6 +3237,15 @@ msgstr ""
 msgid "System DNS"
 msgstr ""
 
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1447
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2065
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2595
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2727
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2910
+#: htdocs/luci-static/resources/view/homeproxy/client.js:3365
+msgid "System DNS (needed to resolve /etc/hosts and dnsmasq local names)"
+msgstr ""
+
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2182
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2480
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2978

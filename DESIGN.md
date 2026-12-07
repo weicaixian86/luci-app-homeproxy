@@ -114,13 +114,13 @@ Craft shows up as precision, not ornament. Cards sit on a single soft ambient sh
 A semantic signal palette on a quiet gray-and-white structural base: color is instrumentation, never decoration.
 
 ### Primary
-- **Signal Green** (#1b7a43, deepened from #1f8a4c for WCAG AA at 14px): The dominant meaning color. Used for the best score, healthy state, success text, the score column, and the "View all" affordance. Its mint companion **Signal Green Mint** (#e8f5e9) fills the "Scoring"/status pill background, and **Signal Green Deep** (#2d6d2d) is its readable text pair. **Signal Green Soft** (#2eb872) is the live "ok" status dot.
+- **Signal Green** (#1b7a43, deepened from #1f8a4c for WCAG AA at 14px): The dominant meaning color. Used for good-tier scores (≥80), healthy state, success text, the "View all" affordance, and the base segment of the score bar. Its mint companion **Signal Green Mint** (#e8f5e9) fills the "Scoring"/status pill background, and **Signal Green Deep** (#2d6d2d) is its readable text pair. **Signal Green Soft** (#2eb872) is the live "ok" status dot.
 
 ### Secondary
 - **Brand Blue** (#2b5bd7): The interaction/primary-action color. It marks interactive controls and the manual-selection semantic — "manual" chips and LuCI action buttons both draw from it. Execution-type buttons that are merely repeatable actions (check / update / download) may sit as neutral outlined buttons so that blue stays a scarce "act now" signal. **Brand Blue Bright** (#4a7dff) is its soft fallback (`var(--primary, #4a7dff)`) when a theme token is absent.
 
 ### Tertiary
-- **Calibrated Ink Tokens** (`--hp-danger` #a12825, `--hp-warn` #8a5a00): WCAG AA-calibrated text values derived from Fault Red and Caution Amber, used by the score console's inline styles (danger text on white ≈7.4:1; warn on inset ≈5:1). Dark-theme ink values ship alongside in the token block.
+- **Calibrated Ink Tokens** (`--hp-danger` #a12825, `--hp-warn` #8a5a00): WCAG AA-calibrated text values derived from Fault Red and Caution Amber, used by the score console's inline styles and score tiers (danger text on white ≈7.4:1; warn on inset ≈5:1). Dark-theme ink values ship alongside in the token block.
 - **Caution Amber** (#e08a1e): Reserved for "caution/auto" state — auto-selection tags and non-fatal warnings. **Caution Amber Text** (#b06a00) is its legible text pair.
 
 ### Neutral
@@ -156,7 +156,7 @@ A semantic signal palette on a quiet gray-and-white structural base: color is in
 
 ## Layout
 
-A centered, single-column console: the score grid is capped at 860px and centered (`max-width: 860px; margin: 0 auto`), so wide router screens do not spread dense data into unreadable spans. Inside a card, a fixed-grid `kv` strip lays out the metric columns (`40px · 1fr · 116px · 68px · 112px · 74px · 64px`) with a `1fr` node column absorbing slack and fixed px columns pinning the numeric fields, so header and data stay vertically aligned. Connection cards use `repeat(auto-fit, minmax(210px, 1fr))` and reflow to fewer columns on narrow screens. The score table is `table-layout: fixed` with per-column px widths and `white-space: nowrap` on numeric cells, so values never wrap mid-figure.
+A centered, single-column console: the score grid is capped at 860px and centered (`max-width: 860px; margin: 0 auto`), so wide router screens do not spread dense data into unreadable spans. Inside a card, a fixed-grid `kv` strip lays out the metric columns (`40px · 1fr · 116px · 68px · 112px · 74px · 96px`) with a `1fr` node column absorbing slack and fixed px columns pinning the numeric fields, so header and data stay vertically aligned. The 96px score column holds the total, the base+speed split, and a 48px composition bar. Connection cards use `repeat(auto-fit, minmax(210px, 1fr))` and reflow to fewer columns on narrow screens. The score table is `table-layout: fixed` with per-column px widths and `white-space: nowrap` on numeric cells, so values never wrap mid-figure.
 
 The policy tables take the opposite approach: the client view raises the content cap to 1600px and sizes the table from its content (`width: max-content`), because wrapping headers or policy chips is worse than scrolling. Below that comfortable width, and always on phones, the table scrolls horizontally inside `.cbi-tblsection` rather than pushing the page wide. At 768px and below the table is restored to real `display: table` rows, since LuCI's mobile flex fallback collapses the row layout. LuCI's per-cell column-label pseudo-elements are suppressed there too: the real header row already carries “序号 / 启用 / …”, and repeating “启用” above every checkbox doubles the row height for no information.
 
@@ -204,10 +204,10 @@ Precise and understated: soft-cornered cards, hairline dividers, numbers doing t
 - **Style:** LuCI left nav + tab bar, fully inherited. The console only colors the active tab with Brand Blue (`var(--primary, #4a7dff)`) via theme variables.
 
 ### Metric Row (signature component)
-The console's defining widget: a horizontal grid where each metric cell stacks a small muted label over a large bold value (Delay / Loss / Speed / Degraded / Score). The value is always centered under its label and aligned to the column above; the node-name cell is the only left-aligned, ellipsis-truncated cell. Values stay on one line (`white-space: nowrap`); the active metric (Score) uses Signal Green at 20px weight-600.
+The console's defining widget: a horizontal grid where each metric cell stacks a small muted label over a large bold value (Delay / Loss / Speed / Degraded / Score). The value is always centered under its label and aligned to the column above; the node-name cell is the only left-aligned, ellipsis-truncated cell. Values stay on one line (`white-space: nowrap`); the active metric (Score) uses a tier color at 20px weight-600, with the base+speed split and a composition bar beneath it.
 
 ### Score / Status Table (signature component)
-A `table-layout: fixed` ranked list (# / Node / Latency / Loss / Speed / Degraded / Score). Header row on Wash Gray with muted 12.5px labels; rows on white with hairline bottoms; the Score column in Signal Green bold. Failed nodes fall to the bottom and read "超时/失败". Headers and cells share the same fixed column widths so they align vertically.
+A `table-layout: fixed` ranked list (# / Node / Latency / Loss / Speed / Degraded / Score). Header row on Wash Gray with muted 12.5px labels; rows on white with hairline bottoms; the Score column bold and tier-colored — Signal Green ≥80, Caution Amber 60–79, Fault Red <60 — so quality is legible before reading the number. Each score also prints the base+speed split (`82+6`, or `82` when no speed sample) and a 48px composition bar; stale snapshots gray out instead of showing a tier. Failed nodes fall to the bottom and read "超时/失败". Headers and cells share the same fixed column widths so they align vertically.
 
 ## Do's and Don'ts
 

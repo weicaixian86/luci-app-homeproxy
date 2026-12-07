@@ -3072,8 +3072,8 @@ msgstr "服务器设置"
 msgid "Service Status"
 msgstr "服务状态"
 
-msgid "Score Data"
-msgstr "评分数据"
+msgid "Overall Score"
+msgstr "综合评分"
 
 #: htdocs/luci-static/resources/view/homeproxy/client.js:1343
 #: htdocs/luci-static/resources/view/homeproxy/client.js:1363
@@ -3332,6 +3332,15 @@ msgstr "系统"
 #: htdocs/luci-static/resources/view/homeproxy/client.js:3033
 msgid "System DNS"
 msgstr "系统 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1447
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2065
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2595
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2727
+#: htdocs/luci-static/resources/view/homeproxy/client.js:2910
+#: htdocs/luci-static/resources/view/homeproxy/client.js:3365
+msgid "System DNS (needed to resolve /etc/hosts and dnsmasq local names)"
+msgstr "系统 DNS（选它才能解析 /etc/hosts 与 dnsmasq 本地域名）"
 
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2182
 #: htdocs/luci-static/resources/view/homeproxy/client.js:2480
@@ -4571,6 +4580,237 @@ msgstr "当前"
 
 msgid "Loading..."
 msgstr "加载中…"
+
+msgid "Loading…"
+msgstr "加载中…"
+
+msgid "Full test settings"
+msgstr "全量测试设置"
+
+msgid "Base score schedule"
+msgstr "基础评分定时"
+
+msgid "Speed test schedule"
+msgstr "主动测速定时"
+
+msgid "Threads per node"
+msgstr "单节点线程数"
+
+msgid "Test size per node (MB)"
+msgstr "单节点测速数据量 (MB)"
+
+msgid "Test timeout (s)"
+msgstr "单节点超时 (秒)"
+
+msgid "Speed test URL"
+msgstr "测速地址"
+
+msgid "Enable active speed test"
+msgstr "启用主动全量测速"
+
+msgid "Traffic per full test ≈ nodes × test size; lower the size if your plan is limited."
+msgstr "一次全量测速的流量约为「节点数 × 单节点数据量」；流量套餐有限时请调小数据量。"
+
+msgid "Speed samples %d/%d"
+msgstr "速度样本 %d/%d"
+
+msgid "not scored"
+msgstr "未计入评分"
+
+msgid "Save settings"
+msgstr "保存设置"
+
+msgid "Score speed now"
+msgstr "立即速度评分"
+
+msgid "Full scoring (speed test + base score)… this may take a while"
+msgstr "全量评分（测速 + 基础评分）… 需要一些时间"
+
+msgid "Speed testing all nodes… this may take a while"
+msgstr "正在测速所有节点… 需要一些时间"
+
+msgid "Scoring base metrics for all nodes… this may take a while"
+msgstr "正在评分所有节点的延时/丢包/退化… 需要一些时间"
+
+msgid "Already running, please wait…"
+msgstr "正在运行，请稍候…"
+
+msgid "Speed testing… (please keep this page open)"
+msgstr "测速中…（请保持页面打开）"
+
+msgid "Failed to start."
+msgstr "启动失败。"
+
+msgid "Active speed test for every node, then a base score round"
+msgstr "对所有节点做主动测速，然后跑一轮基础评分"
+
+msgid "Latency / loss / degradation for every node, speed samples untouched"
+msgstr "只评所有节点的延时/丢包/退化，不动速度样本"
+
+msgid "Active speed test for every node, base score untouched"
+msgstr "只对所有节点做主动测速，不动基础分"
+
+msgid "Trigger a run any time with “Score speed now” at the top of this page."
+msgstr "随时可用页面顶部的「立即速度评分」手动跑一轮。"
+
+msgid "Base %d/90 + speed %s/10 = %d/100"
+msgstr "基础 %d/90 + 速度 %s/10 = %d/100"
+
+msgid "no sample"
+msgstr "无样本"
+
+msgid "Reading last result…"
+msgstr "正在读取上次结果…"
+
+msgid "Saving…"
+msgstr "保存中…"
+
+msgid "Invalid URL — use http(s)://…"
+msgstr "地址无效——请用 http(s)://…"
+
+msgid "Save failed."
+msgstr "保存失败。"
+
+msgid "Saved. The cron schedule was updated."
+msgstr "已保存，定时任务已更新。"
+
+msgid "Score every %s"
+msgstr "基础评分每 %s"
+
+msgid "Speed test off"
+msgstr "速度分自动测速已关闭"
+
+msgid "Speed test every %s"
+msgstr "速度分每 %s"
+
+msgid "Speed test daily at %s"
+msgstr "速度分每天 %s"
+
+msgid "Speed test weekly on %s at %s"
+msgstr "速度分每周%s %s"
+
+msgid "Base score"
+msgstr "基础评分"
+
+msgid "Speed score"
+msgstr "速度评分"
+
+msgid "Score base now"
+msgstr "立即基础评分"
+
+msgid "Trigger a round any time with “Score base now” at the top of this page."
+msgstr "随时可用页面顶部的「立即基础评分」手动跑一轮。"
+
+msgid "Speed test done. Run “Score base now” to apply it."
+msgstr "测速完成。点「立即基础评分」应用速度分。"
+
+msgid "Failed to read scoring status."
+msgstr "读取评分状态失败。"
+
+msgid "Latency / loss / degradation — decides switching"
+msgstr "延时 / 丢包 / 退化 —— 决定切换"
+
+msgid "Active full speed test — up to 10 points, ranking only"
+msgstr "主动全量测速 —— 最多 10 分，只影响排行"
+
+msgid "Off (manual only)"
+msgstr "关闭（仅手动）"
+
+msgid "Every N minutes"
+msgstr "每 N 分钟"
+
+msgid "Every day at a fixed time"
+msgstr "每天固定时间"
+
+msgid "Every week on a fixed day/time"
+msgstr "每周固定星期与时间"
+
+msgid "Test interval (min)"
+msgstr "测速间隔（分钟）"
+
+msgid "Test time"
+msgstr "测速时间点"
+
+msgid "Test weekday"
+msgstr "测速星期"
+
+msgid "Sunday"
+msgstr "周日"
+
+msgid "Monday"
+msgstr "周一"
+
+msgid "Tuesday"
+msgstr "周二"
+
+msgid "Wednesday"
+msgstr "周三"
+
+msgid "Thursday"
+msgstr "周四"
+
+msgid "Friday"
+msgstr "周五"
+
+msgid "Saturday"
+msgstr "周六"
+
+msgid "Pick an interval of at least 1 minute."
+msgstr "请选择至少 1 分钟的间隔。"
+
+msgid "Pick a valid time of day."
+msgstr "请选择有效的时间点。"
+
+msgid "Pick a weekday."
+msgstr "请选择星期。"
+
+msgid "%d min"
+msgstr "%d 分钟"
+
+msgid "%d h"
+msgstr "%d 小时"
+
+msgid "%d MB"
+msgstr "%d MB"
+
+msgid "At %d MB per node, at most %d threads keep ≥256 KB per stream."
+msgstr "单节点 %d MB 时，最多 %d 线程可保证每流 ≥256 KB。"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Speed testing %d / %d…"
+msgstr "测速中 %d / %d…"
+
+msgid "Last test %s · %d / %d nodes"
+msgstr "上次测速 %s · %d / %d 个节点"
+
+msgid "No speed samples yet."
+msgstr "还没有测速样本。"
+
+msgid "Speed test done, rescoring…"
+msgstr "测速完成，正在重算排行…"
+
+msgid "Speed test done. Run “Score all now” to apply it."
+msgstr "测速完成。点「立即全量评分」应用速度分。"
+
+msgid "Starting speed test…"
+msgstr "正在启动测速…"
+
+msgid "Failed to start speed test."
+msgstr "启动测速失败。"
+
+msgid "Failed to read speed status."
+msgstr "读取测速状态失败。"
+
+msgid "Failed to load score settings."
+msgstr "加载评分设置失败。"
+
+msgid "Total per node is split across threads; timeout is the per-node watchdog."
+msgstr "每节点总量按线程均分；超时是单节点看门狗。"
+
+msgid "Base %d / with speed %d"
+msgstr "基础分 %d / 含速度 %d"
 
 msgid "Show"
 msgstr "显示"

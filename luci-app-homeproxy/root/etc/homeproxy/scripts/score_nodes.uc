@@ -88,9 +88,17 @@ const W_DELAY = 0.30;
 const W_LOSS = 0.30;
 const W_JITTER = 0.0;
 const W_SPEED = 0.40;
-const SPEED_SAMPLE_SECS = 6;            // 轮内两次采样间隔
-const SPEED_MIN_SAMPLE_BYTES = 64 * 1024; // 低于此增量的被动采样视为无意义
-const SPEED_REF_FLOOR = 512 * 1024;     // 速度参考地板 512KB/s
+/* 主动全量测速：每节点 N 线程并发下载，测完写 score_speed.json。
+   速度项封顶 0.10（百分制 10 分），只影响排行/展示；切换仍以基础分
+   （延时+丢包+退化）为准，避免带宽抖动把流量切来切去。 */
+const SPEED_MAX_PENALTY = 0.10;
+const SPEED_ACTIVE_FILE = HP_DIR + '/score_speed.json';
+/* 主动测速结果的有效期：24 小时。带宽变化慢，不必每轮评分都重测；
+   超过 24 小时视为无样本（中性），避免拿一周前的速度长期占分。 */
+const SPEED_ACTIVE_TTL = 24 * 60 * 60;
+/* 组内至少一半成员有速度样本才启用组内 P90 锚定，避免 1% 样本定全场。 */
+const SPEED_COVERAGE_MIN = 0.5;
+const SPEED_REF_FLOOR = 512 * 1024;     // 速度参考地板 512KB/s（仅样本足够时）
 const SPEED_REF_CEIL = 32 * 1024 * 1024;// 上限 32MB/s
 const SPEED_MIN_SAMPLES = 3;            // 组内至少 3 个样本才启用 P90 锚定
 /* Paily 对数延迟曲线系数：低延迟区（<500ms）的微小差距不再线性放大，
@@ -502,49 +510,41 @@ function count_business_failures(lines, members) {
 	return out;
 }
 
-/* 被动速度采样（mihomo SpeedObserver 模式，适配本内核）：
-   GET /connections 按 chains[0]（leaf outbound，sing-box 已反转链）
-   聚合 download 字节。两次采样间隔 SPEED_SAMPLE_SECS 秒，
-   delta/间隔 = 该 leaf 的近期吞吐（B/s）。无连接时返回空 map。 */
-function sample_conn_bytes() {
+/* 主动全量测速结果（score_speedtest.uc 产出）。样本 24h 内有效时返回
+   { tag: B/s }；没有样本返回空 map，速度项按中性处理。开关只控制自动
+   定时，手动测速的结果同样参与评分。
+   不再用 /connections 被动快照：它统计的是「当前有没有大流量」，不是节点
+   带宽，空闲好节点会被误判为低速，还会把缓冲/预读算进去。 */
+function load_active_speeds(now_ts) {
 	const out = {};
-	const raw = api_get('/connections');
-	if (isEmpty(raw))
-		return out;
-	const d = json(raw);
-	if (type(d) !== 'object' || type(d.connections) !== 'array')
-		return out;
-	for (let con in d.connections) {
-		if (type(con) !== 'object' || type(con.chains) !== 'array' || length(con.chains) === 0)
-			continue;
-		const leaf = con.chains[0];
-		const dl = con.download ?? 0;
-		if (type(leaf) === 'string' && !isEmpty(leaf) && dl > 0)
-			out[leaf] = (out[leaf] ?? 0) + dl;
+	const empty = { updated: 0, speeds: out };
+	let d = null;
+	try { d = json(readfile(SPEED_ACTIVE_FILE) || ''); } catch (e) { return empty; }
+	if (type(d) !== 'object' || type(d.members) !== 'object')
+		return empty;
+	const updated = int(d.updated ?? 0);
+	if (!updated || now_ts - updated > SPEED_ACTIVE_TTL)
+		return empty;
+	for (let tag, m in d.members) {
+		if (type(m) === 'object' && m.ok === true && (m.speed ?? 0) > 0)
+			out[tag] = m.speed;
 	}
-	return out;
+	return { updated: updated, speeds: out };
 }
 
-function sample_speeds() {
-	const out = {};
-	const t0 = sample_conn_bytes();
-	system(sprintf('sleep %d >/dev/null 2>&1', SPEED_SAMPLE_SECS));
-	const t1 = sample_conn_bytes();
-	for (let leaf in t1) {
-		const d = t1[leaf] - (t0[leaf] ?? 0);
-		if (d >= SPEED_MIN_SAMPLE_BYTES)
-			out[leaf] = d / (SPEED_SAMPLE_SECS * 1.0);
-	}
-	return out;
-}
-
-/* P90 速度参考锚定（mihomo）：样本不足用地板值，P90 限幅 [floor, ceiling]。 */
-function compute_speed_ref(speeds) {
+/* 组内 P90 速度参考锚定：样本不足 3 个或覆盖率不足一半时返回 0
+   （该组本轮不计速度项，避免少数样本把整组锚死）。 */
+function compute_speed_ref_for(members, speeds) {
 	let vals = [];
-	for (let k in speeds)
-		push(vals, speeds[k]);
+	for (let tag in members) {
+		const v = speeds[tag];
+		if (v != null && v > 0)
+			push(vals, v);
+	}
 	if (length(vals) < SPEED_MIN_SAMPLES)
-		return SPEED_REF_FLOOR;
+		return 0;
+	if (length(members) > 0 && length(vals) < length(members) * SPEED_COVERAGE_MIN)
+		return 0;
 	sort(vals, (a, b) => (a - b));
 	let ref = vals[int(length(vals) * 0.9)];
 	if (ref < SPEED_REF_FLOOR) ref = SPEED_REF_FLOOR;
@@ -731,13 +731,23 @@ function compute_score(st, speed, speed_ref, now_ts) {
 		}
 	}
 
-	/* 速度项：有本轮实测吞吐才计入，无数据中性（不奖不罚）。
-	   norm = min(1, speed/ref)，快节点 norm→1 → 惩罚→0；慢节点惩罚逼近 W_SPEED。 */
-	if (speed != null && speed > 0 && speed_ref > 0) {
-		let ns = speed / (speed_ref * 1.0);
-		if (ns > 1) ns = 1;
-		sc += W_SPEED * (1 - ns);
+	/* 速度项：主动全量测速结果（24h 内、组内样本足够才计分）。封顶
+	   SPEED_MAX_PENALTY(0.10) = 百分制 10 分，只影响排行/展示；切换判定
+	   用的是不含速度的基础分，所以速度再高也不会单独把流量切走。
+	   ⚠ 这里只算分、不改 st：compute_score 会被多个调用点复用（基础分、
+	   现任分），在里面写 st 会让后一次调用把前一次的结果冲掉。速度惩罚
+	   由调用方单独持久化成 st.speed_pen（见主循环）。 */
+	if (speed != null && speed > 0) {
 		st.speed = speed;
+		st.speed_ts = now_ts;
+		if (speed_ref > 0) {
+			let ns = speed / (speed_ref * 1.0);
+			if (ns > 1) ns = 1;
+			let pen = W_SPEED * (1 - ns);
+			if (pen > SPEED_MAX_PENALTY)
+				pen = SPEED_MAX_PENALTY;
+			sc += pen;
+		}
 	}
 
 	/* ③ 指数惩罚 + 时间衰减：失败次数越多罚越重（封顶），但惩罚随退化已持续
@@ -938,14 +948,17 @@ function run(already_locked, reuse_fresh) {
 		}
 	}
 
-	/* 被动速度采样（轮内一次，所有组共享）；无流量时几乎零成本 */
-	const speeds = sample_speeds();
-	let speed_vals = [];
+	/* 主动全量测速结果（所有组共享；每组再按成员算自己的 P90 参考）。
+	   没有样本就明确记一行，方便现场判断「速度分为什么没出现」。 */
+	const active = load_active_speeds(now_ts);
+	const speeds = active.speeds;
+	let speed_n = 0;
 	for (let k in speeds)
-		push(speed_vals, speeds[k]);
-	const speed_ref = compute_speed_ref(speeds);
-	if (length(speed_vals) > 0)
-		log(sprintf('速度采样: %d 个节点有吞吐, P90参考=%d KB/s', length(speed_vals), int(speed_ref / 1024)));
+		speed_n++;
+	if (speed_n > 0)
+		log(sprintf('主动测速样本：%d 个节点（24 小时内有效）', speed_n));
+	else
+		log('无有效主动测速样本：速度项不计分（可在「评分数据」页开启主动全量测速）。');
 
 	/* 组间时间预算（2026-12-06 二次定稿）：原来把剩余时间按「剩余组数」均分，
 	   可各组节点数差异巨大 —— 「全球自动」一组就 159 个节点，却和只有几个节点的
@@ -974,6 +987,9 @@ function run(already_locked, reuse_fresh) {
 		/* 本组独占的成员数（去重到「还没被前面组消耗」的口径太复杂，这里用
 		   本组占剩余待测的比例近似即可，偏差由 round_deadline 硬兜底）。 */
 		const this_n = length(_group_members[tag] ?? []);
+		/* 每组独立 P90：不同组的节点池差异很大，用全局参考会把「全球组」
+		   的快节点当成「地区组」的标准，地区组全员吃满惩罚。 */
+		const speed_ref = compute_speed_ref_for(_group_members[tag] ?? [], speeds);
 		let share;
 		if (_members_left > 0 && this_n > 0)
 			share = remaining_time * (this_n / _members_left);
@@ -1141,12 +1157,36 @@ function run(already_locked, reuse_fresh) {
 			}
 			if (!st || !st.ok || st.delay == null)
 				continue;
+			/* 基础分：延时+丢包+抖动+退化+业务失败，不含速度。切换只看
+			   基础分；速度只参与展示/排行，避免带宽抖动导致来回切。 */
+			const sc_base = compute_score(st, null, 0, now_ts);
+			/* 综合分：基础分 + 主动测速项（封顶 0.10，百分制 10 分）。 */
 			const sc = compute_score(st, speeds[m] ?? null, speed_ref, now_ts);
+			/* 速度惩罚单独存：面板要按「基础分满分 90 + 速度分满分 10」拆分
+			   展示。不能靠 sc - sc_base 反推——样本新鲜度衰减会同时作用在
+			   两个原始分上，差值不等于真实速度惩罚。
+			   没有有效速度样本（或组内样本不足、速度不参与评分）时置空，
+			   面板据此显示「速度分 —」，而不是把缺失当成 0 分。 */
+			let spen = null;
+			if (speeds[m] != null && speeds[m] > 0 && speed_ref > 0) {
+				let ns = speeds[m] / (speed_ref * 1.0);
+				if (ns > 1) ns = 1;
+				spen = W_SPEED * (1 - ns);
+				if (spen > SPEED_MAX_PENALTY)
+					spen = SPEED_MAX_PENALTY;
+			}
+			st.speed_pen = spen;
 			/* 持久化算法分（分越低越好），供状态页统一显示：
-			   质量分 = 100 - min(100, 分×50)，越高越好。 */
+			   质量分 = 100 - min(100, 分×100)，越高越好。 */
+			st.base_score = sc_base;
 			st.score = sc;
-			if (sc < best_score) {
-				best_score = sc;
+			/* 速度时间戳用主动测速文件的 updated，而不是本轮评分时间：
+			   否则每次评分都把 24 小时前的样本刷新成「刚刚测的」，面板和
+			   有效期判断都会失真。 */
+			if (speeds[m] != null && active.updated > 0)
+				st.speed_ts = active.updated;
+			if (sc_base < best_score) {
+				best_score = sc_base;
 				best_tag = m;
 			}
 		}
@@ -1178,7 +1218,8 @@ function run(already_locked, reuse_fresh) {
 
 		/* 现任评分（用于容差防抖） */
 		const inc_st = state.members?.[incumbent] ?? null;
-		const incumbent_score = (inc_st && inc_st.ok) ? compute_score(inc_st, speeds[incumbent] ?? null, speed_ref, now_ts) : 9999;
+		/* 现任基础分（用于容差防抖）：不含速度，切换只按质量门槛。 */
+		const incumbent_score = (inc_st && inc_st.ok) ? compute_score(inc_st, null, 0, now_ts) : 9999;
 
 		const score_gain = incumbent_score - best_score;
 		const required_gain = (incumbent_score * TOLERANCE > MIN_SCORE_GAIN) ? incumbent_score * TOLERANCE : MIN_SCORE_GAIN;

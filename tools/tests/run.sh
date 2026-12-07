@@ -2633,6 +2633,33 @@ else
 	bad "ntp detours to direct-out: sing-box 1.14 rejects it and NTP never initializes"
 fi
 
+if sed -n '/config\.ntp = {/,/};/p' "$GC" | grep -q "domain_resolver: get_resolver(default_outbound_dns)"; then
+	ok "ntp resolves through default_outbound_dns (falls back to default-dns when unset)"
+else
+	bad "ntp is pinned to default-dns: the default_outbound_dns setting is ignored"
+fi
+
+if grep -q "ddr_resolver = get_resolver(default_outbound_dns)" "$GC" \
+   && grep -q 'server: (ddr_resolver' "$GC"; then
+	ok "main_node branch honors default_outbound_dns for route.default_domain_resolver"
+else
+	bad "main_node branch hardcodes the default domain resolver: default_outbound_dns is ignored"
+fi
+
+DS_LINE=$(grep -n 'uci\.foreach(uciconfig, ucidnsserver' "$GC" | head -1 | cut -d: -f1)
+MN_LINE=$(grep -n 'if (!isEmpty(main_node))' "$GC" | head -1 | cut -d: -f1)
+if [ -n "$DS_LINE" ] && [ -n "$MN_LINE" ] && [ "$DS_LINE" -lt "$MN_LINE" ]; then
+	ok "custom DNS servers are defined before the main_node branch (cfg-*-dns is referenceable)"
+else
+	bad "custom DNS servers are only defined in the custom branch: main_node resolver points at a missing tag"
+fi
+
+if grep -q "System DNS (needed to resolve /etc/hosts and dnsmasq local names)" "$CLIENT_JS"; then
+	ok "System DNS option mentions /etc/hosts and dnsmasq local names"
+else
+	bad "System DNS option has no hint about /etc/hosts and dnsmasq local names"
+fi
+
 # ── 透明网关的 DNS 链路（192.168.0.23 现场：网关+DNS 指向本机后域名全解析失败）──
 # 两个独立缺陷，缺一不可：
 #  ① nft 的劫持目标曾是 dnsmasq 的 53（`redirect to :53` = 自环），必须指向
@@ -2832,6 +2859,174 @@ if grep -q 'score_group_update' "$LP" \
 	ok "rpcd exposes score_group_update (async, guarded by the scorer lock)"
 else
 	bad "rpcd lacks the score_group_update trigger method"
+fi
+
+# 主动全量测速：不能再用 /connections 被动采样（空闲好节点会被判成低速）。
+# 测速器复制生产 outbounds 交给 nobody 跑 tools fetch，结果写 score_speed.json；
+# 评分器只读 24h 内的有效样本，速度项封顶且不影响切换门槛。
+SPD="$PKG/root/etc/homeproxy/scripts/score_speedtest.uc"
+CRONSH="$PKG/root/etc/homeproxy/scripts/score_cron.sh"
+SJ="$PKG/htdocs/luci-static/resources/view/homeproxy/score.js"
+if [ -f "$SPD" ] \
+   && grep -q 'sing-box tools fetch' "$SPD" \
+   && grep -q 'su -s /bin/sh' "$SPD" \
+   && grep -q 'score_speed.json' "$SPD" \
+   && grep -q 'results.tsv' "$SPD" \
+   && grep -q 'score_speedtest.lock' "$SPD"; then
+	ok "active speed tester fetches through each node as nobody and persists score_speed.json"
+else
+	bad "active speed tester missing (fetch-per-node / nobody / result file)"
+fi
+
+if ! grep -q 'sample_speeds' "$SN" \
+   && grep -q 'load_active_speeds' "$SN" \
+   && grep -q 'SPEED_ACTIVE_TTL' "$SN" \
+   && grep -q 'st.base_score = sc_base' "$SN" \
+   && grep -q 'compute_score(inc_st, null, 0, now_ts)' "$SN"; then
+	ok "scorer uses cached active speeds for ranking but keeps switching on the base score only"
+else
+	bad "scorer still samples passively or lets speed drive the switch gate"
+fi
+
+if [ -f "$CRONSH" ] \
+   && grep -q '#${CONF}_speed' "$CRONSH" \
+   && grep -q '#${CONF}_score' "$CRONSH" \
+   && grep -q 'score_speedtest.uc' "$CRONSH" \
+   && grep -q 'score_update_interval' "$CRONSH" \
+   && grep -q 'ucode -L \$HP/scripts' "$CRONSH" \
+   && grep -q '0 \*/$h' "$CRONSH"; then
+	ok "score_cron.sh owns both schedules, loads the script module path, and converts minute intervals to valid cron steps"
+else
+	bad "score_cron.sh missing or incomplete (base/speed cron drift or module path risk)"
+fi
+
+# 间隔文本按小时显示（2026-12-07 用户要求）：60 分钟及以上且为整小时时
+# 显示「N 小时」，其余仍是分钟。下拉与摘要必须共用同一个格式化函数，
+# 否则会出现「下拉写 6 小时、摘要写 360 分钟」的口径分裂。
+if grep -q 'const fmtInterval = ' "$SJ" \
+   && grep -q 'if (v >= 60 && v % 60 === 0)' "$SJ" \
+   && grep -q "_('%d h').format(v / 60)" "$SJ" \
+   && grep -q "fmtInterval(v) \]" "$SJ" \
+   && grep -q 'fmtInterval(iv)' "$SJ" \
+   && grep -q 'fmtInterval(s.score_speed_interval)' "$SJ"; then
+	ok "intervals of 60 min or more render as hours, and the dropdown shares one formatter with the summary"
+else
+	bad "hour formatting is missing, or the dropdown and summary use different formats"
+fi
+
+# 速度评分默认值按「200 节点也跑得动」定（2026-12-07 用户定稿）：
+# 2 MB / 1 线程 / 5 秒 —— 每轮 ≈400 MB，最坏 200×5s ≈ 17 分钟。
+# 三处默认值必须一致（测速器、rpcd 读、rpcd 写），否则新装设备会读到
+# 「界面显示 2 MB、实际按 10 MB 跑」这种错位，一轮白烧 2 GB。
+# 同时数据量必须是下拉（固定档位），避免用户手输 37 MB 这种怪值。
+if grep -q "score_speed_threads', '1'" "$SPD" \
+   && grep -q "score_speed_size', '2'" "$SPD" \
+   && grep -q "score_speed_timeout', '5'" "$SPD" \
+   && grep -q "g('score_speed_threads', '1')" "$LP" \
+   && grep -q "g('score_speed_size', '2')" "$LP" \
+   && grep -q "g('score_speed_timeout', '5')" "$LP" \
+   && grep -q 's.score_speed_threads ?? 1' "$LP" \
+   && grep -q 's.score_speed_size ?? 2' "$LP" \
+   && grep -q 's.score_speed_timeout ?? 5' "$LP" \
+   && grep -q 'const SIZE_PRESETS = ' "$SJ" \
+   && grep -q 'score_speed_threads: 1,' "$SJ" \
+   && grep -q 'score_speed_size: 2, score_speed_timeout: 5' "$SJ"; then
+	ok "speed-test defaults are 2 MB / 1 thread / 5 s everywhere, and the size is a preset dropdown"
+else
+	bad "speed-test defaults drifted between the tester, rpcd and the UI (or the size field is still free-form)"
+fi
+
+# 线程下拉必须联动数据量（2026-12-07）：后端每线程至少 256 KB，界面以前固定
+# 给 1-8，选 1 MB + 8 线程会被静默降到 4 —— 用户以为设了 8，实际跑 4。
+# 联动后下拉里只出现真正会生效的值，被压住时补一句说明。
+if grep -q 'const maxThreadsFor = ' "$SJ" \
+   && grep -q '(256 \* 1024)' "$SJ" \
+   && grep -q 'const syncThreads = ' "$SJ" \
+   && grep -q "size.addEventListener('change'" "$SJ" \
+   && grep -q 'syncThreads(s.score_speed_threads)' "$SJ" \
+   && grep -q 'at most %d threads keep' "$SJ"; then
+	ok "the thread dropdown follows the size field (256 KB per stream, same formula as the tester)"
+else
+	bad "the thread dropdown still offers values the tester would silently clamp"
+fi
+
+if grep -q 'score_settings_get' "$LP" \
+   && grep -q 'score_settings_set' "$LP" \
+   && grep -q 'score_speed_status' "$LP" \
+   && grep -q 'score_speed_update' "$LP" \
+   && grep -q 'speed_count: speed_n' "$LP" \
+   && grep -q 'speed_applied:' "$LP" \
+   && grep -q 'score_speed_status' "$SJ" \
+   && grep -q 'score_speed_update' "$SJ" \
+   && grep -q 'Score every %s' "$SJ" \
+   && grep -q 'Speed samples %d/%d' "$SJ"; then
+	ok "rpcd + LuCI expose full-test settings, manual speed test, progress and speed-sample coverage"
+else
+	bad "full-test settings, manual speed-test UI/RPC or speed-sample coverage is not wired through"
+fi
+
+# 基础分与速度分分开设置（2026-12-07）：速度分调度从「只有分钟间隔」扩成
+# off / interval / daily / weekly。cron 必须能生成定点表达式，且 rpcd 要做
+# 白名单校验 —— 否则一个非法 HH:MM 会写进 crontab，cron 直接整表报错。
+if grep -q 'score_speed_schedule' "$CRONSH" \
+   && grep -q 'cron_at()' "$CRONSH" \
+   && grep -q 'daily)' "$CRONSH" \
+   && grep -q 'weekly)' "$CRONSH" \
+   && grep -q 'score_speed_schedule' "$LP" \
+   && grep -q 'invalid_speed_time' "$LP" \
+   && grep -q 'invalid_speed_weekday' "$LP" \
+   && grep -q "uci.set('homeproxy', 'config', 'score_speed_at'" "$LP" \
+   && grep -q 'Every week on a fixed day/time' "$SJ" \
+   && grep -q "E('div', { 'class': 'grp' }" "$SJ"; then
+	ok "base and speed scores are configured separately, and the speed schedule supports interval / daily / weekly"
+else
+	bad "speed schedule modes (interval / daily / weekly) are not wired through cron + rpcd + UI"
+fi
+
+# 基础评分是必做项（2026-12-07 用户定稿）：UI 下拉不得出现「关闭」，后端把
+# 0 视为非法并回落 30 分钟，cron 遇到旧配置残留的 0 也要照常登记 —— 三者
+# 缺一，升级后就会出现「基础评分静默停跑」。
+if grep -q '\[15, 30, 60, 120, 240, 360, 720, 1440\], false' "$SJ" \
+   && grep -q 'const ok_base = ' "$LP" \
+   && grep -q 'if (!ok_base(base)) base = 30' "$LP" \
+   && grep -q '基础评分是必做项' "$CRONSH"; then
+	ok "base scoring cannot be turned off (UI has no Off, rpcd rejects 0, cron re-registers a legacy 0)"
+else
+	bad "base scoring still offers an Off state, or a legacy 0 would silently stop it"
+fi
+
+# 三个手动入口的语义必须严格区分（2026-12-07 用户定稿）：
+#   立即全量评分 = 先测速再基础评分（score_full_update）
+#   立即基础评分 = 只跑 score_group_update
+#   立即速度评分 = 只跑 score_speed_update
+# 后端 score_full_update 必须串行（`;` 而不是 `&&`），否则测速全部失败时
+# 基础评分会被一起跳过，用户点了「全量」什么都没发生。
+if grep -q 'score_full_update:' "$LP" \
+   && grep -q 'score_group_update:' "$LP" \
+   && grep -q 'score_speed_update:' "$LP" \
+   && grep -q "tester + ' --manual >/dev/null 2>&1; '" "$LP" \
+   && grep -q "method: 'score_full_update'" "$SJ" \
+   && grep -q "wire(fullBtn, 'full')" "$SJ" \
+   && grep -q "wire(baseBtn, 'base')" "$SJ" \
+   && grep -q "wire(speedBtn, 'speed')" "$SJ"; then
+	ok "three manual entry points: full (speed+base), base only, speed only"
+else
+	bad "the three manual score buttons are not wired to distinct RPCs"
+fi
+
+# 100 分拆成「基础分 90 + 速度分 10」（2026-12-07 用户定稿）。三个要点：
+#   ① 基础质量分按 0.9 折算成 90 分制，速度分按 speed_pen 反推成 10 分制；
+#   ② 两段相加才是综合分，不再是「基础分满分 100 + 速度额外加分再截断」；
+#   ③ 没有速度样本时 speed_score 为 null（面板显示「—」），不能当 0 分。
+if grep -q 'base_sc = int(q \* 0.9 + 0.5)' "$LP" \
+   && grep -q 'sc = base_sc + (speed_sc ?? 0)' "$LP" \
+   && grep -q 'const SPEED_MAX_PENALTY = 0.10' "$LP" \
+   && grep -q 'st.speed_pen = spen' "$SN" \
+   && grep -q 'Base %d/90 + speed %s/10 = %d/100' "$SJ" \
+   && grep -q 'no sample' "$SJ"; then
+	ok "scores split into base 90 + speed 10 = 100, with a persisted speed penalty"
+else
+	bad "score split is not base-90 + speed-10 (or the speed penalty is not persisted)"
 fi
 
 # writeHeaderFile() 的判空不能借用 homeproxy.uc 的 isEmpty()：rpcd 插件没有
@@ -3104,7 +3299,7 @@ else
 fi
 
 if grep -q 'compute_score(st, speeds\[m\] ?? null, speed_ref, now_ts)' "$SN" \
-   && grep -q 'compute_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, now_ts)' "$SN"; then
+   && grep -q 'compute_score(inc_st, null, 0, now_ts)' "$SN"; then
 	ok "both compute_score call sites pass now_ts (reliability decay is time-aware)"
 else
 	bad "a compute_score call site omits now_ts: reliability decay would use a wrong age"
@@ -3441,6 +3636,23 @@ else
 	bad "filled defaults drift from generate_client.uc fallbacks"
 fi
 
+# 「默认 DNS 解析策略」选「默认」时 LuCI 会删除 default_strategy；保存并应用触发的
+# ensure_config_defaults 不能把它当缺失项补回 ipv4_only，否则刷新页面或在别的标签页
+# 再点保存就会回弹成「仅 IPv4」，丢弃 AAAA（issue #7）。
+if awk '/const defaults = \{/,/^\t\t\t\};/' "$RPC_UC" | grep -q 'default_strategy'; then
+	bad "ensure_config_defaults backfills default_strategy: 'Default' rebounds to IPv4 only"
+else
+	ok "ensure_config_defaults leaves default_strategy alone ('Default' no longer rebounds)"
+fi
+
+# 迁移旧 dns_server.strategy 时，空策略（= 用户选「默认」）不能被写成全局
+# default_strategy，否则会留下一个看着像用户显式选择的值。
+if grep -q "uci.delete(uciconfig, ucidns, 'default_strategy')" "$MIG_UC"; then
+	ok "migrate drops stale default_strategy when the old server strategy is empty"
+else
+	bad "migrate keeps an empty default_strategy: 'Default' stays pinned to a stale value"
+fi
+
 # 一条订阅都没成功时不许重启内核，也不许说 Successfully。
 # 旧行为：`need_restart` 恒为 true，机场全挂 / 家里断网时照样 stop+start 一次
 # —— 用户看到代理无缘无故断流几秒，节点还一个没变；日志末尾仍然写
@@ -3523,10 +3735,11 @@ fi
 # 路径 C（无拉取的普通启动）不得再触发 score_nodes，否则每次保存并应用都在
 # 节点内容没变的情况下白打一轮探测、还可能在窗口内来回切换。
 if [ "$(grep -c 'score_nodes.uc --reuse-fresh' "$INIT_SH")" = 1 ] \
+   && grep -q 'sleep 15; /usr/bin/ucode -L' "$INIT_SH" \
    && grep -Fq '综合评分交给 cron 定时调度，普通重启不触发' "$INIT_SH"; then
-	ok "ordinary restarts (save & apply) no longer fire an instant scoring round"
+	ok "ordinary restarts (save & apply) no longer fire an instant scoring round; boot scoring loads its modules"
 else
-	bad "save & apply still fires a scoring round although the node list is unchanged"
+	bad "save & apply still fires a scoring round although the node list is unchanged, or boot scoring lacks -L"
 fi
 
 if grep -q "method: 'subscription_update'" "$NODE_JS" \
@@ -5441,12 +5654,14 @@ else
 	bad "score cards were not split into a dedicated score page (or it is missing the async container)"
 fi
 
-# 评分数据页必须有一个「立即全量评分」按钮：手动触发 score_group_update（后台脱管
+# 评分数据页必须有一个「立即基础评分」按钮：手动触发 score_group_update（后台脱管
 # 跑 score_nodes.uc 全量评分），点击后轮询 score_status 直到评分结束再刷新。
+# 2026-12-07 起按钮从「立即全量评分」改名为「立即基础评分」，与设置面板里的
+# 「基础评分 / 速度评分」分组叫法对齐；速度侧的「立即全量测速」在设置面板里。
 if grep -q "method: 'score_group_update'" "$SCOREJS" \
-   && grep -q "Score all now" "$SCOREJS" \
+   && grep -q "Score base now" "$SCOREJS" \
    && grep -q 'function buildToolbar' "$SCOREJS"; then
-	ok "the Score Data page has a 'Score all now' button that triggers a full rescore"
+	ok "the Score Data page has a 'Score base now' button that triggers a full rescore"
 else
 	bad "the Score Data page lacks a manual full-rescore button (score_group_update)"
 fi
@@ -5466,6 +5681,60 @@ if ! grep -q "_score_status" "$STATUSJS" \
 	ok "the service-status page no longer mounts the score section (kept light)"
 else
 	bad "the service-status page still mounts the score section — page will be heavy again"
+fi
+
+# 评分视觉编码（2026-12-07）：总分分档、基础+速度拆分直接可见、按钮主次。
+# 分档阈值固定为 80/60，颜色只用 AA 墨色 token（warn 用 --hp-warn 而不是更浅的
+# --hp-warn-ink），色盲用户仍能靠数字和长度条读出高低。
+if grep -q 'function scoreTier' "$SCOREJS" \
+   && grep -q 'score >= 80' "$SCOREJS" \
+   && grep -q 'score >= 60' "$SCOREJS" \
+   && grep -q 'tier-good' "$SCOREJS" \
+   && grep -q 'tier-warn' "$SCOREJS" \
+   && grep -q 'tier-bad' "$SCOREJS"; then
+	ok "score page encodes total score into good/warn/bad tiers (>=80 / 60-79 / <60)"
+else
+	bad "score page tiers missing or thresholds drifted"
+fi
+
+if grep -q 'function scoreSplit' "$SCOREJS" \
+   && grep -q 'score-split' "$SCOREJS" \
+   && grep -q 'scoreSplit(g.base, g.speed_score)' "$SCOREJS" \
+   && grep -q 'scoreSplit(m.base, m.speed_score)' "$SCOREJS"; then
+	ok "score page shows the base+speed split in the summary and table (not hover-only)"
+else
+	bad "base+speed split is not rendered visibly in the score cells"
+fi
+
+if grep -q 'homeproxy-score-btn-primary' "$SCOREJS" \
+   && grep -q 'homeproxy-score-btn-secondary' "$SCOREJS" \
+   && grep -q 'homeproxy-score-bar' "$SCOREJS" \
+   && grep -q 'color: var(--hp-warn)' "$SCOREJS"; then
+	ok "score page has primary/secondary actions, a composition bar, and AA warn tier ink"
+else
+	bad "score page button hierarchy / composition bar / warn contrast missing"
+fi
+
+# 预览稿必须与真实页同一套分档、拆分和按钮主次；预览只在本地仓库外，CI 缺失时跳过。
+SCORE_PREVIEW="$ROOT/../预览-评分全量测试.html"
+if [ ! -f "$SCORE_PREVIEW" ]; then
+	skip "score preview not present (optional local mock)"
+elif grep -q 'score tier-good' "$SCORE_PREVIEW" \
+   && grep -q 'class="split">82+6' "$SCORE_PREVIEW" \
+   && grep -q 'tier-legend' "$SCORE_PREVIEW" \
+   && grep -q 'btn secondary' "$SCORE_PREVIEW"; then
+	ok "score preview mirrors the real page's tiers, visible split, and button hierarchy"
+else
+	bad "score preview diverges from the real score page baseline"
+fi
+
+# 预览稿的默认测速时间点应为 04:00（与真实页 score.js / rpcd 默认一致）。
+if [ -f "$SCORE_PREVIEW" ] \
+   && grep -q 'value="04:00"' "$SCORE_PREVIEW" \
+   && grep -q '速度评分每天 04:00' "$SCORE_PREVIEW"; then
+	ok "score preview defaults the speed test time to 04:00"
+else
+	bad "score preview speed test default time is not 04:00"
 fi
 
 # ── 节点表（自建节点 / 各订阅 tab）显示「序号」列（2026-12-06 用户需求）──────

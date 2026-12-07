@@ -871,55 +871,15 @@ setup_auto_update_cron() {
 	fi
 	config_foreach add_ruleset_cron "ruleset"
 
-	# 综合评分自动调度：存在启用中的 node=='score' 策略组才登记。评分器
-	# 自带文件锁防并发，cron 直接跑 ucode（脚本自己写 [SCORE] 日志），
-	# 不经过 rpcd。频率 uci 可配（config.score_update_time，5 段 cron）。
-	# ⚠ 30 分钟间隔与 DELAY_FRESH=10min 的关系：每轮现任样本必过期 →
-	#   现任必被重测 + 最老样本轮询 → 基线/抖动历史全员逐步积累。
-	local has_score_group="0"
-	local _sec
-	for _sec in $(uci -q show "$CONF" 2>/dev/null | grep "=routing_node$" | cut -d. -f2 | cut -d= -f1); do
-		[ "$(uci -q get "$CONF.$_sec".node)" = "score" ] && \
-		[ "$(uci -q get "$CONF.$_sec".enabled)" != "0" ] && has_score_group="1"
+	# 综合评分/主动测速自动调度：统一交给 score_cron.sh 生成。这里只负责
+	# 在服务启动/重载时刷新一次；LuCI 保存设置后也调用同一个脚本，避免两处
+	# cron 格式漂移。评分器自带文件锁防并发，cron 直接跑 ucode。
+	local _score_out
+	_score_out="$(sh "$HP_DIR/scripts/score_cron.sh" 2>&1)"
+	printf '%s\n' "$_score_out" | while IFS= read -r _score_line; do
+		[ -n "$_score_line" ] && log "$_score_line"
 	done
-	sed -i "/#${CONF}_score/d" "/etc/crontabs/root" 2>"/dev/null"
-	if [ "$has_score_group" = "1" ]; then
-		# 频率用「分钟间隔」表达（valid_update_cron 只认每日固定时刻，
-		# 不支持 */30 步进），这里自行换算成 cron：
-		#   1-59   → */N * * * *
-		#   60 的倍数（≤1440）→ 0 */H * * *
-		#   0 = 关闭调度（cron 行仍会清理）。
-		local score_int score_time=""
-		config_get score_int "config" "score_update_interval" "30"
-		case "$score_int" in
-			''|*[!0-9]*) score_int="30" ;;
-		esac
-		if [ "$score_int" = "0" ]; then
-			log "综合评分自动调度已关闭（score_update_interval=0），旧 cron 行已清理。"
-		elif [ "$score_int" -le 59 ]; then
-			score_time="*/$score_int * * * *"
-		elif [ $((score_int % 60)) = "0" ] && [ "$score_int" -le 1440 ]; then
-			score_time="0 */$((score_int / 60)) * * *"
-		else
-			log "综合评分间隔无效（$score_int 分钟）：请用 1-59，或 60/120/240 等 60 的倍数（上限 1440）。未登记 cron。"
-		fi
-		if [ -n "$score_time" ]; then
-			echo -e "$score_time ucode -S $HP_DIR/scripts/score_nodes.uc >/dev/null 2>&1 #${CONF}_score" >> "/etc/crontabs/root"
-			# ① 实时故障切换：每 3 分钟跑一次 --quick（只探当前 now 节点，正常则
-			#    静默退出，开销极小）；发现当前节点不通/劣化超过基线 1.5 倍就立即
-			#    触发完整评分把流量切走，不必等 30 分钟一轮的定时评分。
-			#    频率由每分钟降到每 3 分钟：237/238 现场实测每次 [quick] 异常都会
-			#    触发一轮全量 9 组评分（单轮约 2 秒、峰值 6MB），每分钟一次在多组
-			#    同时劣化时会在 1 分钟内连触发 3~4 次全量评分，对 1GB 内存的小机
-			#    （尤其 VMware/iStoreOS）负载偏尖。3 分钟一次仍能在 3 分钟内发现
-			#    故障，代价小得多。 */
-			echo -e "*/3 * * * * ucode -S $HP_DIR/scripts/score_nodes.uc --quick >/dev/null 2>&1 #${CONF}_score_quick" >> "/etc/crontabs/root"
-			cron_reload="1"
-			log "综合评分自动调度已登记：每 $score_int 分钟（$score_time → score_nodes.uc）；另每 3 分钟 --quick 实时探测当前节点"
-		fi
-	else
-		log "综合评分自动调度未登记：没有启用中的综合评分策略组（旧的 cron 行已清理）。"
-	fi
+	cron_reload="1"
 
 	[ "$cron_reload" = "1" ] && /etc/init.d/cron restart
 }
@@ -1770,7 +1730,7 @@ start_service() {
 			#    再评分。
 			( exec 1000>&- 2>/dev/null; ensure_panel ) &
 			if [ "$boot_score_ready" = "1" ]; then
-				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
+				( exec 1000>&- 2>/dev/null; setsid /bin/sh -c 'sleep 15; /usr/bin/ucode -L '"$HP_DIR"'/scripts -S '"$HP_DIR"'/scripts/score_nodes.uc --reuse-fresh >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & )
 				log "订阅更新已完成（内核已重启）：面板准备已触发，综合评分已触发（15 秒后后台运行，窗口内复用）。"
 			else
 				log "订阅更新已完成（内核已重启）：面板准备已触发。"

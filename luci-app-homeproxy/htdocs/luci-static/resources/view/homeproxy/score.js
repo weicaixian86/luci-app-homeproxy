@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * 「评分数据」一级选项卡（2026-12-06 从 status.js 拆出）。
+ * 「综合评分」一级选项卡（2026-12-06 从 status.js 拆出）。
  *
  * 动机：服务状态页此前一次性装载 评分卡片 + 连接检查 + 资源版本 + 内核状态，
  * 并发请求多、DOM 重，进/出该页时浏览器连接被占满，切换一级选项卡明显卡顿
@@ -104,6 +104,108 @@ const css = '				\
 .homeproxy-score-toolbar button:focus-visible {	\
 	outline: 2px solid var(--hp-focus); outline-offset: 2px;	\
 }						\
+.homeproxy-score-toolbar .homeproxy-score-btn-primary { font-weight: 700; } \
+.homeproxy-score-toolbar .homeproxy-score-btn-secondary {	\
+	background: var(--hp-panel); border: 1px solid var(--hp-line);	\
+	color: var(--hp-text-body); font-weight: 500; box-shadow: none;	\
+}						\
+.homeproxy-score-toolbar .homeproxy-score-btn-secondary:hover {	\
+	background: var(--hp-inset); color: var(--hp-text-strong);	\
+}						\
+.homeproxy-score-toolbar button[disabled] { opacity: .55; cursor: not-allowed; } \
+.homeproxy-score-settings {			\
+	margin: 0 0 14px 0;			\
+	background: var(--hp-surface);		\
+	border-radius: 8px;			\
+	box-shadow: var(--hp-shadow);		\
+	overflow: hidden;			\
+}						\
+.homeproxy-score-settings > summary {		\
+	cursor: pointer;			\
+	padding: 12px 16px;			\
+	font-weight: 700;			\
+	color: var(--hp-text-strong);		\
+	list-style: none;			\
+	display: flex;				\
+	align-items: baseline;			\
+	gap: 10px;				\
+	flex-wrap: wrap;			\
+}						\
+.homeproxy-score-settings > summary::-webkit-details-marker { display: none; } \
+.homeproxy-score-settings > summary .hint { font-weight: 400; font-size: 12.5px; color: var(--hp-text-muted); } \
+.homeproxy-score-settings .cfg {			\
+	display: grid;				\
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); \
+	gap: 12px 14px;				\
+	padding: 0 16px 14px;			\
+	border-top: 1px solid var(--hp-line-soft); \
+	padding-top: 14px;			\
+}						\
+.homeproxy-score-settings label {		\
+	display: flex;				\
+	flex-direction: column;			\
+	gap: 4px;				\
+	font-size: 12.5px;			\
+	color: var(--hp-text-muted);		\
+}						\
+.homeproxy-score-settings input[type="number"],	\
+.homeproxy-score-settings input[type="text"],	\
+.homeproxy-score-settings select {		\
+	width: 100%;				\
+	box-sizing: border-box;			\
+	min-height: 34px;			\
+	padding: 4px 8px;			\
+	border: 1px solid var(--hp-line);	\
+	border-radius: 5px;			\
+	background: var(--hp-panel);		\
+	color: var(--hp-text-body);		\
+}						\
+.homeproxy-score-settings .row {		\
+	grid-column: 1 / -1;			\
+	display: flex;				\
+	gap: 12px;				\
+	align-items: center;			\
+	flex-wrap: wrap;			\
+}						\
+.homeproxy-score-settings .row .hint { font-size: 12px; color: var(--hp-text-faint); } \
+.homeproxy-score-settings .chk { flex-direction: row; align-items: center; gap: 8px; } \
+.homeproxy-score-settings .chk input { width: auto; min-height: 0; } \
+.homeproxy-score-settings .grp {			\
+	grid-column: 1 / -1;			\
+	display: grid;				\
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); \
+	gap: 12px 14px;				\
+}						\
+.homeproxy-score-settings .grp > h5 {		\
+	grid-column: 1 / -1;			\
+	margin: 0;				\
+	font-size: 13px;			\
+	font-weight: 700;			\
+	color: var(--hp-text-strong);		\
+	display: flex;				\
+	align-items: baseline;			\
+	gap: 8px;				\
+	flex-wrap: wrap;			\
+}						\
+.homeproxy-score-settings .grp > h5 .sub {	\
+	font-weight: 400; font-size: 12px; color: var(--hp-text-muted); \
+}						\
+.homeproxy-score-settings .grp + .grp {		\
+	border-top: 1px solid var(--hp-line-soft); \
+	padding-top: 13px;			\
+}						\
+.homeproxy-score-settings .grp > .span { grid-column: 1 / -1; } \
+	/* 分组内的子网格：让「调度」和「测速参数」各自独占整行、内部再按列排。 */	\
+	/* 不这么拆的话，调度字段在 daily/weekly 模式下只占 2~3 格，后面的	\
+	   「单节点线程数」会被 auto-fit 补进同一行的空格里（用户反馈的排版问题）。 */	\
+.homeproxy-score-settings .sub-grp {		\
+	grid-column: 1 / -1;			\
+	display: grid;				\
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); \
+	gap: 12px 14px;				\
+}						\
+.homeproxy-score-settings-status { font-size: 12.5px; color: var(--hp-text-muted); } \
+.homeproxy-speed-status { font-size: 12.5px; color: var(--hp-text-muted); } \
 .homeproxy-score-card {				\
 	background: var(--hp-surface);			\
 	border-radius: 8px;			\
@@ -112,6 +214,7 @@ const css = '				\
 }						\
 .homeproxy-score-hd {				\
 	display: flex; align-items: center; justify-content: space-between; \
+	flex-wrap: wrap; gap: 8px 12px;		\
 	padding: 12px 16px;			\
 	border-bottom: 1px solid var(--hp-line);		\
 	background: linear-gradient(90deg,var(--hp-ok-grad-a),var(--hp-surface)); \
@@ -123,15 +226,32 @@ const css = '				\
 .homeproxy-score-hd .stat-avail { color: var(--hp-ok-deep); font-weight: 600; } \
 .homeproxy-score-badge { font-size: 12px; background: var(--hp-ok-mint); color: var(--hp-ok-deep); \
 	padding: 2px 10px; border-radius: 10px; font-weight: 600; white-space: nowrap; } \
+.homeproxy-score-hd-right { display: flex; align-items: center; justify-content: flex-end; \
+	gap: 10px; flex-wrap: wrap; } \
+.homeproxy-score-legend { display: inline-flex; align-items: center; gap: 8px; \
+	font-size: 11px; font-weight: 600; color: var(--hp-text-muted); white-space: nowrap; } \
+.homeproxy-score-legend > i { display: inline-flex; align-items: center; gap: 3px; font-style: normal; } \
+.homeproxy-score-legend > i::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; } \
+.homeproxy-score-legend > .tier-good { color: var(--hp-ok); } \
+.homeproxy-score-legend > .tier-warn { color: var(--hp-warn); } \
+.homeproxy-score-legend > .tier-bad { color: var(--hp-danger); } \
  .homeproxy-score-kv { display: grid; \
-	grid-template-columns: 40px minmax(0, 1fr) 116px 68px 112px 74px 64px; \
-	align-items: end; box-sizing: border-box; \
+	grid-template-columns: 40px minmax(0, 1fr) 116px 68px 112px 74px 96px; \
+	align-items: start; box-sizing: border-box; \
 	border-bottom: 1px solid var(--hp-line-soft); } \
 .homeproxy-score-kv > div { display: flex; flex-direction: column; gap: 3px; \
 	align-items: center; text-align: center; padding: 14px 18px; box-sizing: border-box; } \
 .homeproxy-score-kv > div > span { color: var(--hp-text-muted); font-size: 12px; white-space: nowrap; } \
 .homeproxy-score-kv > div > b { font-size: 18px; font-weight: 600; color: var(--hp-text-strong); white-space: nowrap; } \
-.homeproxy-score-kv b.hl { color: var(--hp-ok); font-size: 20px; } \
+.homeproxy-score-kv .kv-score > b { font-size: 20px; } \
+.homeproxy-score-kv .kv-score > small { font-size: 11px; line-height: 1.1; font-weight: 600; \
+	color: var(--hp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; } \
+.homeproxy-score-kv .kv-score.tier-good > b { color: var(--hp-ok); } \
+.homeproxy-score-kv .kv-score.tier-warn > b { color: var(--hp-warn); } \
+.homeproxy-score-kv .kv-score.tier-bad > b { color: var(--hp-danger); } \
+.homeproxy-score-kv .kv-score.tier-none > b { color: var(--hp-text-muted); } \
+.homeproxy-score-kv .kv-score.is-stale > b, \
+.homeproxy-score-kv .kv-score.is-stale > small { color: var(--hp-text-faint); } \
  .homeproxy-score-kv .kv-cur { min-width: 0; max-width: 100%; align-items: flex-start; text-align: left; } \
 .homeproxy-score-kv .kv-cur > b { font-size: 15px; font-weight: 600; overflow: hidden; \
 	text-overflow: ellipsis; white-space: nowrap; max-width: 100%; } \
@@ -143,7 +263,28 @@ table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 1
 .homeproxy-score-tbl tbody tr:last-child td { border-bottom: 0; } \
 .homeproxy-score-tbl .rk { width: 40px; color: var(--hp-text-faint); text-align: center; } \
 .homeproxy-score-tbl .dl { width: 116px; white-space: nowrap; text-align: center; color: var(--hp-text-body); } \
-.homeproxy-score-tbl .sc { width: 64px; text-align: center; color: var(--hp-ok); font-weight: 700; } \
+.homeproxy-score-tbl .sc { width: 96px; text-align: center; padding-left: 4px; padding-right: 4px; } \
+.homeproxy-score-tbl td.sc { color: var(--hp-text-body); font-weight: 700; } \
+.homeproxy-score-tbl td.sc .score-num { display: block; font-size: 16px; line-height: 1.1; font-variant-numeric: tabular-nums; } \
+.homeproxy-score-tbl td.sc .score-split { display: block; margin-top: 1px; font-size: 11px; line-height: 1.2; \
+	font-weight: 600; color: var(--hp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; } \
+.homeproxy-score-bar { display: flex; width: 48px; height: 4px; border-radius: 999px; \
+	overflow: hidden; background: var(--hp-inset); } \
+.homeproxy-score-bar > i { display: block; height: 100%; } \
+.homeproxy-score-bar > .b { background: var(--hp-ok); } \
+.homeproxy-score-bar > .s { background: var(--hp-accent); } \
+.homeproxy-score-bar.kv-bar { margin: 2px auto 0; } \
+.homeproxy-score-tbl td.sc .homeproxy-score-bar { margin: 3px auto 0; } \
+.tier-warn .homeproxy-score-bar > .b { background: var(--hp-warn); } \
+.tier-bad .homeproxy-score-bar > .b { background: var(--hp-danger); } \
+.is-stale .homeproxy-score-bar > .b, \
+.is-stale .homeproxy-score-bar > .s { background: var(--hp-text-faint); } \
+.homeproxy-score-tbl td.sc.tier-good .score-num { color: var(--hp-ok); } \
+.homeproxy-score-tbl td.sc.tier-warn .score-num { color: var(--hp-warn); } \
+.homeproxy-score-tbl td.sc.tier-bad .score-num { color: var(--hp-danger); } \
+.homeproxy-score-tbl td.sc.tier-none .score-num { color: var(--hp-text-muted); } \
+.homeproxy-score-tbl td.sc.is-stale .score-num, \
+.homeproxy-score-tbl td.sc.is-stale .score-split { color: var(--hp-text-faint); } \
 .homeproxy-score-tbl .ls { width: 68px; white-space: nowrap; text-align: center; color: var(--hp-text-body); } \
 .homeproxy-score-tbl .sp { width: 112px; white-space: nowrap; text-align: center; color: var(--hp-text-body); } \
 .homeproxy-score-tbl .dg { width: 74px; text-align: center; } \
@@ -160,7 +301,7 @@ table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 1
 .homeproxy-score-nodata { padding: 10px 18px 14px; font-size: 13px; color: var(--hp-text-faint); } \
 	/* 响应式（audit P1）：窄屏时排行表横向滚动而非裁切，指标行自动换行。 */	\
 	.homeproxy-score-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }	\
-	table.homeproxy-score-tbl { min-width: 640px; }	\
+	table.homeproxy-score-tbl { min-width: 672px; }	\
 	@media (max-width: 640px) {			\
 		.homeproxy-score-kv { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }			\
 		.homeproxy-score-kv .kv-sp { display: none; }			\
@@ -178,7 +319,7 @@ table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 1
 		.homeproxy-score-grid .homeproxy-score-tbl .dl { width: 72px; }	\
 		.homeproxy-score-grid .homeproxy-score-tbl .ls { width: 48px; }	\
 		.homeproxy-score-grid .homeproxy-score-tbl .dg { width: 48px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .sc { width: 48px; }	\
+		.homeproxy-score-grid .homeproxy-score-tbl .sc { width: 76px; }	\
 		.homeproxy-check-all { width: 100%; min-height: 44px; }			\
 	}			\
 	.homeproxy-connect-result { min-height: 24px; display: flex; align-items: center; }	\
@@ -203,10 +344,40 @@ function renderScoreCards() {
 		params: ['group'],
 		expect: { '': {} }
 	});
-	/* 手动触发一次全量综合评分（后台脱管执行 score_nodes.uc，不阻塞页面）。 */
+	/* 三个手动入口（2026-12-07 用户定稿，语义严格区分）：
+	     score_group_update → 只做基础评分（延时/丢包/退化）
+	     score_speed_update → 只做速度评分（主动全量测速）
+	     score_full_update  → 先测速再评分，即「全量评分」
+	   三者都是后台脱管执行，前端只负责轮询状态。 */
 	const callScoreUpdate = rpc.declare({
 		object: 'luci.homeproxy',
 		method: 'score_group_update',
+		expect: { '': {} }
+	});
+	const callFullUpdate = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_full_update',
+		expect: { '': {} }
+	});
+	const callSettingsGet = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_settings_get',
+		expect: { '': {} }
+	});
+	const callSettingsSet = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_settings_set',
+		params: ['settings'],
+		expect: { '': {} }
+	});
+	const callSpeedStatus = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_speed_status',
+		expect: { '': {} }
+	});
+	const callSpeedUpdate = rpc.declare({
+		object: 'luci.homeproxy',
+		method: 'score_speed_update',
 		expect: { '': {} }
 	});
 
@@ -214,60 +385,410 @@ function renderScoreCards() {
 		E('div', { 'class': 'homeproxy-score-empty' }, [ _('Loading...') ])
 	]);
 
-	/* 页头工具栏：一个「立即全量评分」按钮 + 状态提示。无论有没有分组数据都显示，
-	   方便用户随时手动触发一轮全量评分（探测所有成员、刷新延迟/评分）。
-	   点击后：禁用按钮 → 调 score_group_update → 轮询 score_status，等评分器
-	   结束（scoring=false 且 updated 变化）→ 自动重载页面。 */
+	function fmtTime(ts) {
+		if (!ts) return '—';
+		const d = new Date(ts * 1000);
+		const p2 = (n) => (n < 10 ? '0' + n : '' + n);
+		return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+	}
+
+	/* 定时设置：基础评分（延时/丢包/退化）与主动全量测速。保存只重写
+	   cron，不重启内核；测速按钮立即打一轮主动测速，完成后自动重算排行。 */
+	function buildSettings() {
+		const hint = E('span', { 'class': 'hint' }, [ _('Loading…') ]);
+		const body = E('div', { 'class': 'cfg' }, [
+			E('div', { 'class': 'homeproxy-score-empty' }, [ _('Loading…') ])
+		]);
+		/* 默认收起（2026-12-07 用户要求）：设置不是每次进页面都要改的东西，
+		   展开会把评分排行挤到首屏之外。摘要行已带「基础评分每 X · 速度评分
+		   每天 Y」，不展开也能看到当前配置。 */
+		const panel = E('details', { 'class': 'homeproxy-score-settings' }, [
+			E('summary', {}, [ E('b', {}, [ _('Full test settings') ]), hint ]),
+			body
+		]);
+
+		/* 间隔的可读文本：< 60 分钟用「N 分钟」，整小时用「N 小时」，其余
+		   （理论上不会出现）回退到分钟。基础评分和速度评分的下拉、摘要
+		   共用这一个函数，避免两处口径漂移。 */
+		const fmtInterval = (v) => {
+			if (v >= 60 && v % 60 === 0)
+				return _('%d h').format(v / 60);
+			return _('%d min').format(v);
+		};
+
+		/* 基础评分是必做项，列表里不含 0（关闭）；速度分才允许关闭。
+		   allowOff=false 时即使传了 0 也会被过滤掉。 */
+		const intervalValues = (cur, list, allowOff) => {
+			const vals = list.slice();
+			if (allowOff === false)
+				vals = vals.filter((v) => v > 0);
+			if (cur > 0 && vals.indexOf(cur) < 0) vals.push(cur);
+			vals.sort((a, b) => a - b);
+			return vals.map((v) => E('option', {
+				'value': String(v),
+				'selected': (v === cur) ? 'selected' : null
+			}, [ v === 0 ? _('Off') : fmtInterval(v) ]));
+		};
+		const field = (label, input) => E('label', {}, [ label, input ]);
+
+		/* 速度分调度的可读描述，摘要与「已保存」提示共用。 */
+		const WEEKDAYS = [
+			_('Sunday'), _('Monday'), _('Tuesday'), _('Wednesday'),
+			_('Thursday'), _('Friday'), _('Saturday')
+		];
+		const speedSummary = (s) => {
+			const m = s.score_speed_schedule || 'off';
+			if (m === 'interval')
+				return _('Speed test every %s').format(fmtInterval(s.score_speed_interval));
+			if (m === 'daily')
+				return _('Speed test daily at %s').format(s.score_speed_at || '04:00');
+			if (m === 'weekly')
+				return _('Speed test weekly on %s at %s').format(
+					WEEKDAYS[s.score_speed_weekday || 0], s.score_speed_at || '04:00');
+			return _('Speed test off');
+		};
+		const summaryText = (s) => {
+			/* 基础评分没有「关闭」态：值缺失或为 0 时按默认 30 分钟显示。 */
+			const iv = s.score_update_interval || 30;
+			return _('Score every %s').format(fmtInterval(iv)) + ' · ' + speedSummary(s);
+		};
+
+		L.resolveDefault(callSettingsGet(), {}).then((ret) => {
+			const s = ret.settings || {
+				score_update_interval: 30,
+				score_speed_schedule: 'off', score_speed_interval: 0,
+				score_speed_at: '04:00', score_speed_weekday: 1,
+				score_speed_threads: 1,
+				score_speed_size: 2, score_speed_timeout: 5,
+				score_speed_url: 'https://speed.cloudflare.com/__down'
+			};
+			/* 基础评分必做：不传 0（关闭），选项里也没有它。 */
+			const baseSel = E('select', {}, intervalValues(s.score_update_interval,
+				[15, 30, 60, 120, 240, 360, 720, 1440], false));
+			const modeSel = E('select', {}, [
+				['off', _('Off (manual only)')],
+				['interval', _('Every N minutes')],
+				['daily', _('Every day at a fixed time')],
+				['weekly', _('Every week on a fixed day/time')]
+			].map(([v, label]) => E('option', {
+				'value': v,
+				'selected': (v === (s.score_speed_schedule || 'off')) ? 'selected' : null
+			}, [ label ])));
+			const speedSel = E('select', {}, intervalValues(s.score_speed_interval,
+				[15, 30, 60, 120, 240, 360, 720, 1440]));
+			const atInput = E('input', {
+				'type': 'time', 'step': '60',
+				'value': s.score_speed_at || '04:00'
+			});
+			const wdSel = E('select', {}, WEEKDAYS.map((label, i) => E('option', {
+				'value': String(i),
+				'selected': (i === (s.score_speed_weekday || 0)) ? 'selected' : null
+			}, [ label ])));
+			/* 数据量用下拉而不是数字框：常用档位就那几个，选起来比手输快，
+			   也不会填出 37 MB 这种怪值。2 MB 是 200 节点场景的推荐档
+			   （≈400 MB/轮），所以排在显眼位置并作为默认。 */
+			const SIZE_PRESETS = [1, 2, 3, 5, 8, 10, 20, 50, 100];
+			const sizeVals = SIZE_PRESETS.slice();
+			if (s.score_speed_size > 0 && sizeVals.indexOf(s.score_speed_size) < 0)
+				sizeVals.push(s.score_speed_size);
+			sizeVals.sort((a, b) => a - b);
+			const size = E('select', {}, sizeVals.map((v) => E('option', {
+				'value': String(v),
+				'selected': (v === s.score_speed_size) ? 'selected' : null
+			}, [ _('%d MB').format(v) ])));
+			const timeout = E('input', { 'type': 'number', 'min': '5', 'max': '60', 'step': '1', 'value': String(s.score_speed_timeout) });
+			const url = E('input', { 'type': 'text', 'value': s.score_speed_url, 'spellcheck': 'false', 'autocomplete': 'off' });
+
+			/* 线程上限跟着数据量走（与 score_speedtest.uc 的 max_threads 同一
+			   公式）：每线程至少 256 KB，避免数据量太小时 TLS 握手时间盖过
+			   传输时间、把快节点测成慢节点。界面以前固定给 1-8，选 1 MB + 8
+			   线程会被后端静默降到 4 —— 用户以为设了 8，实际跑 4。这里联动
+			   后下拉里只会出现真正会生效的值。 */
+			const THREADS_HARD_MAX = 8;
+			const maxThreadsFor = (sizeMb) => {
+				const n = Math.floor((sizeMb || 1) * 1024 * 1024 / (256 * 1024));
+				return Math.min(THREADS_HARD_MAX, Math.max(1, n));
+			};
+			const threads = E('select', {});
+			const threadHint = E('span', { 'class': 'hint' }, []);
+			const syncThreads = (preferred) => {
+				const cap = maxThreadsFor(parseInt(size.value, 10) || 2);
+				const want = (preferred != null) ? preferred
+					: (parseInt(threads.value, 10) || s.score_speed_threads || 1);
+				const cur = Math.min(cap, Math.max(1, want));
+				dom.content(threads, Array.from({ length: cap }, (_, i) => E('option', {
+					'value': String(i + 1),
+					'selected': ((i + 1) === cur) ? 'selected' : null
+				}, [ String(i + 1) ])));
+				/* 只有真的被数据量压住时才解释一句，否则纯噪音。 */
+				threadHint.textContent = (cap < THREADS_HARD_MAX)
+					? _('At %d MB per node, at most %d threads keep ≥256 KB per stream.')
+						.format(parseInt(size.value, 10) || 2, cap)
+					: '';
+			};
+			syncThreads(s.score_speed_threads);
+			size.addEventListener('change', () => syncThreads(null));
+
+			/* 只显示当前调度模式需要的字段，避免三套控件同时挤在面板里。 */
+			const atField = field(_('Test time'), atInput);
+			const wdField = field(_('Test weekday'), wdSel);
+			const intField = field(_('Test interval (min)'), speedSel);
+			const syncMode = () => {
+				const m = modeSel.value;
+				intField.style.display = (m === 'interval') ? '' : 'none';
+				atField.style.display = (m === 'daily' || m === 'weekly') ? '' : 'none';
+				wdField.style.display = (m === 'weekly') ? '' : 'none';
+			};
+			modeSel.addEventListener('change', syncMode);
+
+			const status = E('span', { 'class': 'homeproxy-score-settings-status' }, []);
+			const saveBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply', 'type': 'button' }, [ _('Save settings') ]);
+			const speedStatus = E('span', { 'class': 'homeproxy-speed-status' }, [ _('Reading last result…') ]);
+
+			const payload = () => ({
+				/* 基础评分必做：下拉里没有 0，兜底也用 30 而不是 0。 */
+				score_update_interval: parseInt(baseSel.value, 10) || 30,
+				score_speed_schedule: modeSel.value,
+				score_speed_interval: parseInt(speedSel.value, 10) || 0,
+				score_speed_at: atInput.value || '04:00',
+				score_speed_weekday: parseInt(wdSel.value, 10) || 0,
+				score_speed_threads: parseInt(threads.value, 10) || 1,
+				score_speed_size: parseInt(size.value, 10) || 2,
+				score_speed_timeout: parseInt(timeout.value, 10) || 5,
+				score_speed_url: url.value
+			});
+
+			saveBtn.addEventListener('click', () => {
+				saveBtn.disabled = true;
+				status.textContent = _('Saving…');
+				const p = payload();
+				L.resolveDefault(callSettingsSet(p), {}).then((r) => {
+					saveBtn.disabled = false;
+					if (r && r.result === false) {
+						const map = {
+							invalid_url: _('Invalid URL — use http(s)://…'),
+							invalid_speed_interval: _('Pick an interval of at least 1 minute.'),
+							invalid_speed_time: _('Pick a valid time of day.'),
+							invalid_speed_weekday: _('Pick a weekday.')
+						};
+						status.textContent = map[r.error] || _('Save failed.');
+						return;
+					}
+					status.textContent = _('Saved. The cron schedule was updated.');
+					hint.textContent = summaryText(p);
+				}).catch(() => {
+					saveBtn.disabled = false;
+					status.textContent = _('Save failed.');
+				});
+			});
+
+			/* 三个手动入口都在页首工具栏（buildToolbar），设置面板只放参数与
+			   上一次结果的状态显示，不重复放按钮。 */
+			function pollSpeed() {
+				L.resolveDefault(callSpeedStatus(), {}).then((st) => {
+					if (st && st.running) {
+						const p = st.progress || {};
+						speedStatus.textContent = _('Speed testing %d / %d…')
+							.format(p.done || 0, p.total || 0);
+						window.setTimeout(pollSpeed, 3000);
+						return;
+					}
+					if (st && st.updated) {
+						speedStatus.textContent = _('Last test %s · %d / %d nodes')
+							.format(fmtTime(st.updated), st.ok || 0, st.total || 0);
+					} else {
+						speedStatus.textContent = _('No speed samples yet.');
+					}
+				}).catch(() => {
+					speedStatus.textContent = _('Failed to read speed status.');
+				});
+			}
+
+			dom.content(body, [
+				E('div', { 'class': 'grp' }, [
+					E('h5', {}, [
+						_('Base score'),
+						E('span', { 'class': 'sub' }, [ _('Latency / loss / degradation — decides switching') ])
+					]),
+					field(_('Base score schedule'), baseSel),
+					E('div', { 'class': 'span homeproxy-score-settings-status' }, [
+						_('Trigger a round any time with “Score base now” at the top of this page.')
+					])
+				]),
+				E('div', { 'class': 'grp' }, [
+					E('h5', {}, [
+						_('Speed score'),
+						E('span', { 'class': 'sub' }, [ _('Active full speed test — up to 10 points, ranking only') ])
+					]),
+					/* 第一行：只放调度，独占一行。 */
+					E('div', { 'class': 'sub-grp' }, [
+						field(_('Speed test schedule'), modeSel),
+						intField,
+						atField,
+						wdField
+					]),
+					/* 第二行：测速参数，线程数排最前（用户指定顺序）。
+					   线程下拉联动数据量，被压住时在下面补一句说明。 */
+					E('div', { 'class': 'sub-grp' }, [
+						field(_('Threads per node'), E('div', {}, [ threads, threadHint ])),
+						field(_('Test size per node (MB)'), size),
+						field(_('Test timeout (s)'), timeout)
+					]),
+					E('label', { 'class': 'span' }, [ _('Speed test URL'), url ]),
+					E('div', { 'class': 'span homeproxy-score-settings-status' }, [
+						_('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
+					]),
+					E('div', { 'class': 'span row' }, [
+						speedStatus,
+						E('span', { 'class': 'hint' }, [
+							_('Total per node is split across threads; timeout is the per-node watchdog.'),
+							' ',
+							_('Trigger a run any time with “Score speed now” at the top of this page.')
+						])
+					])
+				]),
+				E('div', { 'class': 'row' }, [
+					saveBtn, status
+				])
+			]);
+			syncMode();
+			hint.textContent = summaryText(s);
+			pollSpeed();
+		}).catch(() => {
+			dom.content(body, E('div', { 'class': 'homeproxy-score-empty' }, [
+				_('Failed to load score settings.')
+			]));
+		});
+
+		return panel;
+	}
+
+	/* 页头工具栏：三个手动入口，语义严格区分（2026-12-07 用户定稿）：
+	     「立即全量评分」= 基础评分 + 速度评分（先测速、再评分）
+	     「立即基础评分」= 只重探延时/丢包/退化，不动速度样本
+	     「立即速度评分」= 只跑主动全量测速，不动基础分
+	   三个都是后台脱管执行，前端只轮询状态，不阻塞页面。 */
 	function buildToolbar() {
 		const status = E('span', {
 			'class': 'homeproxy-score-toolbar-status',
 			'role': 'status', 'aria-live': 'polite'
 		}, []);
-		const btn = E('button', {
-			'class': 'btn cbi-button cbi-button-apply',
-			'type': 'button'
-		}, [ _('Score all now') ]);
 
-		btn.addEventListener('click', () => {
-			btn.disabled = true;
-			status.textContent = _('Scoring all groups… this may take a while');
-			L.resolveDefault(callScoreUpdate(), {}).then((ret) => {
-				if (ret && ret.result === false) {
-					btn.disabled = false;
-					status.textContent = (ret.error === 'already_running')
-						? _('Already scoring, please wait…')
-						: _('Failed to start scoring.');
-					/* 已在跑：就当成本轮在评，转去轮询等它结束 */
-					if (ret.error === 'already_running')
-						pollUntilDone();
-					return;
+		/* kind: 'full' | 'base' | 'speed' —— 决定调哪个 RPC、怎么轮询。
+		   返回 Promise：成功时保持按钮禁用（页面随后会自动重载），失败时
+		   调用方负责复位，避免「任务还在跑但按钮已经能再点」。 */
+		const trigger = (kind) => {
+			const isFull = (kind === 'full');
+			const isSpeed = (kind === 'speed');
+			status.textContent = isFull
+				? _('Full scoring (speed test + base score)… this may take a while')
+				: isSpeed
+					? _('Speed testing all nodes… this may take a while')
+					: _('Scoring base metrics for all nodes… this may take a while');
+
+			const call = isFull ? callFullUpdate : isSpeed ? callSpeedUpdate : callScoreUpdate;
+			return L.resolveDefault(call(), {}).then((ret) => {
+				if (ret && ret.result === false && ret.error !== 'already_running') {
+					status.textContent = _('Failed to start.');
+					return false;
 				}
-				pollUntilDone();
+				if (ret && ret.error === 'already_running')
+					status.textContent = _('Already running, please wait…');
+				/* 速度侧看 speedtest 锁，基础/全量看 score_nodes 锁 —— 用同一个
+				   轮询即可：它按 score_status.scoring 判断，测速期间也会保持 true
+				   直到随后的评分结束。 */
+				pollUntilDone(0, isSpeed);
+				return true;
 			}).catch(() => {
-				btn.disabled = false;
-				status.textContent = _('Failed to start scoring.');
+				status.textContent = _('Failed to start.');
+				return false;
 			});
-		});
+		};
 
-		/* 轮询：每 3 秒查一次 score_status，直到 scoring=false（评分器锁释放），
-		   再多等 1 拍后重载，让卡片显示最新结果。最多等 12 分钟（全量最坏几十秒，
-		   给足余量），超时也直接重载。 */
-		function pollUntilDone(elapsed) {
+		/* 轮询：每 3 秒查一次，直到评分器锁释放（scoring=false），再重载页面。
+		   最多等 20 分钟（全量含测速可能十几分钟），超时也直接重载。 */
+		function pollUntilDone(elapsed, speedOnly) {
 			elapsed = elapsed || 0;
 			window.setTimeout(() => {
-				L.resolveDefault(callScoreStatus(), {}).then((st) => {
-					if (st && st.scoring === true && elapsed < 720) {
-						status.textContent = _('Scoring… (please keep this page open)');
-						pollUntilDone(elapsed + 3);
-					} else {
-						status.textContent = _('Done, refreshing…');
-						window.setTimeout(() => window.location.reload(), 800);
+				const probe = speedOnly ? callSpeedStatus() : callScoreStatus();
+				L.resolveDefault(probe, {}).then((st) => {
+					const busy = speedOnly ? (st && st.running === true)
+						: (st && st.scoring === true);
+					if (busy && elapsed < 1200) {
+						status.textContent = speedOnly
+							? _('Speed testing… (please keep this page open)')
+							: _('Scoring… (please keep this page open)');
+						pollUntilDone(elapsed + 3, speedOnly);
+						return;
 					}
+					status.textContent = _('Done, refreshing…');
+					window.setTimeout(() => window.location.reload(), 800);
 				}).catch(() => window.location.reload());
 			}, 3000);
 		}
 
-		return E('div', { 'class': 'homeproxy-score-toolbar' }, [ btn, status ]);
+		const fullBtn = E('button', {
+			'class': 'btn cbi-button cbi-button-apply homeproxy-score-btn-primary',
+			'type': 'button',
+			'title': _('Active speed test for every node, then a base score round')
+		}, [ _('Score all now') ]);
+		const baseBtn = E('button', {
+			'class': 'btn cbi-button homeproxy-score-btn-secondary',
+			'type': 'button',
+			'title': _('Latency / loss / degradation for every node, speed samples untouched')
+		}, [ _('Score base now') ]);
+		const speedBtn = E('button', {
+			'class': 'btn cbi-button homeproxy-score-btn-secondary',
+			'type': 'button',
+			'title': _('Active speed test for every node, base score untouched')
+		}, [ _('Score speed now') ]);
+
+		const wire = (el, kind) => el.addEventListener('click', () => {
+			const all = [fullBtn, baseBtn, speedBtn];
+			all.forEach((b) => { b.disabled = true; });
+			trigger(kind).then((ok) => {
+				/* 只有「没起来」才恢复可点；真的在跑时保持禁用，直到页面重载。 */
+				if (!ok)
+					all.forEach((b) => { b.disabled = false; });
+			});
+		});
+		wire(fullBtn, 'full');
+		wire(baseBtn, 'base');
+		wire(speedBtn, 'speed');
+
+		return E('div', { 'class': 'homeproxy-score-toolbar' }, [ fullBtn, baseBtn, speedBtn, status ]);
+	}
+
+	/* 评分提示：基础分满分 90、速度分满分 10，合计 100。
+	   速度分缺失（null）表示「无有效样本/不参与评分」，显示「—」而不是 0。 */
+	function scoreTitle(base, speedScore, total) {
+		const b = (base != null) ? base : (total ?? 0);
+		const sp = (speedScore == null) ? _('no sample') : String(speedScore);
+		return _('Base %d/90 + speed %s/10 = %d/100').format(b, sp, total ?? 0);
+	}
+
+	function scoreTier(score) {
+		if (score == null || isNaN(score))
+			return 'none';
+		if (score >= 80)
+			return 'good';
+		if (score >= 60)
+			return 'warn';
+		return 'bad';
+	}
+
+	function scoreSplit(base, speedScore) {
+		const b = (base != null) ? String(base) : '—';
+		return (speedScore != null) ? b + '+' + String(speedScore) : b;
+	}
+
+	function scoreBar(base, speedScore, extra) {
+		const b = (base != null) ? Math.max(0, Math.min(90, base)) : 0;
+		const s = (speedScore != null) ? Math.max(0, Math.min(10, speedScore)) : 0;
+		return E('span', { 'class': 'homeproxy-score-bar' + (extra ? ' ' + extra : ''), 'aria-hidden': 'true' }, [
+			E('i', { 'class': 'b', 'style': 'width:' + b + '%' }),
+			s ? E('i', { 'class': 's', 'style': 'width:' + s + '%' }) : ''
+		]);
 	}
 
 	function fmtLoss(m) {
@@ -276,7 +797,10 @@ function renderScoreCards() {
 		return '%d%%'.format(Math.round(m.loss * 100));
 	}
 	function fmtSpeed(m) {
-		if (!m.speed) return '—';
+		/* 主动测速样本 24 小时内有效（与 score_nodes.uc 的 SPEED_ACTIVE_TTL
+		   一致）；更早的样本不再代表当前带宽。 */
+		if (!m.speed || !m.speed_ts) return '—';
+		if (Math.floor(Date.now() / 1000) - m.speed_ts > 86400) return '—';
 		const kb = m.speed / 1024.0;
 		return (kb >= 1024) ? '%.1f MB/s'.format(kb / 1024.0) : '%d KB/s'.format(Math.round(kb));
 	}
@@ -290,7 +814,15 @@ function renderScoreCards() {
 				E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
 				E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
 				E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
-				E('td', { 'class': 'sc' }, [ String(m.score) ])
+				E('td', {
+					'class': 'sc tier-' + scoreTier(m.score),
+					'title': scoreTitle(m.base, m.speed_score, m.score),
+					'aria-label': scoreTitle(m.base, m.speed_score, m.score)
+				}, [
+					E('span', { 'class': 'score-num' }, [ (m.score != null) ? String(m.score) : '—' ]),
+					E('span', { 'class': 'score-split' }, [ scoreSplit(m.base, m.speed_score) ]),
+					scoreBar(m.base, m.speed_score)
+				])
 			]));
 			ui.showModal(group, [
 				E('style', [ '#modal_overlay > .modal, #modal_overlay > .modal.cbi-modal' +
@@ -309,7 +841,7 @@ function renderScoreCards() {
 					' #modal_overlay .homeproxy-score-tbl .dl { width: 58px; }' +
 					' #modal_overlay .homeproxy-score-tbl .ls { width: 42px; }' +
 					' #modal_overlay .homeproxy-score-tbl .dg { width: 44px; }' +
-					' #modal_overlay .homeproxy-score-tbl .sc { width: 40px; }' +
+					' #modal_overlay .homeproxy-score-tbl .sc { width: 64px; }' +
 					' }' ].join('')),
 				E('div', { 'style': 'max-height:60vh;overflow:auto;-webkit-overflow-scrolling:touch' }, [
 					E('table', { 'class': 'homeproxy-score-tbl' }, [
@@ -345,15 +877,26 @@ function renderScoreCards() {
 			return;
 		}
 		const cards = groups.map((g) => {
-			const rows = (g.top || []).map((m, i) => E('tr', {}, [
-				E('td', { 'class': 'rk' }, [ String(i + 1) ]),
-				E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
-				E('td', { 'class': 'dl' }, [ '%d ms'.format(m.delay) ]),
-				E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
-				E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
-				E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
-				E('td', { 'class': 'sc', 'style': core_running ? '' : 'color:var(--hp-text-faint)' }, [ String(m.score) ])
-			]));
+			const rows = (g.top || []).map((m, i) => {
+				const title = core_running ? scoreTitle(m.base, m.speed_score, m.score) : _('Stale snapshot — core not running');
+				return E('tr', {}, [
+					E('td', { 'class': 'rk' }, [ String(i + 1) ]),
+					E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
+					E('td', { 'class': 'dl' }, [ '%d ms'.format(m.delay) ]),
+					E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
+					E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
+					E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
+					E('td', {
+						'class': 'sc tier-' + scoreTier(m.score) + (core_running ? '' : ' is-stale'),
+						'title': title,
+						'aria-label': title
+					}, [
+						E('span', { 'class': 'score-num' }, [ (m.score != null) ? String(m.score) : '—' ]),
+						E('span', { 'class': 'score-split' }, [ scoreSplit(m.base, m.speed_score) ]),
+						scoreBar(m.base, m.speed_score)
+					])
+				]);
+			});
 			const hasTop = rows.length > 0;
 			/* 上次评分时间：年月日 + 时:分（秒不显示） */
 			const fmtScored = (ts) => {
@@ -363,6 +906,7 @@ function renderScoreCards() {
 				const p2 = (n) => (n < 10 ? '0' + n : '' + n);
 				return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
 			};
+			const gTitle = core_running ? scoreTitle(g.base, g.speed_score, g.score) : _('Stale snapshot — core not running');
 			return E('div', { 'class': 'homeproxy-score-card' }, [
 				E('div', { 'class': 'homeproxy-score-hd' }, [
 					E('div', { 'class': 'ttl' }, [
@@ -374,16 +918,28 @@ function renderScoreCards() {
 					]),
 					/* 「评分中」只在评分器真的在跑时显示（rpcd 查 score_nodes.lock）。
 					   以前是无条件静态渲染，导致永远显示、误导用户以为一直评分中。 */
-					scoring ? E('span', { 'class': 'homeproxy-score-badge' }, [ _('Scoring') ]) : ''
+					E('div', { 'class': 'homeproxy-score-hd-right' }, [
+						E('span', { 'class': 'homeproxy-score-legend' }, [
+							E('i', { 'class': 'tier-good' }, [ '≥80' ]),
+							E('i', { 'class': 'tier-warn' }, [ '60–79' ]),
+							E('i', { 'class': 'tier-bad' }, [ '<60' ])
+						]),
+						scoring ? E('span', { 'class': 'homeproxy-score-badge' }, [ _('Scoring') ]) : ''
+					])
 				]),
 				E('div', { 'class': 'homeproxy-score-kv' }, [
 					E('div', { 'class': 'kv-sp' }, [ ]),
 					E('div', { 'class': 'kv-cur' }, [ E('span', {}, [ _('Current') ]), E('b', { 'title': g.now || '—' }, [ g.now || '—' ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Latency') ]), E('b', {}, [ g.now_delay != null ? '%d ms'.format(g.now_delay) : '—' ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Loss') ]), E('b', {}, [ fmtLoss({ loss: g.now_loss }) ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Speed') ]), E('b', {}, [ fmtSpeed({ speed: g.now_speed }) ]) ]),
+					E('div', {}, [ E('span', {}, [ _('Speed') ]), E('b', {}, [ fmtSpeed({ speed: g.now_speed, speed_ts: g.now_speed_ts }) ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Degraded') ]), E('b', { 'class': g.now_deg ? 'homeproxy-deg-yes' : '' }, [ g.now_deg ? _('Yes') : '—' ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Score') ]), E('b', { 'class': 'hl', 'style': core_running ? '' : 'color:var(--hp-text-faint)', 'title': core_running ? '' : _('Stale snapshot — core not running') }, [ String(g.score) ]) ])
+					E('div', { 'class': 'kv-score tier-' + scoreTier(g.score) + (core_running ? '' : ' is-stale') }, [
+						E('span', {}, [ _('Score') ]),
+						E('b', { 'title': gTitle, 'aria-label': gTitle }, [ (g.score != null) ? String(g.score) : '—' ]),
+						E('small', { 'title': gTitle }, [ scoreSplit(g.base, g.speed_score) ]),
+						scoreBar(g.base, g.speed_score, 'kv-bar')
+					])
 				]),
 				hasTop ? E('div', { 'class': 'homeproxy-score-title' }, [
 					_('Top 3 by score'),
@@ -401,13 +957,25 @@ function renderScoreCards() {
 						E('th', { 'class': 'ls' }, [ _('Loss') ]),
 						E('th', { 'class': 'sp' }, [ _('Speed') ]),
 						E('th', { 'class': 'dg' }, [ _('Degraded') ]),
-						E('th', { 'class': 'sc' }, [ _('Score') ])
+						E('th', {
+							'class': 'sc',
+							'title': _('Base score') + ' /90 + ' + _('Speed') + ' /10'
+						}, [ _('Score') ])
 					]) ]),
 						E('tbody', {}, rows)
 					])
 				]) : E('div', { 'class': 'homeproxy-score-nodata' }, [ _('No available node data yet.') ]),
 				E('div', { 'class': 'homeproxy-score-ft' }, [
-					E('span', {}, [ '%d'.format(g.total) + ' ' + _('members') ]),
+					E('span', {}, [
+						'%d'.format(g.total) + ' ' + _('members'),
+						(g.speed_count > 0) ? E('span', {
+							'class': 'score-hint',
+							'style': 'margin-left:8px;' + (g.speed_applied ? '' : 'color:var(--hp-warn-ink);')
+						}, [
+							_('Speed samples %d/%d').format(g.speed_count, g.total) +
+							(g.speed_applied ? '' : ' · ' + _('not scored'))
+						]) : ''
+					]),
 					E('a', {
 						'role': 'button',
 						'tabindex': '0',
@@ -459,7 +1027,7 @@ function renderScoreCards() {
 	});
 
 	/* 同步返回带「加载中」骨架的容器；上面的 RPC 填充是异步的。 */
-	return E('div', { 'class': 'homeproxy-score-wrap' }, [ buildToolbar(), container ]);
+	return E('div', { 'class': 'homeproxy-score-wrap' }, [ buildToolbar(), buildSettings(), container ]);
 }
 
 /* Brand logos are inlined so the cards render without external assets and
