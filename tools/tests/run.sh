@@ -5715,6 +5715,20 @@ else
 	bad "score page button hierarchy / composition bar / warn contrast missing"
 fi
 
+# 回归（0.4.63 实机缺陷）：两处会让「全量测试设置」整块渲染抛错、前端只剩
+# 「加载评分设置失败」的写法，必须保持修复状态。
+#  ① intervalValues 里改成 let：用 const 后再 vals = vals.filter(...) 会抛
+#    TypeError: Assignment to constant variable，被 then/catch 吞成失败提示。
+#  ② 字符串字面量上没有 .format：'%d / %d'.format(a, b) 会抛
+#    TypeError: "...".format is not a function，同样整块失败。
+if grep -q 'let vals = list.slice();' "$SCOREJS" \
+   && ! grep -q 'const vals = list.slice();' "$SCOREJS" \
+   && ! grep -qE "'%[sd][^']*'\.format\(" "$SCOREJS"; then
+	ok "score settings panel avoids const-reassign and literal .format crashes"
+else
+	bad "score settings panel regression: const reassignment or literal .format reintroduced"
+fi
+
 # 预览稿必须与真实页同一套分档、拆分和按钮主次；预览只在本地仓库外，CI 缺失时跳过。
 SCORE_PREVIEW="$ROOT/../预览-评分全量测试.html"
 if [ ! -f "$SCORE_PREVIEW" ]; then

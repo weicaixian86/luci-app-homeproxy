@@ -4770,6 +4770,24 @@ msgstr "%d 分钟"
 msgid "%d h"
 msgstr "%d 小时"
 
+msgid "%d ms"
+msgstr "%d 毫秒"
+
+msgid "%d%%"
+msgstr "%d%%"
+
+msgid "%d"
+msgstr "%d"
+
+msgid "%d KB/s"
+msgstr "%d KB/s"
+
+msgid "%.1f MB/s"
+msgstr "%.1f MB/s"
+
+msgid "%s %d / %d"
+msgstr "%s %d / %d"
+
 msgid "%d MB"
 msgstr "%d MB"
 

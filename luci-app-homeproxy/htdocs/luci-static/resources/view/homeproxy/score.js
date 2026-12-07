@@ -419,7 +419,7 @@ function renderScoreCards() {
 		/* 基础评分是必做项，列表里不含 0（关闭）；速度分才允许关闭。
 		   allowOff=false 时即使传了 0 也会被过滤掉。 */
 		const intervalValues = (cur, list, allowOff) => {
-			const vals = list.slice();
+			let vals = list.slice();
 			if (allowOff === false)
 				vals = vals.filter((v) => v > 0);
 			if (cur > 0 && vals.indexOf(cur) < 0) vals.push(cur);
@@ -794,7 +794,7 @@ function renderScoreCards() {
 	function fmtLoss(m) {
 		/* 无样本（loss 未定义）显示 —，有样本显示百分比 */
 		if (m.loss == null) return '—';
-		return '%d%%'.format(Math.round(m.loss * 100));
+		return _('%d%%').format(Math.round(m.loss * 100));
 	}
 	function fmtSpeed(m) {
 		/* 主动测速样本 24 小时内有效（与 score_nodes.uc 的 SPEED_ACTIVE_TTL
@@ -802,7 +802,7 @@ function renderScoreCards() {
 		if (!m.speed || !m.speed_ts) return '—';
 		if (Math.floor(Date.now() / 1000) - m.speed_ts > 86400) return '—';
 		const kb = m.speed / 1024.0;
-		return (kb >= 1024) ? '%.1f MB/s'.format(kb / 1024.0) : '%d KB/s'.format(Math.round(kb));
+		return (kb >= 1024) ? _('%.1f MB/s').format(kb / 1024.0) : _('%d KB/s').format(Math.round(kb));
 	}
 
 	function showMembers(group) {
@@ -810,7 +810,7 @@ function renderScoreCards() {
 			const rows = (ret.members || []).map((m, i) => E('tr', {}, [
 				E('td', { 'class': 'rk' }, [ m.ok ? String(i + 1) : '—' ]),
 				E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
-				E('td', { 'class': 'dl' }, [ m.ok ? '%d ms'.format(m.delay) : _('Timeout / failed') ]),
+				E('td', { 'class': 'dl' }, [ m.ok ? _('%d ms').format(m.delay) : _('Timeout / failed') ]),
 				E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
 				E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
 				E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
@@ -882,7 +882,7 @@ function renderScoreCards() {
 				return E('tr', {}, [
 					E('td', { 'class': 'rk' }, [ String(i + 1) ]),
 					E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
-					E('td', { 'class': 'dl' }, [ '%d ms'.format(m.delay) ]),
+					E('td', { 'class': 'dl' }, [ _('%d ms').format(m.delay) ]),
 					E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
 					E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
 					E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
@@ -914,7 +914,7 @@ function renderScoreCards() {
 						   保留「上次评分」与「可用/总数」两条真正有用的状态。 */
 						E('h3', { 'title': _('Auto select (comprehensive score)') }, [ g.tag ]),
 						E('span', { 'class': 'stat' }, [ _('Last scored') + ' ' + fmtScored(g.updated) ]),
-						E('span', { 'class': 'stat stat-avail' }, [ _('Available / Total') + ' ' + '%d / %d'.format(g.ok, g.total) ])
+						E('span', { 'class': 'stat stat-avail' }, [ _('%s %d / %d').format(_('Available / Total'), g.ok, g.total) ])
 					]),
 					/* 「评分中」只在评分器真的在跑时显示（rpcd 查 score_nodes.lock）。
 					   以前是无条件静态渲染，导致永远显示、误导用户以为一直评分中。 */
@@ -930,7 +930,7 @@ function renderScoreCards() {
 				E('div', { 'class': 'homeproxy-score-kv' }, [
 					E('div', { 'class': 'kv-sp' }, [ ]),
 					E('div', { 'class': 'kv-cur' }, [ E('span', {}, [ _('Current') ]), E('b', { 'title': g.now || '—' }, [ g.now || '—' ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Latency') ]), E('b', {}, [ g.now_delay != null ? '%d ms'.format(g.now_delay) : '—' ]) ]),
+					E('div', {}, [ E('span', {}, [ _('Latency') ]), E('b', {}, [ g.now_delay != null ? _('%d ms').format(g.now_delay) : '—' ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Loss') ]), E('b', {}, [ fmtLoss({ loss: g.now_loss }) ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Speed') ]), E('b', {}, [ fmtSpeed({ speed: g.now_speed, speed_ts: g.now_speed_ts }) ]) ]),
 					E('div', {}, [ E('span', {}, [ _('Degraded') ]), E('b', { 'class': g.now_deg ? 'homeproxy-deg-yes' : '' }, [ g.now_deg ? _('Yes') : '—' ]) ]),
@@ -967,7 +967,7 @@ function renderScoreCards() {
 				]) : E('div', { 'class': 'homeproxy-score-nodata' }, [ _('No available node data yet.') ]),
 				E('div', { 'class': 'homeproxy-score-ft' }, [
 					E('span', {}, [
-						'%d'.format(g.total) + ' ' + _('members'),
+						_('%d').format(g.total) + ' ' + _('members'),
 						(g.speed_count > 0) ? E('span', {
 							'class': 'score-hint',
 							'style': 'margin-left:8px;' + (g.speed_applied ? '' : 'color:var(--hp-warn-ink);')
