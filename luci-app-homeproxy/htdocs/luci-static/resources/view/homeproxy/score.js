@@ -642,16 +642,18 @@ function renderScoreCards() {
 				saveBtn.disabled = true;
 				status.textContent = _('Saving…');
 				const p = payload();
-				L.resolveDefault(callSettingsSet(p), {}).then((r) => {
+				L.resolveDefault(callSettingsSet(p), null).then((r) => {
 					saveBtn.disabled = false;
-					if (r && r.result === false) {
+					if (!r || r.result !== true) {
 						const map = {
+							missing_settings: _('Save failed.'),
+							commit_failed: _('Save failed: UCI commit did not go through.'),
 							invalid_url: _('Invalid URL — use http(s)://…'),
 							invalid_speed_interval: _('Pick an interval of at least 1 minute.'),
 							invalid_speed_time: _('Pick a valid time of day.'),
 							invalid_speed_weekday: _('Pick a weekday.')
 						};
-						status.textContent = map[r.error] || _('Save failed.');
+						status.textContent = map[r && r.error] || _('Save failed.');
 						return;
 					}
 					status.textContent = _('Saved. The cron schedule was updated.');

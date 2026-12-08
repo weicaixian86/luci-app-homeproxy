@@ -208,6 +208,168 @@ function migrateSubscriptionHash(section_id, value) {
 	}
 }
 
+function cleanupRemovedSubscriptions(section_id, value) {
+	try {
+		cleanupRemovedSubscriptionsUnsafe(section_id, value);
+	}
+	catch (e) {
+		console.warn('homeproxy: subscription cleanup skipped:', e);
+	}
+}
+
+function cleanupRemovedSubscriptionsUnsafe(section_id, value) {
+	const cleanUrl = (url) => String(url || '').replace(/#.*$/, ''),
+	      oldUrls = normalizeList(uci.get('homeproxy', section_id, 'subscription_url')),
+	      oldNames = normalizeList(uci.get('homeproxy', section_id, 'subscription_name')),
+	      newUrls = normalizeList(value?.urls),
+	      newNames = normalizeList(value?.names),
+	      liveHashes = {},
+	      liveNames = {};
+
+	for (let i = 0; i < newUrls.length; i++) {
+		const url = String(newUrls[i] || '').trim();
+
+		if (!url)
+			continue;
+
+		liveHashes[hp.calcStringMD5(cleanUrl(url))] = true;
+
+		const name = String(newNames[i] || '').trim();
+
+		if (name)
+			liveNames[name] = true;
+	}
+
+	const removed = [];
+
+	for (let i = 0; i < oldUrls.length; i++) {
+		const url = String(oldUrls[i] || '').trim();
+
+		if (!url)
+			continue;
+
+		const hash = hp.calcStringMD5(cleanUrl(url));
+
+		if (liveHashes[hash])
+			continue;
+
+		const name = String(oldNames[i] || '').trim();
+
+		if (name && liveNames[name])
+			continue;
+
+		if (!removed.includes(hash))
+			removed.push(hash);
+	}
+
+	if (!removed.length)
+		return;
+
+	const goneHashes = {};
+
+	for (let i = 0; i < removed.length; i++)
+		goneHashes[removed[i]] = true;
+
+	const removedNodes = {};
+
+	uci.sections('homeproxy', 'node', (res) => {
+		if (res.grouphash && goneHashes[res.grouphash])
+			removedNodes[res['.name']] = true;
+	});
+
+	for (const sid in removedNodes)
+		uci.remove('homeproxy', sid);
+
+	uci.sections('homeproxy', 'routing_node', (res) => {
+		const dedup = (list, isGone) => list.filter((id, i) => !isGone(id) && list.indexOf(id) === i);
+
+		for (const [ option, isGone ] of [
+			[ 'subscription_groups', (id) => goneHashes[id] ],
+			[ 'subscription_nodes', (id) => removedNodes[id] ],
+			[ 'selected_nodes', (id) => removedNodes[id] ],
+			[ 'urltest_nodes', (id) => removedNodes[id] ]
+		]) {
+			const current = normalizeList(res[option]),
+			      next = dedup(current, isGone);
+
+			if (next.length === current.length)
+				continue;
+
+			if (next.length)
+				uci.set('homeproxy', res['.name'], option, next);
+			else
+				uci.unset('homeproxy', res['.name'], option);
+		}
+	});
+
+	for (const option of [ 'main_urltest_nodes', 'main_udp_urltest_nodes' ]) {
+		const current = normalizeList(uci.get('homeproxy', 'config', option)),
+		      next = current.filter((id, i) => !removedNodes[id] && current.indexOf(id) === i);
+
+		if (next.length === current.length)
+			continue;
+
+		if (next.length)
+			uci.set('homeproxy', 'config', option, next);
+		else
+			uci.unset('homeproxy', 'config', option);
+	}
+
+	for (const option of [ 'main_node', 'main_udp_node' ]) {
+		const sid = uci.get('homeproxy', 'config', option);
+
+		if (!sid || !removedNodes[sid])
+			continue;
+
+		let first = null;
+
+		uci.sections('homeproxy', 'node', (res) => {
+			if (first == null)
+				first = res['.name'];
+		});
+
+		uci.set('homeproxy', 'config', option, first || 'nil');
+	}
+
+	for (let i = 0; i < removed.length; i++) {
+		const hash = removed[i];
+
+		uci.unset('homeproxy', section_id, 'ua_' + hash);
+		uci.unset('homeproxy', section_id, 'subinfo_' + hash.slice(0, 16));
+	}
+
+	const rawMap = uci.get('homeproxy', section_id, 'subscription_hash_map');
+
+	if (rawMap) {
+		let map = null;
+
+		try {
+			map = JSON.parse(rawMap);
+		}
+		catch (e) {}
+
+		if (map && typeof map === 'object' && !Array.isArray(map)) {
+			let changed = false;
+
+			for (const name of Object.keys(map)) {
+				const hash = String(map[name] || '');
+
+				if (goneHashes[hash] && !liveNames[name]) {
+					delete map[name];
+					changed = true;
+				}
+			}
+
+			if (changed) {
+				if (Object.keys(map).length)
+					uci.set('homeproxy', section_id, 'subscription_hash_map', JSON.stringify(map));
+				else
+					uci.unset('homeproxy', section_id, 'subscription_hash_map');
+			}
+		}
+	}
+}
+
 function migrateSubscriptionHashUnsafe(section_id, value) {
 	const cleanUrl = (url) => String(url || '').replace(/#.*$/, ''),
 	      oldUrls = normalizeList(uci.get('homeproxy', section_id, 'subscription_url')),
@@ -228,6 +390,12 @@ function migrateSubscriptionHashUnsafe(section_id, value) {
 				}
 			}
 		}
+
+		/* 新行写了名字、旧行同一位置也有名字，但两个名字对不上：这是
+		   「删掉一个机场、又在原位置加了另一个机场」，不能按行号把旧机场
+		   的节点/分组改标签继续用；留给删除清理按旧 hash 移除。 */
+		if (!oldUrl && name && String(oldNames[i] || '').trim())
+			continue;
 
 		if (!oldUrl)
 			oldUrl = oldUrls[i];
@@ -282,6 +450,20 @@ function migrateSubscriptionHashUnsafe(section_id, value) {
 
 		/* 前 16 位撞车（或同一地址被重复配对）时两个键是同一个：
 		   这时既不用搬也不用删，否则会把仅有的数据删掉。 */
+		if (!oldValue || oldKey === newKey)
+			continue;
+
+		if (!uci.get('homeproxy', 'subscription', newKey))
+			uci.set('homeproxy', 'subscription', newKey, oldValue);
+
+		uci.unset('homeproxy', 'subscription', oldKey);
+	}
+
+	for (const [ from, to ] of Object.entries(remap)) {
+		const oldKey = 'ua_' + from,
+		      newKey = 'ua_' + to,
+		      oldValue = uci.get('homeproxy', 'subscription', oldKey);
+
 		if (!oldValue || oldKey === newKey)
 			continue;
 
@@ -458,6 +640,7 @@ const SubscriptionList = form.Value.extend({
 
 	write(section_id, value) {
 		migrateSubscriptionHash(section_id, value);
+		cleanupRemovedSubscriptions(section_id, value);
 
 		if (value?.urls?.length) {
 			uci.set('homeproxy', section_id, 'subscription_url', value.urls);

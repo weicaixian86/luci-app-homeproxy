@@ -4707,6 +4707,9 @@ msgstr "地址无效——请用 http(s)://…"
 msgid "Save failed."
 msgstr "保存失败。"
 
+msgid "Save failed: UCI commit did not go through."
+msgstr "保存失败：UCI 配置未写入。"
+
 msgid "Saved. The cron schedule was updated."
 msgstr "已保存，定时任务已更新。"
 

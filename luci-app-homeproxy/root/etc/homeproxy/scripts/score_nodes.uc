@@ -31,7 +31,7 @@ import { readfile, writefile, access, popen, stat } from 'fs';
 /* ⚠ 本文件的自定义 log(msg) 是写日志函数，会覆盖内置/数学的 log——
    对数曲线必须用别名导入，否则 log(1+k·nd) 会把数值当消息打出
    并返回 undefined（分数 NaN，现场教训）。 */
-import { log as math_log, pow as math_pow, ceil as math_ceil } from 'math';
+import { log as math_log, pow as math_pow } from 'math';
 import { cursor } from 'uci';
 import { sqrt } from 'math';
 import { md5 } from 'digest';
@@ -639,8 +639,10 @@ function compute_speed_ref_for(members, speeds) {
 	sort(vals, (a, b) => (a - b));
 	/* 最近秩 P90：第 ceil(0.9·n) 个样本（1-based）。旧写法 int(n*0.9)
 	   在 n=10 时会取到最大值（第 10 个），而不是 P90（第 9 个），
-	   小样本组的速度锚会被抬高。 */
-	let idx = int(math_ceil(length(vals) * 0.9)) - 1;
+	   小样本组的速度锚会被抬高。
+	   ⚠ ucode 的 math 模块不导出 ceil（237 现场：整份评分器启动即
+	   `Module does not export ceil`），故用整数上取整 (9n+9)/10。 */
+	let idx = int((length(vals) * 9 + 9) / 10) - 1;
 	if (idx < 0) idx = 0;
 	if (idx >= length(vals)) idx = length(vals) - 1;
 	let ref = vals[idx];

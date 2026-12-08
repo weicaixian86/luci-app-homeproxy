@@ -27,6 +27,51 @@ FORCE="${1:-}"
 
 log() { logger -t homeproxy "provider-mirror: $*" 2>/dev/null; }
 
+# 删除机场后，镜像/种子/本地副本/正文指纹都还留在 /etc/homeproxy 下；
+# 以前只有下次成功更新订阅时才可能清 ua_/subinfo_，这些文件则永远不会清。
+# 这里以当前 subscription_url 的 md5 与节点 grouphash 的并集为真源，把不再
+# 被任何订阅/节点引用的 32 位十六进制缓存文件删掉（文件名就是 URL 的 md5）。
+cleanup_orphan_files() {
+	for dir in "$MIRROR_DIR" "$HP_DIR/providers" "$HP_DIR/providers-local"; do
+		[ -d "$dir" ] || continue
+		for f in "$dir"/*.sub "$dir"/*.body.md5; do
+			[ -f "$f" ] || continue
+			name="${f##*/}"
+			case "$name" in
+				*.body.md5) hash="${name%.body.md5}" ;;
+				*.sub) hash="${name%.sub}" ;;
+				*) continue ;;
+			esac
+			case "$hash" in
+				????????????????????????????????) ;;
+				*) continue ;;
+			esac
+			case "$hash" in
+				*[!0-9a-f]*) continue ;;
+			esac
+			if ! grep -qxF "$hash" "$LIVE_FILE" 2>/dev/null; then
+				rm -f "$f" 2>/dev/null && log "清理已删除机场的缓存：$f"
+			fi
+		done
+	done
+
+	for f in "$HP_DIR"/*.sub; do
+		[ -f "$f" ] || continue
+		hash="${f##*/}"
+		hash="${hash%.sub}"
+		case "$hash" in
+			????????????????????????????????) ;;
+			*) continue ;;
+		esac
+		case "$hash" in
+			*[!0-9a-f]*) continue ;;
+		esac
+		if ! grep -qxF "$hash" "$LIVE_FILE" 2>/dev/null; then
+			rm -f "$f" 2>/dev/null && log "清理已删除机场的 uhttpd 缓存：$f"
+		fi
+	done
+}
+
 [ -r "/etc/config/$CONF" ] || { log "配置不可读，跳过。"; exit 0; }
 [ -f /lib/functions.sh ] || { log "缺 /lib/functions.sh，跳过。"; exit 0; }
 
@@ -68,7 +113,7 @@ FETCH_BODY="$RUN_DIR/mirror-body.$$"
 FETCH_UI="$RUN_DIR/mirror-ui.$$"
 CURRENT_TMP=""
 cleanup() {
-	rm -f "$FETCH_BODY" "$FETCH_UI" "$CURRENT_TMP" \
+	rm -f "$FETCH_BODY" "$FETCH_UI" "$CURRENT_TMP" "$LIVE_FILE" \
 		"$RUN_DIR/mirror-hdr.$$" "$RUN_DIR/mirror-kw.$$" \
 		"$RUN_DIR/mirror-subinfo.$$" \
 		"$MIRROR_DIR"/*.$$.tmp "$HP_DIR"/*.$$.tmp \
@@ -103,6 +148,26 @@ fetch_sub() {
 	fi
 	rm -f "$hdr" 2>/dev/null
 }
+
+mkdir -p "$RUN_DIR" 2>/dev/null
+LIVE_FILE="$RUN_DIR/provider-live.$$"
+: > "$LIVE_FILE" 2>/dev/null
+printf '%s\n' "$URLS" | while IFS= read -r url; do
+	[ -n "$url" ] || continue
+	url_clean="${url%%#*}"
+	hash="$(printf '%s' "$url_clean" | md5sum 2>/dev/null | cut -d' ' -f1)"
+	[ -n "$hash" ] && printf '%s\n' "$hash" >> "$LIVE_FILE"
+done
+
+# 还在被节点引用的 grouphash 也不能删：万一面板清理异常、节点暂时还留着，
+# 镜像/种子被删会让内核的 provider 直接失效。URL 与节点引用取并集。
+handle_node_hash() {
+	local g
+	config_get g "$1" grouphash
+	[ -n "$g" ] && printf '%s\n' "$g" >> "$LIVE_FILE"
+}
+config_foreach handle_node_hash node
+cleanup_orphan_files
 
 if [ -z "$URLS" ]; then
 	log "没有配置订阅 URL，跳过。"

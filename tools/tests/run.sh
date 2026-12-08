@@ -2853,6 +2853,14 @@ else
 	bad "scorer missing one of: probe_list, tolerance, fresh window, baseline+degrade, jitter, lock, state file"
 fi
 
+# 237 的设备 ucode math 模块不导出 ceil；一旦再次 import，整份评分器会在
+# 启动时直接 Reference error（现场表现为基础/速度评分全部静默失败）。
+if grep -qE "import \{[^}]*\bceil\b[^}]*\} from 'math'|math_ceil\(" "$SN"; then
+	bad "scorer imports/uses math.ceil, which the device ucode does not export"
+else
+	ok "scorer avoids math.ceil (device ucode math module compatibility)"
+fi
+
 if grep -q 'score_group_update' "$LP" \
    && grep -q 'score_nodes.lock' "$LP" \
    && grep -q 'already_running' "$LP"; then
@@ -3238,6 +3246,15 @@ if grep -q 'args: { settings: {} },' "$LP" \
 	ok "score_settings_set declares the settings arg as a real object (not the bogus 'object' type)"
 else
 	bad "score_settings_set arg type regression: nested object will be rejected by rpcd"
+fi
+
+# 保存结果必须显式校验 result===true：0.4.63/0.4.64 的前端把 RPC 失败也当成功，
+# 页面显示「已保存，定时任务已更新」但 uci 里根本没有新值，用户无法判断是否落盘。
+if grep -q 'r.result !== true' "$SJ" \
+   && ! grep -q 'callSettingsSet(p), {}' "$SJ"; then
+	ok "score settings save only reports success on an explicit result===true"
+else
+	bad "score settings save still reports success when the RPC fails"
 fi
 
 # writeHeaderFile() 的判空不能借用 homeproxy.uc 的 isEmpty()：rpcd 插件没有
@@ -3721,6 +3738,18 @@ else
 	bad "the mirror refresher still fetches as root: its direct fetch is hijacked by eBPF"
 fi
 
+# 删除机场后，/etc/homeproxy 下的镜像/种子/本地副本/正文指纹同样要清。
+# 文件名就是订阅 URL 的 md5，当前 subscription_url 是唯一真源。
+if grep -q 'cleanup_orphan_files' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'provider-live\.\$\$' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'handle_node_hash' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'providers-local' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'body\.md5' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "provider mirror/seed/body cache for a deleted airport is removed"
+else
+	bad "deleting an airport leaves provider mirror/seed/body files in /etc/homeproxy forever"
+fi
+
 # 临时性失败要重试一次，且只重试**这一秒的事**：
 #   · exit=6 域名解析失败 —— 点完「保存并应用」立刻更新，正好撞上 stop→start
 #     重启 dnsmasq、缓存清空（0.2.6 现场：两条订阅 Could not resolve host，
@@ -4000,6 +4029,20 @@ if grep -q 'function migrateSubscriptionHash' "$NODE_JS" \
 	ok "editing a subscription URL rewrites the old group hash on nodes and groups"
 else
 	bad "a changed subscription URL leaves nodes orphaned: the dashboard shows the airport as 0/0 with no error"
+fi
+
+# 删除机场后，订阅 URL/名称只是列表里的两项；节点、分组里的 hash、ua_<hash>、
+# subinfo_<hash16>、subscription_hash_map 都由订阅派生的。以前这些只在下次
+# 成功更新订阅时才清，删除后配置里会一直留着旧机场的参数。
+if grep -q 'function cleanupRemovedSubscriptions' "$NODE_JS" \
+   && grep -q 'cleanupRemovedSubscriptions(section_id, value);' "$NODE_JS" \
+   && grep -q "'ua_' + hash" "$NODE_JS" \
+   && grep -q "'subinfo_' + hash.slice(0, 16)" "$NODE_JS" \
+   && grep -q 'subscription_hash_map' "$NODE_JS" \
+   && grep -q "'subscription_groups'" "$NODE_JS"; then
+	ok "deleting a subscription immediately drops its derived uci options"
+else
+	bad "deleting a subscription leaves ua_/subinfo_/hash-map/group references behind until a later update"
 fi
 
 # 前端 JS 里不许出现 ucode 的全局函数。0.2.9 现场：改订阅地址后点「保存当前
