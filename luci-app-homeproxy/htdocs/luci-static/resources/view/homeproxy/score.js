@@ -385,13 +385,6 @@ function renderScoreCards() {
 		E('div', { 'class': 'homeproxy-score-empty' }, [ _('Loading...') ])
 	]);
 
-	function fmtTime(ts) {
-		if (!ts) return '—';
-		const d = new Date(ts * 1000);
-		const p2 = (n) => (n < 10 ? '0' + n : '' + n);
-		return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
-	}
-
 	/* 定时设置：基础评分（延时/丢包/退化）与主动全量测速。保存只重写
 	   cron，不重启内核；测速按钮立即打一轮主动测速，完成后自动重算排行。 */
 	function buildSettings() {
@@ -456,6 +449,9 @@ function renderScoreCards() {
 		L.resolveDefault(callSettingsGet(), {}).then((ret) => {
 			const s = ret.settings || {
 				score_update_interval: 30,
+				score_probe_batch: 64,
+				score_probe_retry: 1,
+				score_probe_timeout: 2500,
 				score_speed_schedule: 'off', score_speed_interval: 0,
 				score_speed_at: '04:00', score_speed_weekday: 1,
 				score_speed_threads: 1,
@@ -465,6 +461,21 @@ function renderScoreCards() {
 			/* 基础评分必做：不传 0（关闭），选项里也没有它。 */
 			const baseSel = E('select', {}, intervalValues(s.score_update_interval,
 				[15, 30, 60, 120, 240, 360, 720, 1440], false));
+			/* 基础评分探测参数（2026-12-08 用户需求）：批大小 / 失败重试 /
+			   单节点超时。后端超时落库为毫秒，这里按秒显示。批大小越小，
+			   1 vCPU 设备的瞬时压力越低，但一轮全量耗时越长。 */
+			const probeBatch = E('input', {
+				'type': 'number', 'min': '1', 'max': '500', 'step': '1',
+				'value': String(s.score_probe_batch ?? 64)
+			});
+			const probeRetry = E('input', {
+				'type': 'number', 'min': '0', 'max': '3', 'step': '1',
+				'value': String(s.score_probe_retry ?? 1)
+			});
+			const probeTimeout = E('input', {
+				'type': 'number', 'min': '1', 'max': '10', 'step': '0.5',
+				'value': String((s.score_probe_timeout ?? 2500) / 1000)
+			});
 			const modeSel = E('select', {}, [
 				['off', _('Off (manual only)')],
 				['interval', _('Every N minutes')],
@@ -543,19 +554,24 @@ function renderScoreCards() {
 
 			const status = E('span', { 'class': 'homeproxy-score-settings-status' }, []);
 			const saveBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply', 'type': 'button' }, [ _('Save settings') ]);
-			const speedStatus = E('span', { 'class': 'homeproxy-speed-status' }, [ _('Reading last result…') ]);
 
-			/* 预计耗时（2026-12-08 用户需求）：测速是逐节点串行的，每个节点最多
-			   timeout 秒（看门狗），故一个满打满算的上界 ≈ 节点数 × timeout。
-			   节点数取「上次测速要测的节点数」——优先用 score_speed_status.total，
-			   没有再退回 score_status 里组内最大 total；都拿不到就只显示流量公式。
-			   数值随线程 / 数据量 / 超时 / 节点数变化实时刷新。
-			   时长显示：<60 分钟显示「N 分钟」，≥60 显示「H 小时」或「H 小时 M 分钟」。 */
-			const estimateEl = E('div', { 'class': 'span homeproxy-score-settings-status' }, [
+			/* 预计耗时（2026-12-08 用户需求）：
+			   基础分 = 分批准探测 + 每组约 5s 的组内预算；批越小、重试越多、
+			   超时越长，估算越大。速度分逐节点串行，每节点最多「超时 + 2s」
+			   （看门狗 sleep T 后再 sleep 2 才 kill -9），故上界约
+			   节点数 × (超时 + 2s)。两者都随输入实时刷新。 */
+			const trafficEl = E('div', { 'class': 'span homeproxy-score-settings-status' }, [
 				_('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
 			]);
-			let estNodeCount = 0;
-			const fmtDuration = (mins) => {
+			const baseEstimateEl = E('div', { 'class': 'span homeproxy-score-settings-status' }, []);
+			const speedEstimateEl = E('div', { 'class': 'span homeproxy-score-settings-status' }, []);
+			let estNodeCount = 0, estGroupCount = 0;
+
+			const fmtSpan = (sec) => {
+				sec = Math.max(1, Math.round(sec));
+				if (sec < 120)
+					return _('about %d s').format(sec);
+				const mins = Math.round(sec / 60);
 				if (mins < 60)
 					return _('about %d min').format(mins);
 				const h = Math.floor(mins / 60), m = mins % 60;
@@ -563,39 +579,55 @@ function renderScoreCards() {
 					? _('about %d h %d min').format(h, m)
 					: _('about %d h').format(h);
 			};
-			const refreshEstimate = () => {
-				const perNode = parseInt(timeout.value, 10) || 5;   /* 每节点最坏 timeout 秒 */
-				const nodes = estNodeCount;
-				let text;
-				if (nodes > 0) {
-					const totalSec = nodes * perNode;
-					const mins = Math.max(1, Math.round(totalSec / 60));
-					text = _('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
-						+ ' ' + _('Estimated duration ≈ nodes × timeout: %s.').format(fmtDuration(mins));
-				} else {
-					text = _('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.');
-				}
-				estimateEl.textContent = text;
+			const refreshBaseEstimate = () => {
+				if (estNodeCount <= 0) { baseEstimateEl.textContent = ''; return; }
+				const batch = Math.min(500, Math.max(1, parseInt(probeBatch.value, 10) || 64));
+				const retry = Math.min(3, Math.max(0, parseInt(probeRetry.value, 10) || 0));
+				const t = Math.min(10, Math.max(1, parseFloat(probeTimeout.value) || 2.5));
+				const chunks = Math.ceil(estNodeCount / batch);
+				/* 经验失败率 6%（237 实测 149/159）；失败节点按批重试。 */
+				const failed = Math.max(1, Math.round(estNodeCount * 0.06));
+				const retrySec = retry > 0 ? Math.ceil(failed / batch) * retry * t : 0;
+				/* 每批至少等一个超时；每组另有约 5s 的组内预算（237 实测）。 */
+				const totalSec = chunks * (t + 0.3) + retrySec + estGroupCount * 5;
+				baseEstimateEl.textContent = _('Estimated base score duration: %s (%d nodes, batch %d, retry %d, timeout %ss).')
+					.format(fmtSpan(totalSec), estNodeCount, batch, retry, t);
 			};
-			/* 节点数：先用测速状态里的 total；没有再用评分状态的组最大 total。 */
-			const resolveNodeCount = () => {
-				return L.resolveDefault(callSpeedStatus(), {}).then((sp) => {
-					let n = (sp && sp.total) ? parseInt(sp.total, 10) : 0;
-					if (n > 0) return n;
-					return L.resolveDefault(callScoreStatus(), {}).then((st) => {
-						let max = 0;
-						((st && st.groups) || []).forEach((g) => {
+			const refreshSpeedEstimate = () => {
+				if (estNodeCount <= 0) { speedEstimateEl.textContent = ''; return; }
+				const t = Math.min(60, Math.max(5, parseInt(timeout.value, 10) || 5));
+				const th = Math.min(8, Math.max(1, parseInt(threads.value, 10) || 1));
+				const mb = Math.min(100, Math.max(1, parseInt(size.value, 10) || 2));
+				/* 上界：每节点最多等 timeout，再加 2s 的 kill 宽限。 */
+				const totalSec = estNodeCount * (t + 2);
+				speedEstimateEl.textContent = _('Estimated speed score duration (max): %s (%d nodes, %d threads, %d MB, %ds timeout).')
+					.format(fmtSpan(totalSec), estNodeCount, th, mb, t);
+			};
+			const resolveTopology = () => {
+				return Promise.all([
+					L.resolveDefault(callScoreStatus(), {}),
+					L.resolveDefault(callSpeedStatus(), {})
+				]).then(([st, sp]) => {
+					const groups = (st && st.groups) || [];
+					estGroupCount = groups.length;
+					let n = parseInt(sp && sp.total, 10) || 0;
+					if (!n) {
+						groups.forEach((g) => {
 							const t = parseInt(g.total, 10) || 0;
-							if (t > max) max = t;
+							if (t > n) n = t;
 						});
-						return max;
-					});
+					}
+					estNodeCount = n;
+					return n;
 				}).catch(() => 0);
 			};
 
 			const payload = () => ({
 				/* 基础评分必做：下拉里没有 0，兜底也用 30 而不是 0。 */
 				score_update_interval: parseInt(baseSel.value, 10) || 30,
+				score_probe_batch: Math.min(500, Math.max(1, parseInt(probeBatch.value, 10) || 64)),
+				score_probe_retry: Math.min(3, Math.max(0, parseInt(probeRetry.value, 10) || 0)),
+				score_probe_timeout: Math.min(10, Math.max(1, parseFloat(probeTimeout.value) || 2.5)),
 				score_speed_schedule: modeSel.value,
 				score_speed_interval: parseInt(speedSel.value, 10) || 0,
 				score_speed_at: atInput.value || '04:00',
@@ -624,34 +656,16 @@ function renderScoreCards() {
 					}
 					status.textContent = _('Saved. The cron schedule was updated.');
 					hint.textContent = summaryText(p);
+					refreshBaseEstimate();
+					refreshSpeedEstimate();
 				}).catch(() => {
 					saveBtn.disabled = false;
 					status.textContent = _('Save failed.');
 				});
 			});
 
-			/* 三个手动入口都在页首工具栏（buildToolbar），设置面板只放参数与
-			   上一次结果的状态显示，不重复放按钮。 */
-			function pollSpeed() {
-				L.resolveDefault(callSpeedStatus(), {}).then((st) => {
-					if (st && st.running) {
-						const p = st.progress || {};
-						speedStatus.textContent = _('Speed testing %d / %d…')
-							.format(p.done || 0, p.total || 0);
-						window.setTimeout(pollSpeed, 3000);
-						return;
-					}
-					if (st && st.updated) {
-						speedStatus.textContent = _('Last test %s · %d / %d nodes')
-							.format(fmtTime(st.updated), st.ok || 0, st.total || 0);
-					} else {
-						speedStatus.textContent = _('No speed samples yet.');
-					}
-				}).catch(() => {
-					speedStatus.textContent = _('Failed to read speed status.');
-				});
-			}
-
+			/* 三个手动入口都在页首工具栏（buildToolbar），设置面板只放参数，
+			   不重复放按钮或结果状态。 */
 			dom.content(body, [
 				E('div', { 'class': 'grp' }, [
 					E('h5', {}, [
@@ -659,14 +673,20 @@ function renderScoreCards() {
 						E('span', { 'class': 'sub' }, [ _('Latency / loss / degradation — the base of every switching decision') ])
 					]),
 					field(_('Base score schedule'), baseSel),
+					E('div', { 'class': 'sub-grp' }, [
+						field(_('Probe batch size'), probeBatch),
+						field(_('Failure retries'), probeRetry),
+						field(_('Probe timeout (s)'), probeTimeout)
+					]),
+					baseEstimateEl,
 					E('div', { 'class': 'span homeproxy-score-settings-status' }, [
-						_('Trigger a round any time with “Score base now” at the top of this page.')
+						_('Probes run in batches; failures are retried per batch. Larger batches finish sooner but can push borderline nodes past the timeout.')
 					])
 				]),
 				E('div', { 'class': 'grp' }, [
 					E('h5', {}, [
 						_('Speed score'),
-						E('span', { 'class': 'sub' }, [ _('Active full speed test — up to 10 points, counted in ranking and switching when measured') ])
+						E('span', { 'class': 'sub' }, [ _('Active full speed test — counted in ranking and switching when measured') ])
 					]),
 					/* 第一行：只放调度，独占一行。 */
 					E('div', { 'class': 'sub-grp' }, [
@@ -683,15 +703,8 @@ function renderScoreCards() {
 						field(_('Test timeout (s)'), timeout)
 					]),
 					E('label', { 'class': 'span' }, [ _('Speed test URL'), url ]),
-					estimateEl,
-					E('div', { 'class': 'span row' }, [
-						speedStatus,
-						E('span', { 'class': 'hint' }, [
-							_('Total per node is split across threads; timeout is the per-node watchdog.'),
-							' ',
-							_('Trigger a run any time with “Score speed now” at the top of this page.')
-						])
-					])
+					trafficEl,
+					speedEstimateEl
 				]),
 				E('div', { 'class': 'row' }, [
 					saveBtn, status
@@ -699,12 +712,21 @@ function renderScoreCards() {
 			]);
 			syncMode();
 			hint.textContent = summaryText(s);
-			pollSpeed();
-			/* 预计耗时：节点数异步取回后刷新；timeout 改动实时重算。 */
-			timeout.addEventListener('input', refreshEstimate);
-			timeout.addEventListener('change', refreshEstimate);
-			refreshEstimate();
-			resolveNodeCount().then((n) => { estNodeCount = n; refreshEstimate(); });
+			/* 预计耗时：输入改动实时重算；节点数异步取回后再刷新。 */
+			[probeBatch, probeRetry, probeTimeout].forEach((el) => {
+				el.addEventListener('input', refreshBaseEstimate);
+				el.addEventListener('change', refreshBaseEstimate);
+			});
+			[timeout, threads, size].forEach((el) => {
+				el.addEventListener('input', refreshSpeedEstimate);
+				el.addEventListener('change', refreshSpeedEstimate);
+			});
+			refreshBaseEstimate();
+			refreshSpeedEstimate();
+			resolveTopology().then(() => {
+				refreshBaseEstimate();
+				refreshSpeedEstimate();
+			});
 		}).catch(() => {
 			dom.content(body, E('div', { 'class': 'homeproxy-score-empty' }, [
 				_('Failed to load score settings.')
@@ -745,9 +767,9 @@ function renderScoreCards() {
 				}
 				if (ret && ret.error === 'already_running')
 					status.textContent = _('Already running, please wait…');
-				/* 速度侧看 speedtest 锁，基础/全量看 score_nodes 锁 —— 用同一个
-				   轮询即可：它按 score_status.scoring 判断，测速期间也会保持 true
-				   直到随后的评分结束。 */
+				/* 速度侧看 speedtest 锁 + 随后的 speed-only 重算锁；基础/全量
+				   看 score_status.scoring（已合并测速锁）——两者都会在任务真正
+				   结束后才变为 false，避免提前重载看到旧综合分。 */
 				pollUntilDone(0, isSpeed);
 				return true;
 			}).catch(() => {
@@ -757,15 +779,17 @@ function renderScoreCards() {
 		};
 
 		/* 轮询：每 3 秒查一次，直到评分器锁释放（scoring=false），再重载页面。
-		   最多等 20 分钟（全量含测速可能十几分钟），超时也直接重载。 */
+		   最多等 60 分钟（全量含测速可能十几分钟，节点多/测速块大可超 20 分钟），
+		   超时也直接重载；真正卡死时用户仍可手动刷新。 */
 		function pollUntilDone(elapsed, speedOnly) {
 			elapsed = elapsed || 0;
 			window.setTimeout(() => {
 				const probe = speedOnly ? callSpeedStatus() : callScoreStatus();
 				L.resolveDefault(probe, {}).then((st) => {
-					const busy = speedOnly ? (st && st.running === true)
+					const busy = speedOnly
+						? (st && (st.running === true || st.scoring === true))
 						: (st && st.scoring === true);
-					if (busy && elapsed < 1200) {
+					if (busy && elapsed < 3600) {
 						status.textContent = speedOnly
 							? _('Speed testing in the background — safe to switch tabs or close this page; results apply automatically when done.')
 							: _('Scoring in the background — safe to switch tabs or close this page; results apply automatically when done.');
@@ -962,9 +986,10 @@ function renderScoreCards() {
 				E('div', { 'class': 'homeproxy-score-hd' }, [
 					E('div', { 'class': 'ttl' }, [
 						/* P3：去掉 emoji 噪点；工作模式收进标题 tooltip（不再挤占标题行）；
-						   保留「上次评分」与「可用/总数」两条真正有用的状态。 */
+						   保留「上次基础评分」「上次速度评分」与「可用/总数」三条状态。 */
 						E('h3', { 'title': _('Auto select (comprehensive score)') }, [ g.tag ]),
-						E('span', { 'class': 'stat' }, [ _('Last scored') + ' ' + fmtScored(g.updated) ]),
+						E('span', { 'class': 'stat' }, [ _('Last base scored') + ' ' + fmtScored(g.updated) ]),
+						E('span', { 'class': 'stat' }, [ _('Last speed scored') + ' ' + fmtScored(g.speed_updated) ]),
 						E('span', { 'class': 'stat stat-avail' }, [ _('%s %d / %d').format(_('Available / Total'), g.ok, g.total) ])
 					]),
 					/* 「评分中」只在评分器真的在跑时显示（rpcd 查 score_nodes.lock）。
@@ -1021,10 +1046,9 @@ function renderScoreCards() {
 						_('%d').format(g.total) + ' ' + _('members'),
 						(g.speed_count > 0) ? E('span', {
 							'class': 'score-hint',
-							'style': 'margin-left:8px;' + (g.speed_applied ? '' : 'color:var(--hp-warn-ink);')
+							'style': 'margin-left:8px;'
 						}, [
-							_('Speed samples %d/%d').format(g.speed_count, g.total) +
-							(g.speed_applied ? '' : ' · ' + _('not scored'))
+							_('Speed samples %d/%d').format(g.speed_count, g.total)
 						]) : ''
 					]),
 					E('a', {

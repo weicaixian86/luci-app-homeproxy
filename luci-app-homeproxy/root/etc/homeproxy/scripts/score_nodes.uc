@@ -31,7 +31,7 @@ import { readfile, writefile, access, popen, stat } from 'fs';
 /* ⚠ 本文件的自定义 log(msg) 是写日志函数，会覆盖内置/数学的 log——
    对数曲线必须用别名导入，否则 log(1+k·nd) 会把数值当消息打出
    并返回 undefined（分数 NaN，现场教训）。 */
-import { log as math_log, pow as math_pow } from 'math';
+import { log as math_log, pow as math_pow, ceil as math_ceil } from 'math';
 import { cursor } from 'uci';
 import { sqrt } from 'math';
 import { md5 } from 'digest';
@@ -42,6 +42,7 @@ const REUSE_MAX_SECS = 30 * 60;
 const STATE_FILE = HP_DIR + '/score_state.json';
 const VERSION_FILE = '/usr/share/homeproxy/version';
 const LOCK_DIR = RUN_DIR + '/score_nodes.lock';
+const SPEED_LOCK = RUN_DIR + '/score_speedtest.lock';
 const LOG_FILE = RUN_DIR + '/homeproxy.log';
 /* ⚠ 业务失败观测读的是**内核**日志 sing-box-c.log（generate_client.uc 的
    `config.log.output`），不是插件日志 homeproxy.log —— `using outbound/<tag>`
@@ -68,7 +69,8 @@ const QUICK_PROBE_TIMEOUT_MS = 2000;
 /* 单轮评分总时限（秒）。2026-12-06 二次定稿：全量探测所有成员，一轮要做
    150+ 次串行探测；通节点 ~0.2~0.5s、少数慢/坏节点 ~2.5s，实测一轮约
    60~120s。放到 240s 留足余量，仍远小于 cron 间隔（30 分钟）与 quick 锁等待，
-   不会堆积。超时仍会提前收尾（group_deadline 逐组递减，保护单组不独占）。 */
+   不会堆积。超时仍会提前收尾（round_deadline 硬兜底；group_deadline 只是
+   逐组递减的参考预算，用于日志，不截断已开始的批量探测）。 */
 const ROUND_DEADLINE = 240;     // 单轮评分总时限（秒），超时提前收尾，避免锁长占用
 /* quick 等锁要覆盖一整轮全量评分（全量后一轮可到 ~120s）；等不到再放弃。
    等锁结束后必须复测当前节点，避免用陈旧故障记录误切。 */
@@ -81,18 +83,19 @@ const FLAP_WINDOW_SECS = 6 * 60 * 60;
 const SWITCH_OVERRIDE_SCORE = 0.25;
 const MIN_SCORE_GAIN = 0.03;
 /* 权重（分数越低越好）——按 mihomo Smart Group 官方方案：
-   score = 0.3×延迟 + 0.3×丢包 + 0.4×(1-速度) + 退化0.5
+   score = 0.3×延迟 + 0.3×丢包 - 速度抵扣 + 退化0.5
    抖动项 W_JITTER=0（mihomo 模型不含独立抖动维度；稳定性由丢包 +
    EMA 基线退化检测覆盖）。速度无数据时中性（不奖不罚）。 */
 const W_DELAY = 0.30;
 const W_LOSS = 0.30;
 const W_JITTER = 0.0;
-const W_SPEED = 0.40;
 /* 主动全量测速：每节点 N 线程并发下载，测完写 score_speed.json。
-   速度项封顶 0.10（百分制 10 分）。有有效速度样本时参与排行与切换
-   （选优/现任都用「基础分+速度分」）；无样本时退回纯基础分，避免带宽
-   抖动把流量切来切去。 */
-const SPEED_MAX_PENALTY = 0.10;
+   速度是**加分项**：越快越接近 0 成本，最高抵掉 10/90（与面板
+   「基础分(0-90) + 速度分(0-10)」同权重：满速正好等于 10 个基础分）。
+   与面板同向——快节点排名上升，而非只罚
+   不奖（旧模型 pen 封顶导致低于 P90×0.75 的节点恒为 0 分、且比没测速的
+   节点还差）。有样本时参与排行与切换；无样本时退回纯基础分。 */
+const SPEED_MAX_PENALTY = 10.0 / 90.0;
 const SPEED_ACTIVE_FILE = HP_DIR + '/score_speed.json';
 /* 主动测速结果的有效期：24 小时。带宽变化慢，不必每轮评分都重测；
    超过 24 小时视为无样本（中性），避免拿一周前的速度长期占分。 */
@@ -107,7 +110,6 @@ const SPEED_MIN_SAMPLES = 3;            // 组内至少 3 个样本才启用 P90
 const LATENCY_CURVE_K = 0.3;
 const JITTER_MIN_SAMPLES = 3;    // 抖动样本不足不计惩罚（中性）
 const HIST_MAX = 10;             // 每成员保留最近 10 次成功延迟
-const DEGRADE_PENALTY = 0.5;     // 退化节点基础惩罚分
 /* ① 业务失败观测（对齐 honk：可用性 ≠ 可达性）。内核日志里一条 WARN/ERROR
    若点名某 outbound（`using outbound/<tag>` 或错误行含 `outbound/<tag>`），
    记为一次「业务失败」——它代表「能连上、但真实目标没跑通」，是 204 探测
@@ -120,8 +122,8 @@ const DEGRADE_PENALTY = 0.5;     // 退化节点基础惩罚分
 const BIZ_FAIL_PENALTY = 0.5;    // 每次业务失败的惩罚步长
 const BIZ_FAIL_MAX_COUNT = 3;    // 计入惩罚的失败次数上限（3 → 最多 3×0.5）
 const BIZ_FAIL_DECAY = 15 * 60;  // 业务失败惩罚的时间衰减半衰期（15 分钟减半）
-const BIZ_LOG_TAIL_BYTES = 64 * 1024; // 只看内核日志尾部 64KB，避免整文件读
-const BIZ_LOG_TAIL_LINES = 400;  // 或最近 400 行，二者取较小的工作量
+const BIZ_LOG_TAIL_BYTES = 64 * 1024; // 单轮最多读新增 64KB，避免积压日志一次性拉满
+const BIZ_LOG_TAIL_LINES = 400;  // 单轮最多统计 400 行新增
 const BASE_ALPHA = 0.20;         // EMA 基线系数（新样本权重 20%）
 const BASE_MIN_SAMPLES = 3;      // 建立基线的最少成功样本
 const SPIKE_FACTOR = 3.0;        // 延迟 > 基线×3 视为 spike，不更新基线
@@ -279,6 +281,21 @@ function lock_release() {
 	system('rm -rf ' + shellQuote(LOCK_DIR));
 }
 
+/* 主动测速是否正在运行。基础评分与测速互斥：测速跑满带宽时再全量探测，
+   既会把测速样本压低，也会让 1 vCPU 设备同时被两拨进程抢占。陈旧锁按
+   测速器同一口径（2 小时）清理，避免崩溃后永久跳过基础评分。 */
+function speed_test_running() {
+	if (!access(SPEED_LOCK))
+		return false;
+	const st = stat(SPEED_LOCK);
+	if (st && (time() - st.mtime) >= 7200) {
+		log('发现陈旧测速锁（超过 2 小时），清理。');
+		system('rm -rf ' + shellQuote(SPEED_LOCK));
+		return false;
+	}
+	return true;
+}
+
 function api_secret() {
 	const uci = cursor();
 	return trim(uci.get('homeproxy', 'clash_api', 'secret') || '');
@@ -428,6 +445,26 @@ function reuse_window_secs() {
 	return min(interval * 60, REUSE_MAX_SECS);
 }
 
+/* 全量基础评分的探测参数（2026-12-08 用户需求）：每批并发数、失败重试
+   次数、单节点超时（毫秒）。缺省值与 rpcd、UI 保持一致：64 / 1 / 2500；
+   批大小上限 500（用户定稿，超过节点数等价于一次性全并发）。
+   64 来自 237（1 vCPU，159 节点）实测：批 32/64/96 成功数同为 146~150，
+   64 连续三轮稳定 149、全量约 13~16s；96 波动 146~150、128 掉到 147。 */
+function probe_settings() {
+	const uci = cursor();
+	uci.load('homeproxy');
+	let batch = int(uci.get('homeproxy', 'config', 'score_probe_batch') ?? '');
+	if (batch <= 0) batch = 64;
+	if (batch > 500) batch = 500;
+	let retry = int(uci.get('homeproxy', 'config', 'score_probe_retry') ?? '');
+	if (retry < 0) retry = 0;
+	if (retry > 3) retry = 3;
+	let timeout = int(uci.get('homeproxy', 'config', 'score_probe_timeout') ?? '');
+	if (timeout < 1000) timeout = 2500;
+	if (timeout > 10000) timeout = 10000;
+	return { batch: batch, retry: retry, timeout: timeout };
+}
+
 function can_reuse_fresh(state, now_ts, fingerprint) {
 	if (int(state.schema ?? 0) !== STATE_SCHEMA)
 		return false;
@@ -443,7 +480,7 @@ function can_reuse_fresh(state, now_ts, fingerprint) {
 }
 
 /* ===== ① 业务失败观测（可用性 ≠ 可达性，零增量流量）=====
-   从内核日志尾部扫出「点名 outbound 的 WARN/ERROR」行，按节点累计失败次数。
+   从内核日志**新增部分**扫出「点名 outbound 的 WARN/ERROR」行，按节点累计失败次数。
    为什么读内核日志而不是流量状态：sing-box 的 `/connections` 只反映**存活**
    连接，一条「连上了但目标被拒/超时」的连接在统计里和成功无法区分；只有内核
    日志会明确把那一次失败挂到具体 outbound 上。默认内核日志级别是 warn，
@@ -462,23 +499,72 @@ function can_reuse_fresh(state, now_ts, fingerprint) {
 
    只认 WARN / ERROR 级别行（`WARN `/`ERROR ` 前缀或 `[WARN]`/`[ERROR]` 标记）。
    返回 { tag: 本轮新增失败次数 }；任何异常都返回空 map（不罚分）。 */
-/* 读一次内核日志尾部，返回行数组（多组共享，避免每组各 spawn 一次 tail）。 */
-function read_core_log_tail() {
-	let data = '';
-	const fd = popen(sprintf('tail -c %d %s 2>/dev/null',
-		BIZ_LOG_TAIL_BYTES, shellQuote(CORE_LOG_FILE)));
+/* 读内核日志**新增部分**，返回行数组（多组共享，避免每组各 spawn 一次 tail）。
+   旧实现每轮都读最后 64KB 再累加，同一行 WARN/ERROR 会在每轮重复计分——
+   一条错误留在尾部就能把 biz_n 顶到上限并永久维持惩罚。现在用 inode+字节
+   偏移做游标：只统计上次之后追加的日志；首次运行/日志轮转时从当前末尾开始，
+   不追溯历史。读到的偏移按实际读入字节推进，避免 stat 与读取之间的追加丢失。 */
+function read_core_log_new(state) {
+	const lst = stat(CORE_LOG_FILE);
+	if (!lst || type(lst.size) !== 'number' || lst.size < 0)
+		return [];
+	const ino = lst.ino ?? 0;
+	const last = (type(state.biz_log) === 'object') ? state.biz_log : null;
+	let start;
+	if (last && (last.ino ?? 0) === ino && (last.off ?? -1) >= 0 && lst.size >= (last.off ?? 0))
+		start = last.off;
+	else
+		start = lst.size;
+
+	if (lst.size <= start) {
+		state.biz_log = { ino: ino, off: lst.size };
+		return [];
+	}
+
+	let begin = start;
+	if (lst.size - begin > BIZ_LOG_TAIL_BYTES)
+		begin = lst.size - BIZ_LOG_TAIL_BYTES;
+
+	const fd = popen(sprintf('tail -c +%d %s 2>/dev/null',
+		begin + 1, shellQuote(CORE_LOG_FILE)));
 	if (!fd)
 		return [];
+	let data = '';
 	try {
-		let chunk = fd.read('all');
+		const chunk = fd.read('all');
 		if (type(chunk) === 'string')
 			data = chunk;
 	} catch (e) {
 		data = '';
 	}
 	fd.close();
-	if (isEmpty(data))
+	if (isEmpty(data)) {
+		state.biz_log = { ino: ino, off: start };
 		return [];
+	}
+	const read_bytes = length(data);
+	/* 因 64KB 上限从中间开始读时，丢掉第一行残片，避免把半行误归因到节点。 */
+	let data_off = begin;
+	if (begin > start) {
+		const nl = index(data, '\n');
+		if (nl >= 0) {
+			data = substr(data, nl + 1);
+			data_off = begin + nl + 1;
+		} else {
+			/* 64KB 内连一个换行都没有：无法安全归因，直接跳过这段。 */
+			state.biz_log = { ino: ino, off: begin + read_bytes };
+			return [];
+		}
+	}
+	/* 只消费到最后一个完整换行为止：日志写入方可能正好停在半行，若把
+	   尾部残片也算进去并推进游标，下一轮补全的同一行就永远读不到了。 */
+	const last_nl = rindex(data, '\n');
+	if (last_nl < 0) {
+		state.biz_log = { ino: ino, off: data_off };
+		return [];
+	}
+	data = substr(data, 0, last_nl + 1);
+	state.biz_log = { ino: ino, off: data_off + last_nl + 1 };
 	let lines = split(data, /[\r\n]+/);
 	if (length(lines) > BIZ_LOG_TAIL_LINES)
 		lines = slice(lines, length(lines) - BIZ_LOG_TAIL_LINES);
@@ -518,7 +604,8 @@ function count_business_failures(lines, members) {
    带宽，空闲好节点会被误判为低速，还会把缓冲/预读算进去。 */
 function load_active_speeds(now_ts) {
 	const out = {};
-	const empty = { updated: 0, speeds: out };
+	const tried = {};
+	const empty = { updated: 0, speeds: out, tried: tried };
 	let d = null;
 	try { d = json(readfile(SPEED_ACTIVE_FILE) || ''); } catch (e) { return empty; }
 	if (type(d) !== 'object' || type(d.members) !== 'object')
@@ -527,10 +614,13 @@ function load_active_speeds(now_ts) {
 	if (!updated || now_ts - updated > SPEED_ACTIVE_TTL)
 		return empty;
 	for (let tag, m in d.members) {
-		if (type(m) === 'object' && m.ok === true && (m.speed ?? 0) > 0)
-			out[tag] = m.speed;
+		if (type(m) === 'object') {
+			tried[tag] = 1;
+			if (m.ok === true && (m.speed ?? 0) > 0)
+				out[tag] = m.speed;
+		}
 	}
-	return { updated: updated, speeds: out };
+	return { updated: updated, speeds: out, tried: tried };
 }
 
 /* 组内 P90 速度参考锚定：样本不足 3 个或覆盖率不足一半时返回 0
@@ -547,7 +637,13 @@ function compute_speed_ref_for(members, speeds) {
 	if (length(members) > 0 && length(vals) < length(members) * SPEED_COVERAGE_MIN)
 		return 0;
 	sort(vals, (a, b) => (a - b));
-	let ref = vals[int(length(vals) * 0.9)];
+	/* 最近秩 P90：第 ceil(0.9·n) 个样本（1-based）。旧写法 int(n*0.9)
+	   在 n=10 时会取到最大值（第 10 个），而不是 P90（第 9 个），
+	   小样本组的速度锚会被抬高。 */
+	let idx = int(math_ceil(length(vals) * 0.9)) - 1;
+	if (idx < 0) idx = 0;
+	if (idx >= length(vals)) idx = length(vals) - 1;
+	let ref = vals[idx];
 	if (ref < SPEED_REF_FLOOR) ref = SPEED_REF_FLOOR;
 	if (ref > SPEED_REF_CEIL) ref = SPEED_REF_CEIL;
 	return ref;
@@ -590,7 +686,11 @@ function batch_probe_map(nodes, timeout_ms) {
 	}
 
 	const tm = timeout_ms ?? PROBE_TIMEOUT_MS;
-	const dir = sprintf('%s/score_batch_%d', RUN_DIR, time());
+	/* 目录名必须带进程号：quick 在拿评分锁之前就会探测，可能与全量评分
+	   在同一秒并发；只用 time() 会让两边共用同一目录、互相 rm/覆盖结果。 */
+	let pid = 0;
+	try { pid = int(split(trim(readfile('/proc/self/stat') || ''), ' ')[0] || 0); } catch (e) { pid = 0; }
+	const dir = sprintf('%s/score_batch_%d_%d', RUN_DIR, time(), pid);
 	system(sprintf('rm -rf %s; mkdir -p %s', shellQuote(dir), shellQuote(dir)));
 
 	/* 生成一个 shell 脚本：每个节点后台并发 curl，结果写 idx.out */
@@ -624,6 +724,44 @@ function batch_probe_map(nodes, timeout_ms) {
 	system(sprintf('rm -rf %s', shellQuote(dir)));
 	system('rm -f ' + shellQuote(cfg));
 	return result;
+}
+
+/* 分批并发探测（2026-12-08 用户需求）：把节点按 batch_size 切成若干批，
+   批次之间串行、批内仍然全部并发；失败节点在 retry 次内只对失败者重试。
+   目的是在 1 vCPU 设备上压低瞬时并发，减少「临界节点被挤过超时线」的假
+   失败，同时用重试兜住偶发抖动。deadline（round_deadline）是总时限：到点
+   后剩余节点不再探测，**不出现在返回对象里**，调用方据此保留旧样本，而不是
+   把「没轮到」误记成「失败」。返回 { tag: delay_or_null }，已探测但失败的
+   值为 null。 */
+function batch_probe_chunked(nodes, timeout_ms, batch_size, retry, deadline) {
+	let out = {};
+	if (type(nodes) !== 'array' || !length(nodes))
+		return out;
+	if (batch_size < 1) batch_size = 1;
+	let pending = slice(nodes, 0, length(nodes));
+	const attempts = retry + 1;
+	let stopped = false;
+	for (let a = 0; a < attempts && length(pending) > 0 && !stopped; a++) {
+		let next = [];
+		for (let off = 0; off < length(pending); off += batch_size) {
+			if (deadline != null && time() >= deadline) {
+				stopped = true;
+				break;
+			}
+			const chunk = slice(pending, off, off + batch_size);
+			const r = batch_probe_map(chunk, timeout_ms);
+			for (let t in chunk) {
+				if (r[t] != null)
+					out[t] = r[t];
+				else {
+					out[t] = null;
+					push(next, t);
+				}
+			}
+		}
+		pending = next;
+	}
+	return out;
 }
 
 /* 更新单个成员的 EMA 延迟基线 + 退化标记（借鉴 mihomo Smart）：
@@ -701,7 +839,7 @@ function reliability_loss(st, now_ts) {
 }
 
 /* 计算单个成员的评分（分数越低越好，与 mihomo Smart 同构）：
-   score = delay/2000(归一上限1) + W_LOSS*失败率 + (退化?DEGRADE_PENALTY:0) */
+   score = 对数延迟项 + W_LOSS*失败率 + 抖动 + 退化指数惩罚 + 业务失败惩罚 */
 function compute_score(st, speed, speed_ref, now_ts) {
 	if (!st || !st.ok || st.delay == null)
 		return 999;      /* 无样本/失败：极高，仅当全部如此才用 */
@@ -729,26 +867,6 @@ function compute_score(st, speed, speed_ref, now_ts) {
 			let jn = (mx - mn) / (jb * 1.0);
 			if (jn > 1) jn = 1;
 			sc += W_JITTER * jn;
-		}
-	}
-
-	/* 速度项：主动全量测速结果（24h 内、组内样本足够才计分）。封顶
-	   SPEED_MAX_PENALTY(0.10) = 百分制 10 分。调用方在「有有效速度样本」
-	   时会把它并入选优/现任的对比分（见 run() 里 active_has_speed / sc_rank）；
-	   无样本时退回纯基础分，避免带宽抖动把流量切走。
-	   ⚠ 这里只算分、不改 st：compute_score 会被多个调用点复用（基础分、
-	   现任分），在里面写 st 会让后一次调用把前一次的结果冲掉。速度惩罚
-	   由调用方单独持久化成 st.speed_pen（见主循环）。 */
-	if (speed != null && speed > 0) {
-		st.speed = speed;
-		st.speed_ts = now_ts;
-		if (speed_ref > 0) {
-			let ns = speed / (speed_ref * 1.0);
-			if (ns > 1) ns = 1;
-			let pen = W_SPEED * (1 - ns);
-			if (pen > SPEED_MAX_PENALTY)
-				pen = SPEED_MAX_PENALTY;
-			sc += pen;
 		}
 	}
 
@@ -783,6 +901,24 @@ function compute_score(st, speed, speed_ref, now_ts) {
 			/* 用 (1-w) 把分数往中性 0.5 拉：w=1 不改，w→0 收缩到 0.5 */
 			sc = sc * w + 0.5 * (1 - w);
 		}
+	}
+
+	/* 速度项：主动全量测速结果（24h 内）。**加分**——越快成本越低，最高
+	   抵掉 SPEED_MAX_PENALTY(10/90)，正好等于面板的 10 个速度分。调用方在
+	   「有有效速度样本」时把综合分并入选优/现任对比（见 run() 里
+	   active_has_speed / sc_rank）；无样本时退回纯基础分，避免带宽抖动把
+	   流量切走。
+	   ⚠ 必须放在基础样本新鲜度回摆**之后**：速度是刚测的新证据，不能被
+	   十几分钟前的基础样本 age 一起打折。否则定时测速（04:00 跑完约 19
+	   分钟）第一次重算只拿到半速权重，下一轮基础评分又恢复满权重，容易
+	   造成排行/切换来回跳。
+	   ⚠ 这里只算分、不改 st：compute_score 会被多个调用点复用（基础分、
+	   现任分），在里面写 st 会让后一次调用把前一次的结果冲掉。速度分由
+	   调用方单独持久化成 st.speed / st.speed_score（见主循环）。 */
+	if (speed != null && speed > 0 && speed_ref > 0) {
+		let ns = speed / (speed_ref * 1.0);
+		if (ns > 1) ns = 1;
+		sc -= SPEED_MAX_PENALTY * ns;
 	}
 
 	/* ① 业务失败惩罚（可用性 ≠ 可达性）：st.biz_n 是最近累计的、点名本节点的
@@ -872,9 +1008,15 @@ function score_fallback_outbound(group_tag) {
 	return fb;
 }
 
-function run(already_locked, reuse_fresh) {
+function run(already_locked, reuse_fresh, speed_only) {
 	if (!already_locked && !lock_acquire())
 		return { result: false, error: 'already_running' };
+
+	if (!speed_only && speed_test_running()) {
+		log('主动测速进行中，本轮基础评分跳过；测速结束后会自动重算速度分。');
+		lock_release();
+		return { result: true, skipped: true, changes: 0, summary: [] };
+	}
 
 	const now_ts = time();
 	const state = load_state();
@@ -902,11 +1044,11 @@ function run(already_locked, reuse_fresh) {
 
 	const score_groups = find_score_groups(proxies);
 
-	/* ① 业务失败观测：内核日志尾只读一次（各行多组共享）。
-	   biz_n 按「节点」跨组共享存储，必须**每节点每轮只累加一次**——否则一个
-	   属于多个评分组的节点，同一批日志会被重复计 N 次（实测 3 组节点 3 条
-	   日志被记成 biz_n=9）。故先对全部评分组成员取并集、用并集归因统计一次，
-	   在组循环前写入 state；组循环内只读该值参与评分，不再累加。 */
+	/* ① 业务失败观测：内核日志只读「上次游标之后的新增部分」（整轮一次，
+	   各组共享）。biz_n 按「节点」跨组共享存储，必须**每节点每轮只累加一次**——
+	   否则一个属于多个评分组的节点，同一批日志会被重复计 N 次（实测 3 组节点
+	   3 条日志被记成 biz_n=9）。故先对全部评分组成员取并集、用并集归因统计
+	   一次，在组循环前写入 state；组循环内只读该值参与评分，不再累加。 */
 	if (type(state.members) !== 'object')
 		state.members = {};
 	let _all_members = [], _mseen = {}, _group_members = {};
@@ -925,28 +1067,39 @@ function run(already_locked, reuse_fresh) {
 	}
 
 	const state_fp = score_state_fingerprint(score_groups, _group_members, _all_members);
-	if (reuse_fresh && can_reuse_fresh(state, now_ts, state_fp)) {
+	if (!speed_only && reuse_fresh && can_reuse_fresh(state, now_ts, state_fp)) {
 		log(sprintf('[reuse] 上次综合评分完成于 %d 秒前，配置未变，跳过本轮全量评分。',
 			now_ts - int(state.finished)));
 		lock_release();
 		return { result: true, reused: true, changes: 0, summary: [] };
 	}
 
-	const biz_lines = read_core_log_tail();
-	const biz_fail_global = count_business_failures(biz_lines, _all_members);
-	if (length(_all_members) > 0) {
-		let _gb = 0;
-		for (let _t in biz_fail_global)
-			_gb += biz_fail_global[_t];
-		if (_gb > 0)
-			log(sprintf('业务失败观测：日志尾 %d 条点名 %d 个评分节点', _gb, length(biz_fail_global)));
-		for (let _m in biz_fail_global) {
-			let _st = state.members[_m] ?? null;
-			if (!_st)
-				_st = { ok_cnt: 0, fail_cnt: 0 };
-			_st.biz_n = (_st.biz_n ?? 0) + biz_fail_global[_m];
-			_st.biz_ts = now_ts;
-			state.members[_m] = _st;
+	let biz_fail_global = {};
+	if (!speed_only) {
+		const biz_lines = read_core_log_new(state);
+		biz_fail_global = count_business_failures(biz_lines, _all_members);
+		if (length(_all_members) > 0) {
+			let _gb = 0;
+			for (let _t in biz_fail_global)
+				_gb += biz_fail_global[_t];
+			if (_gb > 0)
+				log(sprintf('业务失败观测：日志新增 %d 条点名 %d 个评分节点', _gb, length(biz_fail_global)));
+			for (let _m in biz_fail_global) {
+				let _st = state.members[_m] ?? null;
+				if (!_st)
+					_st = { ok_cnt: 0, fail_cnt: 0 };
+				/* 旧计数按 15 分钟半衰期先衰减，再累加本轮新增。否则「历史上
+				   累计到上限」的节点只要偶发一条新错误，就会立刻恢复满额
+				   +1.5 惩罚（biz_n 封顶只限次数、不随时间清零），违背「一次
+				   无关错误不应长期否决好节点」的定稿。 */
+				let _bn = (_st.biz_n ?? 0) * 1.0;
+				const _bts = (_st.biz_ts ?? 0);
+				if (_bn > 0 && _bts > 0 && now_ts > _bts)
+					_bn = _bn * math_pow(0.5, (now_ts - _bts) / BIZ_FAIL_DECAY);
+				_st.biz_n = _bn + biz_fail_global[_m];
+				_st.biz_ts = now_ts;
+				state.members[_m] = _st;
+			}
 		}
 	}
 
@@ -987,29 +1140,36 @@ function run(already_locked, reuse_fresh) {
 		}
 	}
 
+	let probe_cfg = null;
+	if (!speed_only) {
+		probe_cfg = probe_settings();
+		log(sprintf('[probe] 批=%d 重试=%d 超时=%dms', probe_cfg.batch, probe_cfg.retry, probe_cfg.timeout));
+	}
+
 	for (let tag in score_groups) {
 		_groups_left--;
 		const score_proxy = proxies.proxies[tag];
 		if (type(score_proxy) !== 'object' || isEmpty(score_proxy.all))
 			continue;
-		const remaining_time = max(round_deadline - time(), 0);
-		/* 本组独占的成员数（去重到「还没被前面组消耗」的口径太复杂，这里用
-		   本组占剩余待测的比例近似即可，偏差由 round_deadline 硬兜底）。 */
-		const this_n = length(_group_members[tag] ?? []);
-		/* 每组独立 P90：不同组的节点池差异很大，用全局参考会把「全球组」
-		   的快节点当成「地区组」的标准，地区组全员吃满惩罚。 */
-		const speed_ref = compute_speed_ref_for(_group_members[tag] ?? [], speeds);
-		let share;
-		if (_members_left > 0 && this_n > 0)
-			share = remaining_time * (this_n / _members_left);
-		else
-			share = remaining_time / max(_groups_left + 1, 1);
-		/* 至少给一点时间，避免比例算成 0 直接跳过整组 */
-		if (share < 5) share = 5;
-		const group_deadline = time() + int(share);
-		/* 扣掉本组已消耗的成员数，供后续组计算剩余 */
-		_members_left -= this_n;
-		if (_members_left < 0) _members_left = 0;
+		let group_deadline = 0;
+		const incumbent = score_proxy.now ?? '';
+		if (!speed_only) {
+			const remaining_time = max(round_deadline - time(), 0);
+			/* 本组独占的成员数（去重到「还没被前面组消耗」的口径太复杂，这里用
+			   本组占剩余待测的比例近似即可，偏差由 round_deadline 硬兜底）。 */
+			const this_n = length(_group_members[tag] ?? []);
+			let share;
+			if (_members_left > 0 && this_n > 0)
+				share = remaining_time * (this_n / _members_left);
+			else
+				share = remaining_time / max(_groups_left + 1, 1);
+			/* 至少给一点时间，避免比例算成 0 直接跳过整组 */
+			if (share < 5) share = 5;
+			group_deadline = time() + int(share);
+			/* 扣掉本组已消耗的成员数，供后续组计算剩余 */
+			_members_left -= this_n;
+			if (_members_left < 0) _members_left = 0;
+		}
 		/* 组级锁：另一进程正在评同一组则跳过本组（不阻塞其它组）。
 		   总时限到了也停止进入新组，尽快收尾释放全局锁。 */
 		const glock = group_lock_acquire(tag);
@@ -1017,46 +1177,46 @@ function run(already_locked, reuse_fresh) {
 			log(sprintf('[skip] %s: 该组正被另一评分进程处理，跳过。', tag));
 			continue;
 		}
-		if (time() >= round_deadline) {
+		if (!speed_only && time() >= round_deadline) {
 			group_lock_release(glock);
 			log(sprintf('[skip] %s: 本轮总时限已到，跳过。', tag));
 			continue;
 		}
-		if (group_deadline <= time()) {
-			group_lock_release(glock);
-			log(sprintf('[skip] %s: 组内时间预算不足，跳过。', tag));
-			continue;
-		}
-		log(sprintf('[budget] %s: 组内预算至 %ds 后', tag, group_deadline - time()));
+		if (!speed_only)
+			log(sprintf('[budget] %s: 组内参考预算约 %ds（实际以总时限为准）', tag, group_deadline - time()));
 
 		const members = expand_score_members(score_proxy.all, proxies.proxies, score_groups, 0);
 		const n = length(members);
+		/* 每组独立 P90：不同组的节点池差异很大，用全局参考会把「全球组」
+		   的快节点当成「地区组」的标准，地区组全员吃满惩罚。 */
+		const speed_ref = compute_speed_ref_for(_group_members[tag] ?? [], speeds);
 		/* ① 本组业务观测日志：读组循环前的并集统计（biz_fail_global），只读不累加。 */
 		let _bt = 0, _bn = 0;
 		for (let _m in members)
 			if ((biz_fail_global[_m] ?? 0) > 0) { _bt += biz_fail_global[_m]; _bn++; }
 		if (_bt > 0)
-			log(sprintf('业务失败观测[%s]：日志尾 %d 条点名本组节点(%d 个)', tag, _bt, _bn));
+			log(sprintf('业务失败观测[%s]：日志新增 %d 条点名本组节点(%d 个)', tag, _bt, _bn));
 		/* 探测预算（2026-12-06 二次定稿）：改为**全量**——每轮把所有成员都测一遍。
 		   原 ~2*sqrt(n)+6 且至少 20（150 → 约 30）：每轮只测约 30 个，其余沿用
 		   十几分钟前的旧样本，面板上大量节点直到轮次很久才被刷新、看起来像
 		   「超时/失败」（238 现场：节点实测 15/15 全通，面板却一整片超时）。
-		   全量的代价是单轮变长，用三处配合控制：① 每节点超时降到
-		   FULL_PROBE_TIMEOUT_MS（2.5s，正常节点实测 140~500ms 足够）；②
-		   round_deadline 放宽；③ group_deadline 仍是硬保护，真跑不完按 deadline
-		   收尾（沿用旧样本），不会无限拖。 */
+		   全量的代价是单轮变长，用三处配合控制：① 每节点超时默认 2.5s
+		   （正常节点实测 140~500ms 足够，可在界面调）；② round_deadline
+		   放宽；③ 分批探测受 round_deadline 硬兜底，到点即停并沿用旧
+		   样本，不会无限拖。 */
 		let budget = n;
 		if (budget > n) budget = n;
 		let probe_count = 0;
+		let probe_list = [];
+		let batch = {};
 
-		const incumbent = score_proxy.now ?? '';
-		const incumbent_st = state.members?.[incumbent] ?? null;
-		const incumbent_fresh = incumbent_st && incumbent_st.ok && (now_ts - incumbent_st.ts) < DELAY_FRESH;
+		if (!speed_only) {
+			const incumbent_st = state.members?.[incumbent] ?? null;
+			const incumbent_fresh = incumbent_st && incumbent_st.ok && (now_ts - incumbent_st.ts) < DELAY_FRESH;
 
 		/* 探测名单（有界）：现任样本过期优先补测，其次未测成员，最后按
 		   样本时间【最旧优先】轮询补足预算——保证基线与抖动历史（hist）
 		   在全体成员上逐步积累，而不是只有现任/新成员有样本。 */
-		let probe_list = [];
 		if (incumbent && !incumbent_fresh)
 			push(probe_list, incumbent);
 		/* 优先重探「当前算法分最好」的候选：保证竞争最优的几个（如 98 vs 99
@@ -1107,20 +1267,28 @@ function run(already_locked, reuse_fresh) {
 		if (length(probe_list) > budget)
 			probe_list = slice(probe_list, 0, budget);
 
-		/* 并发预探测（2026-12-06 二次定稿）：把本轮要测的 probe_list 一次性
-		   并发探完（秒级），循环里只查缓存。原来逐个串行 probe_member，
-		   159 节点要几分钟、被 deadline 截断——面板大片超时。 */
-		const batch = batch_probe_map(probe_list, PROBE_TIMEOUT_MS);
+		/* 分批准原子探测（2026-12-08）：按「全量测试设置 · 基础评分」里的
+		   批大小 / 重试次数 / 超时推进。批内并发、批间串行，避免 1 vCPU
+		   设备被一次性 159 并发压到临界节点假失败；失败节点按配置重试。
+		   总时限用 round_deadline 硬兜底，防止极端参数把一轮拖成一小时。
+		   探测结果先进 batch 缓存，下面的循环只查缓存。
+		   --speed-only 不探测，batch 为空，只重算速度分与排行。 */
+			batch = batch_probe_chunked(probe_list, probe_cfg.timeout,
+				probe_cfg.batch, probe_cfg.retry, round_deadline);
+		}
 
 		let best_tag = '', best_score = 9999;
 		for (let m in members) {
 			let st = state.members?.[m] ?? null;
 			/* ① biz_n 已在组循环前按「节点并集」每节点只累加一次（biz_fail_global），
 			   这里不再写，避免一个属于多个组的节点被重复计 N 次。 */
-			/* 需要探测时更新样本与基线 */
+			/* 需要探测时更新样本与基线。只应用 batch 里真实探测过的节点：
+			   超过总时限没轮到的（不在 batch 里）保留旧样本，绝不记成失败。
+			   探测已经按批完成，这里只是写状态，不再用 group_deadline 截断，
+			   否则刚测到的结果会在写回前被丢掉、白测一轮。 */
 			if (!(st && st.ok && (now_ts - st.ts) < DELAY_FRESH) &&
 			    (~index(probe_list, m) && probe_count < budget) &&
-			    time() < group_deadline) {
+			    (m in batch)) {
 				probe_count++;
 				const delay = batch[m] ?? null;
 				const success = (delay != null);
@@ -1164,56 +1332,90 @@ function run(already_locked, reuse_fresh) {
 					st.deg_retry_n = (st.deg_retry_n ?? 0) + 1;
 				state.members[m] = st;
 			}
+			/* 速度分（0~10，越快越高）对**所有**成员都算并持久化：失败节点
+			   也要能显示「0+速度分」，不能因为本轮没连上就丢失已有速度样本。
+			   speed_score 只用于展示拆分，失败节点仍不参与选优。
+			   不能靠 sc - sc_base 反推——样本新鲜度衰减会同时作用在两个原始
+			   分上，差值不等于真实速度分且会随样本变旧漂移。
+			   速度时间戳用主动测速文件的 updated，而不是本轮评分时间，否则
+			   每次评分都会把旧样本刷新成「刚刚测的」，面板和有效期判断失真。 */
+			let speed_score = null;
+			if (speeds[m] != null && speeds[m] > 0 && speed_ref > 0) {
+				let ns = speeds[m] / (speed_ref * 1.0);
+				if (ns > 1) ns = 1;
+				speed_score = int(10 * ns + 0.5);
+				if (speed_score > 10) speed_score = 10;
+				if (st) {
+					st.speed = speeds[m];
+					if (active.updated > 0)
+						st.speed_ts = active.updated;
+				}
+			}
+			/* 失败节点只要还有新鲜速度样本，速度分至少记 1 分：用户要求
+			   「有速度就别显示 0+0」，让「0+速度分」能区别于纯失败无样本
+			   （无样本时为 null→显示 +0）。可用节点仍按四舍五入，不抬高。 */
+			if (st && !st.ok && speed_score === 0)
+				speed_score = 1;
+			if (st) {
+				st.speed_score = speed_score;
+				/* 共享节点会同时出现在多个评分组，而每组 P90 锚不同。
+				   分组持久化，面板才能按当前组显示正确的速度分，而不是
+				   被最后一个处理的组覆盖。 */
+				if (type(st.speed_scores) !== 'object')
+					st.speed_scores = {};
+				if (speed_score != null)
+					st.speed_scores[tag] = speed_score;
+				else
+					delete st.speed_scores[tag];
+			}
+			/* 本轮主动测速是否尝试过该节点（即使没取到有效样本）。展示层
+			   据此把「测过但没样本」显示为 +0，与「从没测过」区分开。 */
+			if (st)
+				st.speed_tried = (active.tried[m] ?? 0) ? 1 : 0;
+
 			if (!st || !st.ok || st.delay == null)
 				continue;
 			/* 基础分：延时+丢包+抖动+退化+业务失败，不含速度。 */
 			const sc_base = compute_score(st, null, 0, now_ts);
-			/* 综合分：基础分 + 主动测速项（封顶 0.10，百分制 10 分）。 */
+			/* 综合分：基础分 - 主动测速抵扣（封顶 10/90 = 面板 10 分）。 */
 			const sc = compute_score(st, speeds[m] ?? null, speed_ref, now_ts);
 			/* 切换/排行用分（2026-12-08 用户定稿）：有有效速度样本时用「综合分」
 			   （基础分+速度分），速度分及时加入排行、并按总分切换最优；没有
 			   速度样本时退回纯基础分（与旧行为一致）。这样「速度分完成即生效」，
 			   而没测速的组/节点仍按基础分排序，两者不冲突。 */
 			const sc_rank = (active_has_speed && speeds[m] != null && speeds[m] > 0) ? sc : sc_base;
-			/* 速度惩罚单独存：面板要按「基础分满分 90 + 速度分满分 10」拆分
-			   展示。不能靠 sc - sc_base 反推——样本新鲜度衰减会同时作用在
-			   两个原始分上，差值不等于真实速度惩罚。
-			   没有有效速度样本（或组内样本不足、速度不参与评分）时置空，
-			   面板据此显示「速度分 —」，而不是把缺失当成 0 分。 */
-			let spen = null;
-			if (speeds[m] != null && speeds[m] > 0 && speed_ref > 0) {
-				let ns = speeds[m] / (speed_ref * 1.0);
-				if (ns > 1) ns = 1;
-				spen = W_SPEED * (1 - ns);
-				if (spen > SPEED_MAX_PENALTY)
-					spen = SPEED_MAX_PENALTY;
-			}
-			st.speed_pen = spen;
 			/* 持久化算法分（分越低越好），供状态页统一显示：
 			   质量分 = 100 - min(100, 分×100)，越高越好。 */
 			st.base_score = sc_base;
 			st.score = sc;
-			/* 速度时间戳用主动测速文件的 updated，而不是本轮评分时间：
-			   否则每次评分都把 24 小时前的样本刷新成「刚刚测的」，面板和
-			   有效期判断都会失真。 */
-			if (speeds[m] != null && active.updated > 0)
-				st.speed_ts = active.updated;
 			if (sc_rank < best_score) {
 				best_score = sc_rank;
 				best_tag = m;
 			}
 		}
 
-		for (let k in (state.members ?? {})) {
-			const _ts = state.members[k].ts ?? 0;
-			const _bts = state.members[k].biz_ts ?? 0;
-			/* 保留有近期业务失败观测的节点（即使本轮未探到），否则 biz-only
-			   记录会被探测时间 GC 误删，导致刚记下的失败当场丢失。 */
-			if (now_ts - _ts > 2 * HALF_LIFE && now_ts - _bts > 2 * HALF_LIFE)
-				delete state.members[k];
+		/* 状态 GC 只属于基础评分：--speed-only 不探测、也不该顺手删掉
+		   旧的基础样本（否则测速重算会把一小时的基线/失败历史清空）。 */
+		if (!speed_only) {
+			for (let k in (state.members ?? {})) {
+				const _ts = state.members[k].ts ?? 0;
+				const _bts = state.members[k].biz_ts ?? 0;
+				/* 保留有近期业务失败观测的节点（即使本轮未探到），否则 biz-only
+				   记录会被探测时间 GC 误删，导致刚记下的失败当场丢失。 */
+				if (now_ts - _ts > 2 * HALF_LIFE && now_ts - _bts > 2 * HALF_LIFE)
+					delete state.members[k];
+			}
 		}
 
 		if (!best_tag) {
+			/* --speed-only 没有重新探测，全部成员“不可用”只可能是旧样本
+			   本来就没有/已过期，不能据此切兜底出站（首轮只测速、尚未做
+			   基础评分时尤其危险）。保留现状，等基础评分判断。 */
+			if (speed_only) {
+				log(sprintf('[speed-only] %s: 无可用基础样本，跳过排行与切换。', tag));
+				group_lock_release(glock);
+				continue;
+			}
 			/* 全组无可用成员样本 = 所有节点都探测失败/无数据。按显式兜底处理：
 			   配了 score_fallback 就切到兜底出站（真实流量不至于全断在死节点上）；
 			   默认 keep 维持现状（不偷偷直连，避免流量泄漏）。 */
@@ -1290,12 +1492,16 @@ function run(already_locked, reuse_fresh) {
 
 	state.updated = now_ts;
 	state.schema = STATE_SCHEMA;
-	state.finished = time();
-	state.fingerprint = state_fp;
+	/* speed-only 只重算分数与排行，没有做基础探测：不要刷新 finished /
+	   fingerprint，否则下一轮 --reuse-fresh 会误以为刚完成基础评分。 */
+	if (!speed_only) {
+		state.finished = time();
+		state.fingerprint = state_fp;
+	}
 	save_state(state);
 	lock_release();
 
-	return { result: true, changes: length(summary), summary: summary };
+	return { result: true, changes: length(summary), summary: summary, speed_only: !!speed_only };
 }
 
 /* ① 实时故障切换的快速检测（--quick，由 cron 每 3 分钟调用，开销极小）：
@@ -1410,26 +1616,31 @@ function quick_check() {
 	}
 	if (_checked_n > 0 && _bad_n > 0) {
 		const _ratio = _bad_n * 1.0 / _checked_n;
+		/* 至少探测 2 个不同节点才谈「系统性故障」。只有 1 个组/1 个节点时，
+		   唯一节点失败既可能是单节点故障，也不能据此推断整条出站链全崩：
+		   自激风险远小于「当前节点坏了却等 10 分钟」的可用性代价。
+		   单节点失败按普通故障处理，立即触发全量评分切换。 */
+		const _enough = (_checked_n >= 2);
 		/* 退避早解除：若当前正处于退避窗，而本轮 quick 检出比例已回落到判定阈值以下
 		   （说明出站已恢复），立即清 backoff_until，把误退避代价从最长 10 分钟压到
 		   约一轮（3 分钟），不必干等窗口到期。全崩未解除时不早解除。 */
 		if ((state.backoff_until ?? 0) > now_ts) {
-			const _all_down0 = (_bad_n == _checked_n);
-			const _massive0 = (_checked_n >= BACKOFF_MIN_NODES && _ratio >= BACKOFF_FAIL_RATIO);
-			if (!_all_down0 && !_massive0 && _ratio < BACKOFF_FAIL_RATIO) {
+			const _all_down0 = (_enough && _bad_n == _checked_n);
+			const _massive0 = (_enough && _checked_n >= BACKOFF_MIN_NODES && _ratio >= BACKOFF_FAIL_RATIO);
+			if (!_enough || (!_all_down0 && !_massive0 && _ratio < BACKOFF_FAIL_RATIO)) {
 				quick_backoff_clear = true;
 				log(sprintf('[backoff] 检测到故障比例已回落（%d/%d = %d%%），出站已恢复，提前解除退避。',
 					_bad_n, _checked_n, int(_ratio * 100)));
 			}
 		}
-		const _all_down = (_bad_n == _checked_n);          /* 全崩：任意规模都算 */
-		const _massive = (_checked_n >= BACKOFF_MIN_NODES &&
+		const _all_down = (_enough && _bad_n == _checked_n); /* 全崩：至少 2 个节点 */
+		const _massive = (_enough && _checked_n >= BACKOFF_MIN_NODES &&
 			_ratio >= BACKOFF_FAIL_RATIO);                  /* 稳态大面积 */
 		/* 刚重启（内核年龄 < 5 分钟）是 OOM 重启/订阅重连后的强先兆：放宽到 ≥50%
 		   即触发，提前出手防自激。年龄取不到（-1）时按「非刚重启」处理，不放宽。 */
 		const _age = core_age_secs();
 		const _young = (_age >= 0 && _age < BACKOFF_YOUNG_CORE_SECS);
-		const _young_hit = (_young && _ratio >= BACKOFF_YOUNG_RATIO);
+		const _young_hit = (_enough && _young && _ratio >= BACKOFF_YOUNG_RATIO);
 		if (_all_down || _massive || _young_hit) {
 			quick_backoff_until = now_ts + BACKOFF_SECS;
 			log(sprintf('[backoff] 检出系统性故障（%d/%d 节点故障 = %d%%，原因=%s，内核年龄=%ds），进入 %d 秒退避、暂不触发全量评分（防自激）。',
@@ -1451,23 +1662,30 @@ function apply_quick_updates() {
 		state.members = {};
 	if (type(state.quick_cd) !== 'object')
 		state.quick_cd = {};
+	/* 同一节点可能被多个评分组共用：quick_failures 里会有多条同节点记录。
+	   节点状态（fail_cnt / rel_fail / ts）只累加一次，但每个受影响组的
+	   冷却仍然要各自设置，否则共用节点在其它组会被下一轮 quick 反复探。 */
+	let _seen = {};
 	for (let rec in quick_failures) {
-		const st = state.members[rec.node] ?? { ok_cnt: 0, fail_cnt: 0 };
-		st.ok = false;
-		st.delay = null;
-		st.fail_cnt = (st.fail_cnt ?? 0) + 1;
-		let rok = st.rel_ok ?? 0, rfail = st.rel_fail ?? 0;
-		const rls = st.rel_ts ?? 0;
-		if (rls > 0) {
-			const w = math_pow(0.5, (rec.ts - rls) / HALF_LIFE);
-			rok = rok * w;
-			rfail = rfail * w;
+		if (!_seen[rec.node]) {
+			const st = state.members[rec.node] ?? { ok_cnt: 0, fail_cnt: 0 };
+			st.ok = false;
+			st.delay = null;
+			st.fail_cnt = (st.fail_cnt ?? 0) + 1;
+			let rok = st.rel_ok ?? 0, rfail = st.rel_fail ?? 0;
+			const rls = st.rel_ts ?? 0;
+			if (rls > 0) {
+				const w = math_pow(0.5, (rec.ts - rls) / HALF_LIFE);
+				rok = rok * w;
+				rfail = rfail * w;
+			}
+			st.rel_ok = rok;
+			st.rel_fail = rfail + 1;
+			st.rel_ts = rec.ts;
+			st.ts = rec.ts;
+			state.members[rec.node] = st;
+			_seen[rec.node] = true;
 		}
-		st.rel_ok = rok;
-		st.rel_fail = rfail + 1;
-		st.rel_ts = rec.ts;
-		st.ts = rec.ts;
-		state.members[rec.node] = st;
 		state.quick_cd[rec.tag] = rec.ts + 300;
 	}
 	if (quick_backoff_until > 0)
@@ -1477,8 +1695,9 @@ function apply_quick_updates() {
 	save_state(state);
 }
 
-/* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；否则直接完整评分 */
-let quick_mode = false, reuse_fresh = false;
+/* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；--speed-only 只
+   用已有基础样本重算速度分与排行，不探测；否则直接完整评分 */
+let quick_mode = false, reuse_fresh = false, speed_only = false;
 {
 	/* ucode 用全局 ARGV 读命令行参数（ucode -S script.uc --quick） */
 	for (let a in ARGV) {
@@ -1486,11 +1705,26 @@ let quick_mode = false, reuse_fresh = false;
 			quick_mode = true;
 		else if (a == '--reuse-fresh')
 			reuse_fresh = true;
+		else if (a == '--speed-only')
+			speed_only = true;
 	}
 }
 
 let result;
-if (quick_mode) {
+if (quick_mode && !speed_only) {
+	/* quick 在拿锁之前就探测，必须自己避让：全量评分或主动测速在跑时再叠加
+	   探测，会在 1 vCPU 上把本该通过的节点挤过超时线，制造假故障。 */
+	if (speed_test_running()) {
+		log('[quick] 主动测速正在运行，本轮不探测。');
+		return { result: true, skipped: true, changes: 0, summary: [] };
+	}
+	const _lst = access(LOCK_DIR) ? stat(LOCK_DIR) : null;
+	if (_lst && (time() - _lst.mtime) < 600) {
+		log('[quick] 全量评分正在运行，本轮不探测。');
+		return { result: true, skipped: true, changes: 0, summary: [] };
+	}
+}
+if (quick_mode && !speed_only) {
 	const detected = quick_check();
 	if (detected || quick_backoff_until > 0 || quick_backoff_clear) {
 		if (!lock_acquire(QUICK_LOCK_WAIT)) {
@@ -1519,9 +1753,10 @@ if (quick_mode) {
 		result = { result: true, changes: 0, summary: [] };
 }
 else {
-	result = run(false, reuse_fresh);
-	if (!result.reused)
-		log(sprintf('==== 综合评分完成：变更 %d 项 ====', length(result.summary ?? [])));
+	result = run(false, reuse_fresh, speed_only);
+	if (!result.reused && !result.skipped)
+		log(sprintf('==== %s完成：变更 %d 项 ====',
+			speed_only ? '速度分重算' : '综合评分', length(result.summary ?? [])));
 }
 for (let line in result.summary ?? [])
 	log(line);

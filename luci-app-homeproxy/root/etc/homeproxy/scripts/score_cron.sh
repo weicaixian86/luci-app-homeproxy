@@ -139,12 +139,14 @@ case "$speed_mode" in
 esac
 
 if [ "$speed_mode" != "off" ] && [ -n "$speed_time" ]; then
-	echo "$speed_time ucode -L $HP/scripts -S $HP/scripts/score_speedtest.uc >/dev/null 2>&1 #${CONF}_speed" >> "$CRON"
+	# 测速结束后立即只用已有基础样本重算速度分/排行（--speed-only），
+	# 不等下一轮基础评分；两条命令用 `;` 串联，测速失败也照样重算。
+	echo "$speed_time ucode -L $HP/scripts -S $HP/scripts/score_speedtest.uc >/dev/null 2>&1; ucode -L $HP/scripts -S $HP/scripts/score_nodes.uc --speed-only >/dev/null 2>&1 #${CONF}_speed" >> "$CRON"
 	changed=1
 	case "$speed_mode" in
-		interval) echo "速度分自动测速已登记：每 $speed_int 分钟（$speed_time）" ;;
-		daily) echo "速度分自动测速已登记：每天 $speed_at（$speed_time）" ;;
-		weekly) echo "速度分自动测速已登记：$(describe_at "$speed_wd") $speed_at（$speed_time）" ;;
+		interval) echo "速度分自动测速已登记：每 $speed_int 分钟（$speed_time），测速后自动重算综合分" ;;
+		daily) echo "速度分自动测速已登记：每天 $speed_at（$speed_time），测速后自动重算综合分" ;;
+		weekly) echo "速度分自动测速已登记：$(describe_at "$speed_wd") $speed_at（$speed_time），测速后自动重算综合分" ;;
 	esac
 else
 	case "$speed_mode" in

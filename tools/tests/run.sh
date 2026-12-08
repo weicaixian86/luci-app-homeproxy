@@ -2995,6 +2995,61 @@ else
 	bad "base scoring still offers an Off state, or a legacy 0 would silently stop it"
 fi
 
+# 基础评分探测参数（2026-12-08 用户需求）：批大小 / 失败重试 / 单节点超时。
+# UI、rpcd、scorer 三处的键名与默认值必须一致；scorer 必须真的按配置
+# 分批并重试，否则界面改了参数也只是摆设。
+if grep -q "g('score_probe_batch', '64')" "$LP" \
+   && grep -q "g('score_probe_retry', '1')" "$LP" \
+   && grep -q "g('score_probe_timeout', '2500')" "$LP" \
+   && grep -q 's.score_probe_batch ?? 64' "$LP" \
+   && grep -q 's.score_probe_retry ?? 1' "$LP" \
+   && grep -q 's.score_probe_timeout ?? 2.5' "$LP" \
+   && grep -q "uci.set('homeproxy', 'config', 'score_probe_batch'" "$LP" \
+   && grep -q "uci.set('homeproxy', 'config', 'score_probe_retry'" "$LP" \
+   && grep -q "uci.set('homeproxy', 'config', 'score_probe_timeout'" "$LP" \
+   && grep -q 'function probe_settings()' "$SN" \
+   && grep -q 'function batch_probe_chunked(' "$SN" \
+   && grep -q 'probe_cfg.batch' "$SN" \
+   && grep -q 'probe_cfg.retry, round_deadline' "$SN" \
+   && grep -q '(m in batch)' "$SN" \
+   && grep -q 'probe_cfg.timeout' "$SN" \
+   && grep -q 'batch > 500' "$SN" \
+   && grep -q 'probe_batch > 500' "$LP" \
+   && grep -q "'max': '500'" "$SJ" \
+   && grep -q 'Math.min(500, Math.max(1, parseInt(probeBatch.value, 10)' "$SJ" \
+   && grep -q 'score_probe_batch: 64,' "$SJ" \
+   && grep -q 'score_probe_retry: 1,' "$SJ" \
+   && grep -q 'score_probe_timeout: 2500,' "$SJ" \
+   && grep -q "_('Probe batch size')" "$SJ" \
+   && grep -q "_('Failure retries')" "$SJ" \
+   && grep -q "_('Probe timeout (s)')" "$SJ"; then
+	ok "base probe parameters (batch / retries / timeout) are wired through UI + rpcd + scorer"
+else
+	bad "base probe parameters are missing in one of UI / rpcd / scorer"
+fi
+
+# 预计耗时（2026-12-08 用户需求）：基础分和速度分都要在各自设置组内显示，
+# 并随批大小/重试/超时/线程/数据量/节点数实时重算，保存后也刷新。
+if grep -q 'const baseEstimateEl' "$SJ" \
+   && grep -q 'const speedEstimateEl' "$SJ" \
+   && grep -q 'const refreshBaseEstimate' "$SJ" \
+   && grep -q 'const refreshSpeedEstimate' "$SJ" \
+   && grep -q 'const resolveTopology' "$SJ" \
+   && grep -q 'estGroupCount \* 5' "$SJ" \
+   && grep -q 'estNodeCount \* (t + 2)' "$SJ" \
+   && grep -q 'Math.ceil(estNodeCount / batch)' "$SJ" \
+   && grep -q '\[probeBatch, probeRetry, probeTimeout\].forEach' "$SJ" \
+   && grep -q '\[timeout, threads, size\].forEach' "$SJ" \
+   && [ "$(grep -c 'refreshBaseEstimate();' "$SJ")" -ge 3 ] \
+   && [ "$(grep -c 'refreshSpeedEstimate();' "$SJ")" -ge 3 ] \
+   && grep -q 'Estimated base score duration: %s' "$PKG/po/zh_Hans/homeproxy.po" \
+   && grep -q 'Estimated speed score duration (max): %s' "$PKG/po/zh_Hans/homeproxy.po" \
+   && grep -q 'about %d s' "$PKG/po/zh_Hans/homeproxy.po"; then
+	ok "base/speed estimated durations are shown and refreshed with their inputs"
+else
+	bad "estimated durations are missing or not wired to inputs/translations"
+fi
+
 # 三个手动入口的语义必须严格区分（2026-12-07 用户定稿）：
 #   立即全量评分 = 先测速再基础评分（score_full_update）
 #   立即基础评分 = 只跑 score_group_update
@@ -3015,33 +3070,85 @@ else
 fi
 
 # 100 分拆成「基础分 90 + 速度分 10」（2026-12-07 用户定稿）。三个要点：
-#   ① 基础质量分按 0.9 折算成 90 分制，速度分按 speed_pen 反推成 10 分制；
+#   ① 基础质量分按 0.9 折算成 90 分制，速度分直接取评分器持久化的
+#      speed_score（0~10，越快越高）；
 #   ② 两段相加才是综合分，不再是「基础分满分 100 + 速度额外加分再截断」；
-#   ③ 没有速度样本时 speed_score 为 null（面板显示「—」），不能当 0 分。
+#   ③ 没有速度样本时 speed_score 为 null（面板显示「—」），不能当 0 分；
+#   ④ 后端速度抵扣用 10/90，与面板「基础 90 + 速度 10」同权重，避免
+#      「80+10=90」在面板并列、后端却输给「90+0」。
 if grep -q 'base_sc = int(q \* 0.9 + 0.5)' "$LP" \
    && grep -q 'base_sc + (speed_sc ?? 0)' "$LP" \
-   && grep -q 'const SPEED_MAX_PENALTY = 0.10' "$LP" \
-   && grep -q 'st.speed_pen = spen' "$SN" \
+   && grep -q 'const SPEED_MAX_PENALTY = 10.0 / 90.0' "$SN" \
+   && grep -q 'st.speed_score = speed_score' "$SN" \
+   && grep -q 'speed_score = int(10 \* ns + 0.5)' "$SN" \
    && grep -q 'Base %d/90 + speed %s/10 = %d/100' "$SJ" \
    && grep -q 'no sample' "$SJ"; then
-	ok "scores split into base 90 + speed 10 = 100, with a persisted speed penalty"
+	ok "scores split into base 90 + speed 10 = 100, with matching 10/90 speed weight"
 else
-	bad "score split is not base-90 + speed-10 (or the speed penalty is not persisted)"
+	bad "score split is not base-90 + speed-10, or the speed weight is not 10/90"
+fi
+
+# 面板「上次基础评分」必须看 finished（只有真正做了基础探测才更新），
+# 不能看 state.updated：--speed-only 也会刷新 updated，否则测速后重算会把
+# 基础评分时间显示成刚刚。速度时间仍取 score_speed.json 的 updated。
+if grep -qF 'const base_updated = int(state.finished ?? 0) || int(state.updated ?? 0);' "$LP" \
+   && grep -qF 'updated: base_updated,' "$LP" \
+   && ! grep -qF 'updated: state.updated ?? 0,' "$LP"; then
+	ok "last base scoring time uses state.finished, so a speed-only run cannot fake it"
+else
+	bad "last base scoring time still uses state.updated and is refreshed by speed-only runs"
+fi
+
+# --speed-only 的边界：不探测、不做状态 GC、不刷新 finished/fingerprint，
+# 否则下一轮 --reuse-fresh 会误以为刚做过基础评分而跳过。
+if grep -qF '状态 GC 只属于基础评分' "$SN" \
+   && grep -qF 'state.finished = time();' "$SN" \
+   && grep -qF 'state.fingerprint = state_fp;' "$SN"; then
+	ok "speed-only runs do not probe, GC state, or refresh the base-score fingerprint"
+else
+	bad "speed-only runs mutate base-score state (finished/fingerprint/GC)"
+fi
+
+# 业务失败日志游标与 quick 去重/单节点升级的关键实现不能回退。
+#   · 游标只消费到最后一个完整换行，避免半行被吃掉；
+#   · 同一节点被多个评分组共用时只探一次；
+#   · 只有一个节点失败时不能按“系统性故障”退避，必须立即全量切换。
+if grep -qF "const last_nl = rindex(data, '\\n');" "$SN" \
+   && grep -qF 'state.biz_log = { ino: ino, off: data_off + last_nl + 1 };' "$SN" \
+   && grep -qF 'if (!~index(uniq_nodes, now))' "$SN" \
+   && grep -qF 'const _enough = (_checked_n >= 2);' "$SN" \
+   && grep -qF '_bn = _bn * math_pow(0.5, (now_ts - _bts) / BIZ_FAIL_DECAY);' "$SN"; then
+	ok "log cursor, shared-node quick dedup, single-node escalation, and biz decay are intact"
+else
+	bad "a regression in log cursor / quick dedup / single-node escalation / biz decay"
 fi
 
 # 速度分及时并入排行与切换（2026-12-08 用户定稿）：
 #   ① 有有效速度样本时，选优/切换一律用综合分 sc_rank，不再只比基础分；
-#   ② 没有速度样本时退回纯基础分（与旧行为一致）——靠 active_has_speed 切换口径；
-#   ③ 现任评分与选优同一口径（含速度），否则 "best" 和 "incumbent" 不在同一把尺子上；
-#   ④ 手动测速（score_speed_update）完成后自动补跑一轮评分，排行即时更新，不用等 cron。
+#   ② 速度是**加分项**：compute_score 里 `sc -= SPEED_MAX_PENALTY * ns`，
+#      越快成本越低、排名越高（旧模型只罚不奖，快节点反而输给没测速的）；
+#   ③ 没有速度样本时退回纯基础分（与旧行为一致）——靠 active_has_speed 切换口径；
+#   ④ 现任评分与选优同一口径（含速度），否则 "best" 和 "incumbent" 不在同一把尺子上；
+#   ⑤ 手动测速（score_speed_update）完成后自动补跑一轮评分，排行即时更新，不用等 cron。
 if grep -q 'let active_has_speed = (speed_n > 0);' "$SN" \
+   && grep -q 'sc -= SPEED_MAX_PENALTY \* ns;' "$SN" \
    && grep -q 'const sc_rank = (active_has_speed && speeds\[m\] != null && speeds\[m\] > 0) ? sc : sc_base;' "$SN" \
    && grep -q 'if (sc_rank < best_score)' "$SN" \
    && ! grep -q 'if (sc_base < best_score)' "$SN" \
    && grep -q 'compute_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, now_ts)' "$SN"; then
-	ok "switching ranks by total score (base+speed) when speed samples exist, else by base score"
+	ok "switching ranks by total score (base+speed, speed as a bonus) when speed samples exist, else by base score"
 else
-	bad "switching still ignores the speed score (or lost the base-only fallback)"
+	bad "switching still ignores the speed score (or speed is still penalty-only)"
+fi
+
+# 速度抵扣必须在基础样本新鲜度回摆之后：否则测速跑完时基础样本已过去
+# 19 分钟，首轮速度权重被打半折，下一轮基础评分又恢复满权重，排行会跳。
+sn_decay_line=$(grep -nF 'sc = sc * w + 0.5 * (1 - w);' "$SN" | head -n1 | cut -d: -f1)
+sn_speed_line=$(grep -nF 'sc -= SPEED_MAX_PENALTY * ns;' "$SN" | head -n1 | cut -d: -f1)
+if [ -n "$sn_decay_line" ] && [ -n "$sn_speed_line" ] && [ "$sn_decay_line" -lt "$sn_speed_line" ]; then
+	ok "speed weight is applied after base-sample freshness decay (not diluted by stale base probes)"
+else
+	bad "speed discount is applied before freshness decay and gets diluted by stale base samples"
 fi
 
 if grep -q 'score_speedtest.uc --manual' "$LP" \
@@ -3052,16 +3159,63 @@ else
 fi
 
 # 展示层（score_status / score_group_members）与评分器口径必须一致：
-#   只有「全组可用成员都有速度样本」才把速度分并入排行分，否则按纯基础分。
-#   否则 speed_sc=null（缺样本）被当 0，有样本的快节点凭空多 0~10 分，
-#   与前端的切换依据（评分器只比综合成本分）打架，出现「榜单第1 却不是当前节点」
-#   且 never-switch 的假象（2026-12-08 237 现场）。
-if grep -q 'let group_has_speed = false;' "$LP" \
-   && grep -q 'sc = group_has_speed ? (base_sc + (speed_sc ?? 0)) : base_sc;' "$LP" \
-   && ! grep -q 'sc = base_sc + (speed_sc ?? 0);$' "$LP"; then
-	ok "score ranking only adds the speed score when the whole group has speed samples"
+#   总分 = 基础分 + 速度分，逐节点相加；速度分取按组持久化的 speed_scores[组]。
+#   不能再要求「全组可用成员都有速度样本」才计入——否则绝大多数组（总有个别
+#   节点测速失败）永远显示不出速度分，出现「87+10 但总分仍是 87」的矛盾
+#   （2026-12-08 237 现场）。
+if grep -q 'sc = base_sc + (speed_sc ?? 0);' "$LP" \
+   && grep -qF 'member_speed_score(members_state[x.name], tag)' "$LP" \
+   && grep -qF 'member_speed_score(ms[x.name], tag)' "$LP" \
+   && ! grep -q 'group_has_speed' "$LP" \
+   && ! grep -q 'speed_pen' "$LP"; then
+	ok "score total = base + speed per node (no all-members speed gate)"
 else
-	bad "score ranking mixes speed/no-speed nodes (speed shown as bonus, switching uses cost)"
+	bad "score total still gates speed on the whole group / reads the removed speed_pen"
+fi
+
+# 共享节点的速度分必须按组持久化：同一节点在「香港」「全球」「亚洲」里的
+# P90 锚不同，单一 st.speed_score 会被最后处理的组覆盖，面板显示与组内
+# 排行不一致。评分器写 speed_scores[组]，展示层按当前组取；旧状态退回
+# 单一 speed_score。
+if grep -qF 'st.speed_scores[tag] = speed_score;' "$SN" \
+   && grep -qF 'delete st.speed_scores[tag];' "$SN" \
+   && grep -qF 'function member_speed_score(st, group)' "$LP" \
+   && grep -qF 'return map[group] ?? null;' "$LP"; then
+	ok "speed scores are stored and read per score group; legacy single value still falls back"
+else
+	bad "shared nodes overwrite each other's speed score (last group wins)"
+fi
+
+# 查看全部弹窗的同分排序（2026-12-08）：同为 0 分的失败节点里，
+#   有 24h 内测速样本（近期可用）的必须排在「全挂且无速度」之前，否则
+#   「半通+有速度」的蓝框行会沉到「100% 失败、无速度」的红框行后面。
+if grep -q 'const _nowts = time();' "$LP" \
+   && grep -q 'if (bf !== af) return bf - af;' "$LP" \
+   && grep -q 'if (af === 1 && b.speed !== a.speed) return b.speed - a.speed;' "$LP"; then
+	ok "failed (score 0) members with a fresh speed sample rank above dead, speed-less ones"
+else
+	bad "zero-score ordering still buries nodes that have a recent speed sample under dead ones"
+fi
+
+# 失败节点也要显示速度分（2026-12-08）：评分器对**所有**成员持久化 speed_score
+#   （须在失败 continue 之前），展示层失败分支读取它显示「0+速度分」，不再一律
+#   0+0；同时失败节点不得越过可用的 ok 节点（不能被 0+9 顶到能用节点前面）。
+sn_ss_line=$(grep -nF 'st.speed_score = speed_score;' "$SN" | head -n1 | cut -d: -f1)
+sn_skip_line=$(grep -nF 'if (!st || !st.ok || st.delay == null)' "$SN" | tail -n1 | cut -d: -f1)
+if grep -qF 'const fssc = member_speed_score(members_state' "$LP" \
+   && grep -qF 'const fssc = member_speed_score(ms' "$LP" \
+   && grep -qF 'if (a.ok !== b.ok) return a.ok ? -1 : 1;' "$LP" \
+   && grep -qF 'if (st && !st.ok && speed_score === 0)' "$SN" \
+   && grep -qF 'member_speed_score(ms[x.name], tag) == null' "$LP" \
+   && grep -qF 'x.has_speed = member_speed_score(ms[x.name], tag) != null;' "$LP" \
+   && grep -qF 'if (bh !== ah) return bh - ah;' "$LP" \
+   && grep -qF 'else if (ms[x.name]?.speed_tried)' "$LP" \
+   && grep -qF 'else if (members_state[x.name]?.speed_tried)' "$LP" \
+   && grep -qF 'st.speed_tried = (active.tried[m] ?? 0) ? 1 : 0;' "$SN" \
+   && [ -n "$sn_ss_line" ] && [ -n "$sn_skip_line" ] && [ "$sn_ss_line" -lt "$sn_skip_line" ]; then
+	ok "failed rows show their speed score (0+speed) and never outrank usable nodes"
+else
+	bad "failed rows still hard-code 0+0, reorder above usable nodes, or scorer skips speed for failed members"
 fi
 
 # 文案一致性（2026-12-08）：速度分已参与排行与切换，界面上不能再出现
@@ -3296,7 +3450,7 @@ fi
 #   ③ compute_score 里要有 biz_n/biz_ts 驱动的、按 BIZ_FAIL_MAX_COUNT 封顶 +
 #      BIZ_FAIL_DECAY 时间衰减的惩罚项。三处缺一即“看着有、实际不工作”。
 if grep -q "const CORE_LOG_FILE = RUN_DIR + '/sing-box-c.log'" "$SN" \
-   && grep -q 'function read_core_log_tail' "$SN" \
+   && grep -q 'function read_core_log_new' "$SN" \
    && grep -q 'function count_business_failures' "$SN" \
    && grep -qF "index(line, '[' + tag + ']')" "$SN"; then
 	ok "scorer observes business failures from the core log, attributing by [tag] (real outbound/<proto>[<tag>] format)"

@@ -4593,6 +4593,18 @@ msgstr "全量测试设置"
 msgid "Base score schedule"
 msgstr "基础评分定时"
 
+msgid "Probe batch size"
+msgstr "探测批大小"
+
+msgid "Failure retries"
+msgstr "失败重试次数"
+
+msgid "Probe timeout (s)"
+msgstr "探测超时 (秒)"
+
+msgid "Probes run in batches; failures are retried per batch. Larger batches finish sooner but can push borderline nodes past the timeout."
+msgstr "分批探测，失败节点按批重试；批越大越快，但可能把临界节点挤过超时线。"
+
 msgid "Speed test schedule"
 msgstr "主动测速定时"
 
@@ -4614,8 +4626,14 @@ msgstr "启用主动全量测速"
 msgid "Traffic per full test ≈ nodes × test size; lower the size if your plan is limited."
 msgstr "一次全量测速的流量约为「节点数 × 单节点数据量」；流量套餐有限时请调小数据量。"
 
-msgid "Estimated duration ≈ nodes × timeout: %s."
-msgstr "预计耗时约为「节点数 × 单节点超时」：%s。"
+msgid "Estimated base score duration: %s (%d nodes, batch %d, retry %d, timeout %ss)."
+msgstr "预计基础评分耗时：%s（%d 个节点，批大小 %d，重试 %d，超时 %s 秒）。"
+
+msgid "Estimated speed score duration (max): %s (%d nodes, %d threads, %d MB, %ds timeout)."
+msgstr "预计速度评分耗时（最多）：%s（%d 个节点，%d 线程，%d MB，%d 秒超时）。"
+
+msgid "about %d s"
+msgstr "约 %d 秒"
 
 msgid "about %d min"
 msgstr "约 %d 分钟"
@@ -4728,8 +4746,8 @@ msgstr "读取评分状态失败。"
 msgid "Latency / loss / degradation — the base of every switching decision"
 msgstr "延时 / 丢包 / 退化 —— 每次切换判定的基础"
 
-msgid "Active full speed test — up to 10 points, counted in ranking and switching when measured"
-msgstr "主动全量测速 —— 最多 10 分，测速后计入排行与切换"
+msgid "Active full speed test — counted in ranking and switching when measured"
+msgstr "主动全量测速 —— 测速后计入排行与切换"
 
 msgid "Off (manual only)"
 msgstr "关闭（仅手动）"
@@ -4866,8 +4884,11 @@ msgstr "无可用节点（已回退直连）。"
 msgid "No available node data yet."
 msgstr "暂无可用节点数据。"
 
-msgid "Last scored"
-msgstr "上次评分"
+msgid "Last base scored"
+msgstr "上次基础评分"
+
+msgid "Last speed scored"
+msgstr "上次速度评分"
 
 msgid "GitHub token cleared and applied."
 msgstr "GitHub 令牌已清除并应用。"

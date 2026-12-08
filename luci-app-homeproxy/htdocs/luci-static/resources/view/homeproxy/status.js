@@ -278,9 +278,10 @@ function renderScoreCards() {
 				E('div', { 'class': 'homeproxy-score-hd' }, [
 					E('div', { 'class': 'ttl' }, [
 						/* P3：去掉 emoji 噪点；工作模式收进标题 tooltip（不再挤占标题行）；
-						   保留「上次评分」与「可用/总数」两条真正有用的状态。 */
+						   保留「上次基础评分」「上次速度评分」与「可用/总数」三条状态。 */
 						E('h3', { 'title': _('Auto select (comprehensive score)') }, [ g.tag ]),
-						E('span', { 'class': 'stat' }, [ _('Last scored') + ' ' + fmtScored(g.updated) ]),
+						E('span', { 'class': 'stat' }, [ _('Last base scored') + ' ' + fmtScored(g.updated) ]),
+						E('span', { 'class': 'stat' }, [ _('Last speed scored') + ' ' + fmtScored(g.speed_updated) ]),
 						E('span', { 'class': 'stat stat-avail' }, [ _('Available / Total') + ' ' + '%d / %d'.format(g.ok, g.total) ])
 					]),
 					/* 「评分中」只在评分器真的在跑时显示（rpcd 查 score_nodes.lock）。

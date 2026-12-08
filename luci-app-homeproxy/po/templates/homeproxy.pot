@@ -4389,7 +4389,10 @@ msgstr ""
 msgid "No available node data yet."
 msgstr ""
 
-msgid "Last scored"
+msgid "Last base scored"
+msgstr ""
+
+msgid "Last speed scored"
 msgstr ""
 
 msgid "GitHub token cleared and applied."
