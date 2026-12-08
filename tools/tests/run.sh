@@ -2660,6 +2660,19 @@ else
 	bad "System DNS option has no hint about /etc/hosts and dnsmasq local names"
 fi
 
+# DoH/DoH3 的 headers 是 DynamicList：LuCI 会把同一个 validate 也绑到
+# 「新增标头」输入框上，并在渲染/保存时以空串调用。空串必须放行，否则
+# HTTPS 服务器即使不填标头也会被 .cbi-input-invalid 拦住保存（0.4.62 现场）。
+section "DNS headers validation (frontend)"
+"$NODE" "$ROOT/tools/tests/dns_headers.test.cjs" > "$WORK/dnsheaders.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "dns_headers.test.cjs (empty add field passes, malformed header still rejected)"
+	sed 's/^/       /' "$WORK/dnsheaders.out" | tail -3
+else
+	bad "dns_headers.test.cjs (empty add field must not block saving HTTPS DNS servers)"
+	sed 's/^/       /' "$WORK/dnsheaders.out" | tail -20
+fi
+
 # ── 透明网关的 DNS 链路（192.168.0.23 现场：网关+DNS 指向本机后域名全解析失败）──
 # 两个独立缺陷，缺一不可：
 #  ① nft 的劫持目标曾是 dnsmasq 的 53（`redirect to :53` = 自环），必须指向

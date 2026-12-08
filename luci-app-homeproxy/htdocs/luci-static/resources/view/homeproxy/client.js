@@ -2874,7 +2874,12 @@ return view.extend({
 			let items = (typeof(value) === 'string') ? [ value ] : (Array.isArray(value) ? value : []);
 			for (let item of items) {
 				let s = (item ?? '').toString().trim();
-				if (!s || !/[=:]/.test(s))
+				/* DynamicList 会把同一个 validate 也绑到「新增标头」输入框上，
+				   并在渲染/保存时以空串调用；空串必须跳过，否则 HTTPS/DoH3
+				   什么都不填也会被标红、保存被拦住。 */
+				if (!s)
+					continue;
+				if (!/[=:]/.test(s))
 					return _('Each header must be in "Name: Value" form');
 			}
 			return true;
