@@ -618,7 +618,7 @@ function renderScoreCards() {
 				E('div', { 'class': 'grp' }, [
 					E('h5', {}, [
 						_('Speed score'),
-						E('span', { 'class': 'sub' }, [ _('Active full speed test — up to 10 points, ranking only') ])
+						E('span', { 'class': 'sub' }, [ _('Active full speed test — up to 10 points, counted in ranking and switching when measured') ])
 					]),
 					/* 第一行：只放调度，独占一行。 */
 					E('div', { 'class': 'sub-grp' }, [
