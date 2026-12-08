@@ -109,12 +109,16 @@ config_list_foreach subscription subscription_url handle_url
 # 就是这条链（机场域名常被墙，直连抖动时这条兜底保住镜像刷新）。
 # ⚠️ 不能用命令替换 $(fetch_sub ...) 取 body：那会在子 shell 里执行，
 # 里面设置的 LAST_UI 不会传回父 shell。改为写固定文件，调用方从文件读。
-FETCH_BODY="$RUN_DIR/mirror-body.$$"
-FETCH_UI="$RUN_DIR/mirror-ui.$$"
+# 直连抓取以 nobody 运行，/var/run/homeproxy 是 root 0755，nobody 无法在这里
+# 创建 -D 响应头或 -o 正文文件（curl 直接 exit 23，provider 镜像永远刷新失败）。
+# 三个抓取中间文件放 /tmp（1777），由 nobody 自己创建；每次抓取前先删掉，
+# 避免上一轮的内容残留。
+FETCH_BODY="/tmp/.hp_mirror_body.$$"
+FETCH_UI="/tmp/.hp_mirror_ui.$$"
 CURRENT_TMP=""
 cleanup() {
 	rm -f "$FETCH_BODY" "$FETCH_UI" "$CURRENT_TMP" "$LIVE_FILE" \
-		"$RUN_DIR/mirror-hdr.$$" "$RUN_DIR/mirror-kw.$$" \
+		"/tmp/.hp_mirror_hdr.$$" "$RUN_DIR/mirror-kw.$$" \
 		"$RUN_DIR/mirror-subinfo.$$" \
 		"$MIRROR_DIR"/*.$$.tmp "$HP_DIR"/*.$$.tmp \
 		"$HP_DIR/providers"/*.$$.tmp "$HP_DIR/providers-local"/*.$$.tmp \
@@ -124,8 +128,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fetch_sub() {
-	local u="$1" hdr="$RUN_DIR/mirror-hdr.$$"
-	: > "$FETCH_BODY"; : > "$FETCH_UI"
+	local u="$1" hdr="/tmp/.hp_mirror_hdr.$$"
+	rm -f "$FETCH_BODY" "$FETCH_UI" "$hdr"
 	# 直连时以 nobody 运行 curl：generate_client.uc 把该 UID 写进 eBPF
 	# local.exclude_uid，从而在内核层绕过 eBPF、真正直连（否则 eBPF 把本机
 	# 所有进程劫持进代理出站，出口变成代理节点 IP，被风控拉黑的机场 403）。

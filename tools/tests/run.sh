@@ -3738,6 +3738,20 @@ else
 	bad "the mirror refresher still fetches as root: its direct fetch is hijacked by eBPF"
 fi
 
+# 237 现场（0.4.66）：镜像刷新以 nobody 抓取，却把 -D 响应头和 -o 正文写到
+# /var/run/homeproxy（root 0755）。nobody 建不了文件，curl 直接 exit 23，
+# 六个机场全部「订阅拉取失败，保留旧镜像」——provider 只能回退到原始订阅，
+# 机场正文里的 domain_resolver:"local" 又让内核 provider 更新全部报错。
+# 抓取中间文件必须落在 nobody 可写的 /tmp，且每次抓取前清掉旧内容。
+if grep -q 'FETCH_BODY="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'FETCH_UI="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'hdr="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'rm -f "\$FETCH_BODY" "\$FETCH_UI" "\$hdr"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "mirror fetch temp files are writable by the excluded UID (no exit 23 on nobody's -D/-o)"
+else
+	bad "mirror fetch still writes -D/-o under root-only /var/run/homeproxy: nobody gets curl exit 23 and no mirror is ever refreshed"
+fi
+
 # 删除机场后，/etc/homeproxy 下的镜像/种子/本地副本/正文指纹同样要清。
 # 文件名就是订阅 URL 的 md5，当前 subscription_url 是唯一真源。
 if grep -q 'cleanup_orphan_files' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
