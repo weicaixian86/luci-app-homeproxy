@@ -88,6 +88,7 @@ jobs:
         include:
           - name: APK (OpenWrt 25.12.0)
             sdk_url: https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_cache_key: openwrt-sdk-25.12.0-x86-64-gcc-14.3.0-musl
             ext: apk
     steps:
       - name: Checkout
@@ -96,7 +97,16 @@ jobs:
       - name: Install check tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.1 zstd
+          sudo apt-get install -y lua5.1 zstd aria2
+
+      # SDK 约 280 MB，官方源偶发 <1 KB/s；缓存命中后整步秒过。
+      # 首次仍走下面的多镜像 + aria2 多连接下载。
+      - name: Restore OpenWrt SDK cache
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: sdk.tar.zst
+          key: ${{ matrix.sdk_cache_key }}
 
       - name: Locate package source directory
         id: pkgdir
@@ -179,44 +189,70 @@ jobs:
           grep -E '^CORE_SHA256_' "$script"
 
       - name: Download and extract SDK (${{ matrix.name }})
+        id: sdk-download
         run: |
           set -e
           sdk_url="${{ matrix.sdk_url }}"
           sdk_rel="${sdk_url#*downloads.openwrt.org}"
-          # kernel.org 对 GitHub runner 通常更快，放最前；官方源排第二。
-          # mirror-03.infra 等镜像曾出现 TLS 中途 EOF
-          # (`curl: (56) error:0A000126:SSL routines::unexpected eof while reading`),
-          # 排在前面会把每个 job 的时间白白耗在一个坏节点上。
-          MIRRORS="https://mirrors.kernel.org/openwrt https://downloads.openwrt.org https://ftp.halifax.rwth-aachen.de/openwrt https://mirrors.ustc.edu.cn/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt https://openwrt.proxy.ustclug.org https://mirror-03.infra.openwrt.org"
-          got=0
-          for base in $MIRRORS; do
-            url="${base}${sdk_rel}"
-            echo "-> trying SDK mirror: $url"
-            # 先 HEAD 探活：一上来就 TLS EOF 的节点在 30s 内被跳过，
-            # 不浪费单镜像 900s 的下载超时。
-            if ! curl -fsSI --http1.1 --connect-timeout 15 --max-time 30 \
-                   --retry 2 --retry-delay 3 --retry-all-errors "$url" >/dev/null 2>&1; then
-              echo "probe failed from $base, skipping"
-              continue
-            fi
-            # 下载后必须能 tar -t 列出：避免拿到半截 HTML/截断 zst 却因 -f 返回 0。
-            # --speed-limit/--speed-time 把「连上但卡住」也判失败，触发换源。
-            # 900s 在慢链路只够下到 160/280 MB（curl 28）；按同一速率
-            # 下完约需 26 分钟，放宽到 2400s，并把重试总时长封顶在 3000s。
-            if curl -fsSL --http1.1 --connect-timeout 30 --max-time 2400 \
-                 --retry 2 --retry-delay 5 --retry-max-time 3000 --retry-all-errors \
-                 --speed-limit 1024 --speed-time 60 \
-                 "$url" -o sdk.tar.zst && tar --zstd -tf sdk.tar.zst >/dev/null 2>&1; then
-              echo "downloaded from $base"
-              got=1
-              break
-            fi
-            echo "failed from $base, trying next mirror"
+
+          if [ -f sdk.tar.zst ] && tar --zstd -tf sdk.tar.zst >/dev/null 2>&1; then
+            echo "using cached SDK tarball: $(du -h sdk.tar.zst | cut -f1)"
+          else
             rm -f sdk.tar.zst
-          done
-          [ "$got" = "1" ] || { echo "::error::all SDK mirrors failed"; exit 1; }
+            # kernel.org 对 25.12.0 SDK 返回 404，已移除；官方源放最前，
+            # 后面是欧洲/国内镜像。mirror-03 曾 TLS 中途 EOF，放最后。
+            MIRRORS="https://downloads.openwrt.org https://ftp.halifax.rwth-aachen.de/openwrt https://mirrors.ustc.edu.cn/openwrt https://mirrors.tuna.tsinghua.edu.cn/openwrt https://mirror.sjtu.edu.cn/openwrt https://mirrors.nju.edu.cn/openwrt https://openwrt.proxy.ustclug.org https://mirror-03.infra.openwrt.org"
+
+            # aria2c 多连接能绕过单连接限速；失败后同一镜像再用 curl 兜底。
+            fetch_sdk() {
+              if command -v aria2c >/dev/null 2>&1; then
+                if aria2c --allow-overwrite=true --auto-file-renaming=false \
+                     --file-allocation=none --max-connection-per-server=8 --split=8 \
+                     --min-split-size=1M --max-tries=3 --retry-wait=5 \
+                     --connect-timeout=30 --timeout=60 --summary-interval=0 \
+                     --console-log-level=warn -o sdk.tar.zst "$1"; then
+                  return 0
+                fi
+                rm -f sdk.tar.zst sdk.tar.zst.aria2
+              fi
+              # 下载后必须能 tar -t 列出：避免拿到半截 HTML/截断 zst 却返回 0。
+              curl -fsSL --http1.1 --connect-timeout 30 --max-time 2400 \
+                --retry 2 --retry-delay 5 --retry-max-time 3000 --retry-all-errors \
+                --speed-limit 1024 --speed-time 60 \
+                "$1" -o sdk.tar.zst
+            }
+
+            got=0
+            for base in $MIRRORS; do
+              url="${base}${sdk_rel}"
+              echo "-> trying SDK mirror: $url"
+              if ! curl -fsSI --http1.1 --connect-timeout 15 --max-time 30 \
+                     --retry 2 --retry-delay 3 --retry-all-errors "$url" >/dev/null 2>&1; then
+                echo "probe failed from $base, skipping"
+                continue
+              fi
+              if fetch_sdk "$url" && tar --zstd -tf sdk.tar.zst >/dev/null 2>&1; then
+                echo "downloaded from $base"
+                got=1
+                break
+              fi
+              echo "failed from $base, trying next mirror"
+              rm -f sdk.tar.zst sdk.tar.zst.aria2
+            done
+            [ "$got" = "1" ] || { echo "::error::all SDK mirrors failed"; exit 1; }
+            echo "downloaded=true" >> "$GITHUB_OUTPUT"
+          fi
+
           mkdir -p sdk
           tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
+
+      # 下载成功就立即写缓存；即使后面编译失败，下次也不用重下 280 MB。
+      - name: Save OpenWrt SDK cache
+        if: steps.sdk-download.outputs.downloaded == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sdk.tar.zst
+          key: ${{ matrix.sdk_cache_key }}
 
       - name: Build luci package
         working-directory: sdk
