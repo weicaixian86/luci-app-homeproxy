@@ -545,6 +545,54 @@ function renderScoreCards() {
 			const saveBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply', 'type': 'button' }, [ _('Save settings') ]);
 			const speedStatus = E('span', { 'class': 'homeproxy-speed-status' }, [ _('Reading last result…') ]);
 
+			/* 预计耗时（2026-12-08 用户需求）：测速是逐节点串行的，每个节点最多
+			   timeout 秒（看门狗），故一个满打满算的上界 ≈ 节点数 × timeout。
+			   节点数取「上次测速要测的节点数」——优先用 score_speed_status.total，
+			   没有再退回 score_status 里组内最大 total；都拿不到就只显示流量公式。
+			   数值随线程 / 数据量 / 超时 / 节点数变化实时刷新。
+			   时长显示：<60 分钟显示「N 分钟」，≥60 显示「H 小时」或「H 小时 M 分钟」。 */
+			const estimateEl = E('div', { 'class': 'span homeproxy-score-settings-status' }, [
+				_('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
+			]);
+			let estNodeCount = 0;
+			const fmtDuration = (mins) => {
+				if (mins < 60)
+					return _('about %d min').format(mins);
+				const h = Math.floor(mins / 60), m = mins % 60;
+				return m
+					? _('about %d h %d min').format(h, m)
+					: _('about %d h').format(h);
+			};
+			const refreshEstimate = () => {
+				const perNode = parseInt(timeout.value, 10) || 5;   /* 每节点最坏 timeout 秒 */
+				const nodes = estNodeCount;
+				let text;
+				if (nodes > 0) {
+					const totalSec = nodes * perNode;
+					const mins = Math.max(1, Math.round(totalSec / 60));
+					text = _('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
+						+ ' ' + _('Estimated duration ≈ nodes × timeout: %s.').format(fmtDuration(mins));
+				} else {
+					text = _('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.');
+				}
+				estimateEl.textContent = text;
+			};
+			/* 节点数：先用测速状态里的 total；没有再用评分状态的组最大 total。 */
+			const resolveNodeCount = () => {
+				return L.resolveDefault(callSpeedStatus(), {}).then((sp) => {
+					let n = (sp && sp.total) ? parseInt(sp.total, 10) : 0;
+					if (n > 0) return n;
+					return L.resolveDefault(callScoreStatus(), {}).then((st) => {
+						let max = 0;
+						((st && st.groups) || []).forEach((g) => {
+							const t = parseInt(g.total, 10) || 0;
+							if (t > max) max = t;
+						});
+						return max;
+					});
+				}).catch(() => 0);
+			};
+
 			const payload = () => ({
 				/* 基础评分必做：下拉里没有 0，兜底也用 30 而不是 0。 */
 				score_update_interval: parseInt(baseSel.value, 10) || 30,
@@ -635,9 +683,7 @@ function renderScoreCards() {
 						field(_('Test timeout (s)'), timeout)
 					]),
 					E('label', { 'class': 'span' }, [ _('Speed test URL'), url ]),
-					E('div', { 'class': 'span homeproxy-score-settings-status' }, [
-						_('Traffic per full test ≈ nodes × test size; lower the size if your plan is limited.')
-					]),
+					estimateEl,
 					E('div', { 'class': 'span row' }, [
 						speedStatus,
 						E('span', { 'class': 'hint' }, [
@@ -654,6 +700,11 @@ function renderScoreCards() {
 			syncMode();
 			hint.textContent = summaryText(s);
 			pollSpeed();
+			/* 预计耗时：节点数异步取回后刷新；timeout 改动实时重算。 */
+			timeout.addEventListener('input', refreshEstimate);
+			timeout.addEventListener('change', refreshEstimate);
+			refreshEstimate();
+			resolveNodeCount().then((n) => { estNodeCount = n; refreshEstimate(); });
 		}).catch(() => {
 			dom.content(body, E('div', { 'class': 'homeproxy-score-empty' }, [
 				_('Failed to load score settings.')

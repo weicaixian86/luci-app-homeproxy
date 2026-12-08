@@ -4611,6 +4611,18 @@ msgstr "启用主动全量测速"
 msgid "Traffic per full test ≈ nodes × test size; lower the size if your plan is limited."
 msgstr "一次全量测速的流量约为「节点数 × 单节点数据量」；流量套餐有限时请调小数据量。"
 
+msgid "Estimated duration ≈ nodes × timeout: %s."
+msgstr "预计耗时约为「节点数 × 单节点超时」：%s。"
+
+msgid "about %d min"
+msgstr "约 %d 分钟"
+
+msgid "about %d h %d min"
+msgstr "约 %d 小时 %d 分钟"
+
+msgid "about %d h"
+msgstr "约 %d 小时"
+
 msgid "Speed samples %d/%d"
 msgstr "速度样本 %d/%d"
 
