@@ -656,7 +656,7 @@ function renderScoreCards() {
 				E('div', { 'class': 'grp' }, [
 					E('h5', {}, [
 						_('Base score'),
-						E('span', { 'class': 'sub' }, [ _('Latency / loss / degradation — decides switching') ])
+						E('span', { 'class': 'sub' }, [ _('Latency / loss / degradation — the base of every switching decision') ])
 					]),
 					field(_('Base score schedule'), baseSel),
 					E('div', { 'class': 'span homeproxy-score-settings-status' }, [

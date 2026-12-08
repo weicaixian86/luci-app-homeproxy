@@ -3203,8 +3203,9 @@ const methods = {
 					if (x.name === now) { now_delay = x.delay; now_score = x.score; now_base = x.base; now_speed_score = x.speed_score; now_loss = x.loss; now_speed = x.speed; now_speed_ts = x.speed_ts; now_deg = x.deg; break; }
 				}
 
-				/* 速度样本覆盖率：只有足够样本（≥3 且覆盖≥50%）时评分器才会
-				   启用组内 P90 锚定；否则速度只展示、不参与排行。 */
+				/* 速度样本覆盖率：评分器只在全局有有效样本时才把速度并入
+				   综合成本分；展示层则要求「本组所有可用成员都有速度样本」
+				   才把速度并入排行分，否则按纯基础分，口径与评分器一致。 */
 				let speed_n = 0;
 				const now_check = time();
 				for (let x in list)

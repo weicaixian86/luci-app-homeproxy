@@ -3064,6 +3064,16 @@ else
 	bad "score ranking mixes speed/no-speed nodes (speed shown as bonus, switching uses cost)"
 fi
 
+# 文案一致性（2026-12-08）：速度分已参与排行与切换，界面上不能再出现
+# 「只影响排行 / 只参与展示 / 不影响切换」这类旧行为描述，避免误导用户。
+if ! grep -qE 'ranking only|只影响排行|只参与排行|只参与排行与展示' "$SJ" \
+   && ! grep -qE 'ranking only|只影响排行|只参与排行' "$PKG/po/zh_Hans/homeproxy.po" \
+   && grep -q 'counted in ranking and switching when measured' "$SJ"; then
+	ok "score UI copy reflects that the speed score now feeds ranking and switching"
+else
+	bad "stale score copy: speed still described as ranking-only / not affecting switching"
+fi
+
 # score_settings_set 的 args 必须用「空对象字面量」声明嵌套对象参数：
 #   rpcd-mod-ucode 不认 'object' 这个类型名字符串，会退化成 String，于是前端
 #   传 {"settings":{...}} 被 ubus 判 Invalid argument（result:[2]），保存永远

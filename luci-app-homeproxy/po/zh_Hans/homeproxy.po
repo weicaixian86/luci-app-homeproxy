@@ -4719,8 +4719,8 @@ msgstr "测速完成。点「立即基础评分」应用速度分。"
 msgid "Failed to read scoring status."
 msgstr "读取评分状态失败。"
 
-msgid "Latency / loss / degradation — decides switching"
-msgstr "延时 / 丢包 / 退化 —— 决定切换"
+msgid "Latency / loss / degradation — the base of every switching decision"
+msgstr "延时 / 丢包 / 退化 —— 每次切换判定的基础"
 
 msgid "Active full speed test — up to 10 points, counted in ranking and switching when measured"
 msgstr "主动全量测速 —— 最多 10 分，测速后计入排行与切换"
