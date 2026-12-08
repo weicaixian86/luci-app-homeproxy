@@ -4555,7 +4555,10 @@ msgid "Scoring all groups… this may take a while"
 msgstr "正在对全部分组评分…可能需要一点时间"
 
 msgid "Scoring… (please keep this page open)"
-msgstr "评分中…（请保持本页打开）"
+msgstr "后台评分中——可切换选项卡或关闭本页，完成后结果自动生效。"
+
+msgid "Scoring in the background — safe to switch tabs or close this page; results apply automatically when done."
+msgstr "后台评分中——可切换选项卡或关闭本页，完成后结果自动生效。"
 
 msgid "Already scoring, please wait…"
 msgstr "已在评分中，请稍候…"
@@ -4648,7 +4651,10 @@ msgid "Already running, please wait…"
 msgstr "正在运行，请稍候…"
 
 msgid "Speed testing… (please keep this page open)"
-msgstr "测速中…（请保持页面打开）"
+msgstr "后台测速中——可切换选项卡或关闭本页，完成后结果自动生效。"
+
+msgid "Speed testing in the background — safe to switch tabs or close this page; results apply automatically when done."
+msgstr "后台测速中——可切换选项卡或关闭本页，完成后结果自动生效。"
 
 msgid "Failed to start."
 msgstr "启动失败。"

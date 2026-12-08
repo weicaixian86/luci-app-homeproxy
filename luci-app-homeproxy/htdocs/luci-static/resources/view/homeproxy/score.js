@@ -767,8 +767,8 @@ function renderScoreCards() {
 						: (st && st.scoring === true);
 					if (busy && elapsed < 1200) {
 						status.textContent = speedOnly
-							? _('Speed testing… (please keep this page open)')
-							: _('Scoring… (please keep this page open)');
+							? _('Speed testing in the background — safe to switch tabs or close this page; results apply automatically when done.')
+							: _('Scoring in the background — safe to switch tabs or close this page; results apply automatically when done.');
 						pollUntilDone(elapsed + 3, speedOnly);
 						return;
 					}
