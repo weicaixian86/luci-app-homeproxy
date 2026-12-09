@@ -8,7 +8,7 @@ sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（�
 sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl-upx.tar.gz Amd64带补丁UPX压缩内核（含 with_ebpf）
 homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁内核）
 ## 功能说明
-1.完美适配Clash API面板；
+1.完美适配Clash API面板； 
 2. Sing-box的eBPF技术国内仍会进用户态，省的是netfilter/TPROXY那一段劫持开销，流量链路是：内核 eBPF → sing-box 用户态 inbound → 路由 → direct-out，目前非dae内核效果，但两者相差极少用户已无法感知；
 3. 综合评分也是我最推荐的，分为基础评分（延时/丢包/退化）和速度评分，流量充裕建议开启速度评分（杜绝有ping无流量的假节点），默认关闭，开启路径「综合评分」>全量测试设置>速度评分>主动测速定时，综合评分自认为比honk的综合评分效果好太多了。
 ### 系统要求（Linux eBPF 技术最小可运行配置）
