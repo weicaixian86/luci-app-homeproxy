@@ -95,10 +95,13 @@ if [ "$score_int" = "0" ]; then
 fi
 score_time="$(cron_expr "$score_int")"
 if [ -n "$score_time" ]; then
-	echo "$score_time ucode -L $HP/scripts -S $HP/scripts/score_nodes.uc >/dev/null 2>&1 #${CONF}_score" >> "$CRON"
+	# 基础评分按「上次完成/启动 + N 分钟」循环，不按整点对齐。
+	# cron 每分钟只做一次轻量判断，真正到点才启动 score_nodes.uc；
+	# 否则 40/50 分钟会退化成每小时 :00/:40、:00/:50 两次。
+	echo "* * * * * sh $HP/scripts/score_periodic.sh >/dev/null 2>&1 #${CONF}_score" >> "$CRON"
 	echo "*/3 * * * * ucode -L $HP/scripts -S $HP/scripts/score_nodes.uc --quick >/dev/null 2>&1 #${CONF}_score_quick" >> "$CRON"
 	changed=1
-	echo "综合评分自动调度已登记：每 $score_int 分钟（$score_time）；另每 3 分钟 --quick"
+	echo "综合评分自动调度已登记：每 $score_int 分钟循环（按上次完成时间计时）；另每 3 分钟 --quick"
 else
 	echo "综合评分间隔无效（$score_int 分钟）：请用 1-59，或 60/120/240 等 60 的倍数（上限 1440）。"
 fi

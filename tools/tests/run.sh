@@ -3029,6 +3029,23 @@ else
 	bad "base scoring still offers an Off state, or a legacy 0 would silently stop it"
 fi
 
+# 基础评分间隔是「循环时间」而不是整点时间（2026-12-09 用户澄清）：
+# cron 每分钟调用轻量调度器，按上次完成/启动时间判断是否满 N 分钟；
+# 否则 40/50 分钟在 cron 的 */40、*/50 下会变成每小时两次，间隔不均。
+PERIODIC="$PKG/root/etc/homeproxy/scripts/score_periodic.sh"
+if [ -f "$PERIODIC" ] \
+   && grep -q 'score_update_interval' "$PERIODIC" \
+   && grep -q '@.finished' "$PERIODIC" \
+   && grep -q 'score_periodic.lock' "$PERIODIC" \
+   && grep -q 'score_nodes.uc' "$PERIODIC" \
+   && grep -q 'int \* 60' "$PERIODIC" \
+   && grep -q 'score_periodic.sh' "$CRONSH" \
+   && grep -qF '* * * * * sh $HP/scripts/score_periodic.sh' "$CRONSH"; then
+	ok "base scoring uses a per-minute cycle scheduler, so 40/50-minute intervals stay true intervals"
+else
+	bad "base scoring still uses clock-aligned cron steps for 40/50-minute intervals"
+fi
+
 # 基础评分探测参数（2026-12-08 用户需求）：批大小 / 失败重试 / 单节点超时。
 # UI、rpcd、scorer 三处的键名与默认值必须一致；scorer 必须真的按配置
 # 分批并重试，否则界面改了参数也只是摆设。
