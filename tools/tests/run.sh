@@ -2934,16 +2934,16 @@ else
 	bad "score_cron.sh missing or incomplete (base/speed cron drift or module path risk)"
 fi
 
-# 间隔文本按小时显示（2026-12-07 用户要求）：60 分钟及以上且为整小时时
-# 显示「N 小时」，其余仍是分钟。下拉与摘要必须共用同一个格式化函数，
-# 否则会出现「下拉写 6 小时、摘要写 360 分钟」的口径分裂。
+# 间隔文本按小时显示：超过 60 分钟且为整小时时显示「N 小时」，60 分钟
+# 本身仍显示「60 分钟」，其余仍是分钟。下拉与摘要必须共用同一个格式化
+# 函数，否则会出现「下拉写 6 小时、摘要写 360 分钟」的口径分裂。
 if grep -q 'const fmtInterval = ' "$SJ" \
-   && grep -q 'if (v >= 60 && v % 60 === 0)' "$SJ" \
+   && grep -q 'if (v > 60 && v % 60 === 0)' "$SJ" \
    && grep -q "_('%d h').format(v / 60)" "$SJ" \
    && grep -q "fmtInterval(v) \]" "$SJ" \
    && grep -q 'fmtInterval(iv)' "$SJ" \
    && grep -q 'fmtInterval(s.score_speed_interval)' "$SJ"; then
-	ok "intervals of 60 min or more render as hours, and the dropdown shares one formatter with the summary"
+	ok "intervals above 60 min render as hours, while 60 min stays in minutes and shares one formatter"
 else
 	bad "hour formatting is missing, or the dropdown and summary use different formats"
 fi
@@ -3020,7 +3020,7 @@ fi
 # 基础评分是必做项（2026-12-07 用户定稿）：UI 下拉不得出现「关闭」，后端把
 # 0 视为非法并回落 30 分钟，cron 遇到旧配置残留的 0 也要照常登记 —— 三者
 # 缺一，升级后就会出现「基础评分静默停跑」。
-if grep -q '\[15, 30, 60, 120, 240, 360, 720, 1440\], false' "$SJ" \
+if grep -q '\[15, 20, 30, 40, 50, 60\], false' "$SJ" \
    && grep -q 'const ok_base = ' "$LP" \
    && grep -q 'if (!ok_base(base)) base = 30' "$LP" \
    && grep -q '基础评分是必做项' "$CRONSH"; then
