@@ -2,13 +2,15 @@
 适用于 OpenWrt 的 HomeProxy LuCI 管理界面，完美适配Clash API面板，增加eBPF技术、综合评分。
 ## 版本说明
 支持架构：amd64 / arm64  
-> OpenWrt **24.10 及更早不再提供安装包**：eBPF 透明代理需要 Linux 6.6+ 且内核编译带 `with_ebpf`，这些版本内核过低，装上也无法启用 eBPF，请升级到 25.12 后再安装。
-luci-app-homeproxy_<版本>-all.apk OpenWrt 25.12 版本 LUCI 安装包  
-sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（含 with_ebpf）  
+> **24.10 及更早不再提供安装包**：eBPF 透明代理需要 Linux 6.6+ 且内核编译带 `with_ebpf`，这些版本内核过低，装上也无法启用 eBPF，请升级到 25.12 后再安装。
+luci-app-homeproxy_<版本>-all.apk OpenWrt LUCI安装包
+sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（含 with_ebpf）
+sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl-upx.tar.gz Amd64带补丁UPX压缩内核（含 with_ebpf）
 homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁内核）
 ## 功能说明
-1. Sing-box内核的eBPF国内流量仍会进用户态，省的是 netfilter/TPROXY 那一段劫持开销，流量链路是：内核 eBPF → sing-box 用户态 inbound → 路由 → direct-out，目前无法达到dae内核效果，但两者相差极少用户已无法感知。
-2. 综合评分也是我最喜欢的，单靠ping测延迟不够，有些延迟低根本就不通，经过几十个版本的优化，自认为比honk的综合评分效果还要好。
+1.完美适配Clash API面板；
+2. Sing-box的eBPF技术国内仍会进用户态，省的是netfilter/TPROXY那一段劫持开销，流量链路是：内核 eBPF → sing-box 用户态 inbound → 路由 → direct-out，目前非dae内核效果，但两者相差极少用户已无法感知；
+3. 综合评分也是我最推荐的，分为基础评分（延时/丢包/退化）和速度评分，流量充裕建议开启速度评分（杜绝有ping无流量的假节点），默认关闭，开启路径「综合评分」>全量测试设置>速度评分>主动测速定时，综合评分自认为比honk的综合评分效果好太多了。
 ### 系统要求（Linux eBPF 技术最小可运行配置）
 低于以下配置时 eBPF 透明代理无法正常运行（可退回 redirect/tproxy 模式）：
 | 项目 | 最小要求 |
