@@ -379,6 +379,19 @@ else
 	bad "score_nodes still probes only a subset: most nodes keep stale samples and look dead"
 fi
 
+# quick 故障切换：先测本组排行前三候选（跳过当前节点），健康才切；三人都异常才全量。
+if grep -q 'const QUICK_FALLBACK_RANKS = 3;' "$SCORE_UC" \
+   && grep -q 'function quick_group_rank' "$SCORE_UC" \
+   && grep -q 'function quick_apply_fallbacks' "$SCORE_UC" \
+   && grep -q 'batch_probe_map(probe_nodes, QUICK_PROBE_TIMEOUT_MS)' "$SCORE_UC" \
+   && grep -q 'name === incumbent' "$SCORE_UC" \
+   && grep -q 'if (fallback.unresolved > 0)' "$SCORE_UC" \
+   && grep -q 'state.quick_cd\[tag\] = 0;' "$SCORE_UC"; then
+	ok "quick failover probes ranked top-3 candidates and only falls back to a full score when all fail"
+else
+	bad "quick failover still jumps straight to a full score or switches to an unverified candidate"
+fi
+
 # 改默认值只对「新建的段」生效 —— 老配置升级后仍是 gstatic/180，等于修复
 # 根本没送到用户手上。迁移脚本必须在安装/升级时把**仍然是旧默认值**的段搬过来，
 # 而用户自己填过的地址/间隔一律不动（按值匹配，不按段名猜）。

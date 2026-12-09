@@ -66,6 +66,7 @@ const PROBE_TIMEOUT_MS = 2500;
    （远小于 2s，零误判）；卡住的坏节点 4s 超时白等 4 秒、双确认最坏 9 秒，
    2s 后最坏仅 5 秒（快 44%）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
+const QUICK_FALLBACK_RANKS = 3;
 /* 单轮评分总时限（秒）。2026-12-06 二次定稿：全量探测所有成员，一轮要做
    150+ 次串行探测；通节点 ~0.2~0.5s、少数慢/坏节点 ~2.5s，实测一轮约
    60~120s。放到 240s 留足余量，仍远小于 cron 间隔（30 分钟）与 quick 锁等待，
@@ -1508,18 +1509,78 @@ function run(already_locked, reuse_fresh, speed_only) {
 
 /* ① 实时故障切换的快速检测（--quick，由 cron 每 3 分钟调用，开销极小）：
    探每个 score 组「当前选中的 now 节点」，正常则立即退出；一旦发现当前节点
-   探测失败（不通）或延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR（明显劣化），立即触发一次完整
-   评分把流量切走——不必等 30 分钟一轮的 cron。
+   探测失败（不通）或延迟 ≥QUICK_MIN_BAD_DELAY 且 > 基线×QUICK_FACTOR（明显劣化），
+   先按本组排行尝试前三节点（跳过当前节点）并实测确认，切到第一个健康候选；
+   只有前三节点都异常时才触发一次完整评分。
 
-   实现为两阶段（多个组常指向同一节点，如香港高速01 被 3 组共用）：
+   实现为三阶段（多个组常指向同一节点，如香港高速01 被 3 组共用）：
      阶段0：收集各冷却已过的组的 now，按节点去重；
      阶段1：对去重后的节点各探一次（2s 超时 + 双确认），结果缓存按节点复用；
      阶段2：按组判定，分摊阶段1 的探测结果。
    故障节点卡满超时时，去重把「N 组各探一次」压成「1 次」。
    借鉴 mihomo Smart「握手超历史平均 1.5 倍即怀疑 → 立即切换」。 */
 let quick_failures = [];
+let quick_candidates = {};
 let quick_backoff_until = 0;
 let quick_backoff_clear = false;
+
+function quick_probe_bad(st, delay) {
+	if (delay == null)
+		return true;
+	return (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR);
+}
+
+/* 与面板成员列表同一排行口径：基础分 + 本组速度分，降序取前 3。 */
+function quick_group_rank(proxies, score_groups, tag, state) {
+	const p = proxies.proxies[tag];
+	if (type(p) !== 'object' || isEmpty(p.all))
+		return [];
+	const members = expand_score_members(p.all, proxies.proxies, score_groups, 0);
+	let list = [];
+	let best = null;
+	for (let name in members) {
+		const st = state.members?.[name] ?? null;
+		if (!st || !st.ok || st.delay == null)
+			continue;
+		if (best == null || st.delay < best)
+			best = st.delay;
+		push(list, { name: name, st: st, delay: st.delay });
+	}
+	for (let x in list) {
+		let q = 0;
+		if (x.st.base_score != null)
+			q = max(0, 100 - min(100, int(x.st.base_score * 100 + 0.5)));
+		else if (best != null)
+			q = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
+		let base = int(q * 0.9 + 0.5);
+		if (base > 90)
+			base = 90;
+		let ssc = null;
+		if (type(x.st.speed_scores) === 'object' && x.st.speed_scores[tag] != null)
+			ssc = x.st.speed_scores[tag];
+		else
+			ssc = x.st.speed_score ?? null;
+		let speed = 0;
+		if (ssc != null && ssc >= 0) {
+			speed = int(ssc);
+			if (speed > 10)
+				speed = 10;
+		}
+		x.score = base + speed;
+		x.has_speed = (ssc != null);
+	}
+	sort(list, (a, b) => {
+		if (b.score !== a.score)
+			return b.score - a.score;
+		if (b.has_speed !== a.has_speed)
+			return (b.has_speed ? 1 : 0) - (a.has_speed ? 1 : 0);
+		return a.delay - b.delay;
+	});
+	let out = [];
+	for (let i = 0; i < length(list) && i < QUICK_FALLBACK_RANKS; i++)
+		push(out, list[i].name);
+	return out;
+}
 
 function quick_check() {
 	const raw = api_get('/proxies');
@@ -1531,6 +1592,7 @@ function quick_check() {
 	const now_ts = time();
 	let need_full = false;
 	quick_failures = [];
+	quick_candidates = {};
 	quick_backoff_until = 0;
 	quick_backoff_clear = false;
 
@@ -1563,13 +1625,9 @@ function quick_check() {
 	let recheck = [];            /* 需要二次确认的节点 */
 	for (let node in uniq_nodes) {
 		let delay = first_batch[node] ?? null;
-		if (delay == null) {
+		const st = state.members?.[node] ?? null;
+		if (quick_probe_bad(st, delay))
 			push(recheck, node);
-		} else {
-			const st = state.members?.[node] ?? null;
-			if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR)
-				push(recheck, node);
-		}
 		node_delay[node] = delay;
 	}
 	/* 二次确认：所有需复测节点并发再探一次（不再逐个 sleep 1，省时且行为一致：
@@ -1589,18 +1647,20 @@ function quick_check() {
 		const delay = node_delay[now];
 		const st = state.members?.[now] ?? null;
 		checked_nodes[now] = true;
-		let bad = false;
-		if (delay == null) {
-			bad = true;                                  /* 双确认后仍失败 */
-		} else if (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR) {
-			bad = true;                                  /* 明显劣化 */
-		}
+		const bad = quick_probe_bad(st, delay);
 		if (bad) {
+			const ranked = quick_group_rank(proxies, score_groups, tag, state);
+			let cands = [];
+			for (let name in ranked)
+				if (name !== now)
+					push(cands, name);
+			quick_candidates[tag] = cands;
 			bad_nodes[now] = true;
 			push(quick_failures, { tag: tag, node: now, ts: now_ts });
-			log(sprintf('[quick] %s 当前节点 %s 异常（delay=%s base=%s），触发即时评分切换',
+			log(sprintf('[quick] %s 当前节点 %s 异常（delay=%s base=%s），尝试排行候选：%s',
 				tag, now, delay == null ? '失败' : sprintf('%d', delay),
-				st && st.base != null ? sprintf('%d', int(st.base)) : '-'));
+				st && st.base != null ? sprintf('%d', int(st.base)) : '-',
+				length(cands) ? join(' > ', cands) : '无'));
 			need_full = true;
 		}
 	}
@@ -1697,6 +1757,108 @@ function apply_quick_updates() {
 	save_state(state);
 }
 
+function quick_apply_fallbacks() {
+	let group_node = {};
+	let probe_nodes = [];
+	for (let rec in quick_failures) {
+		group_node[rec.tag] = rec.node;
+		for (let name in (quick_candidates[rec.tag] ?? []))
+			if (!~index(probe_nodes, name))
+				push(probe_nodes, name);
+	}
+	if (!length(group_node))
+		return { switched: 0, unresolved: 0, summary: [] };
+
+	const state = load_state();
+	let node_delay = {};
+	if (length(probe_nodes)) {
+		const first_batch = batch_probe_map(probe_nodes, QUICK_PROBE_TIMEOUT_MS);
+		let recheck = [];
+		for (let node in probe_nodes) {
+			let delay = first_batch[node] ?? null;
+			node_delay[node] = delay;
+			if (quick_probe_bad(state.members?.[node] ?? null, delay))
+				push(recheck, node);
+		}
+		if (length(recheck)) {
+			system('sleep 1');
+			const second_batch = batch_probe_map(recheck, QUICK_PROBE_TIMEOUT_MS);
+			for (let node in recheck)
+				node_delay[node] = second_batch[node] ?? null;
+		}
+	}
+
+	if (type(state.flap) !== 'object')
+		state.flap = {};
+	if (type(state.quick_cd) !== 'object')
+		state.quick_cd = {};
+	const now_ts = time();
+	let switched = 0, unresolved = 0, summary = [];
+	for (let tag in group_node) {
+		const incumbent = group_node[tag];
+		let target = '', target_delay = null;
+		for (let name in (quick_candidates[tag] ?? [])) {
+			if (name === incumbent)
+				continue;
+			const delay = node_delay[name];
+			if (!quick_probe_bad(state.members?.[name] ?? null, delay)) {
+				target = name;
+				target_delay = delay;
+				break;
+			}
+		}
+		if (isEmpty(target)) {
+			unresolved++;
+			log(sprintf('[quick] %s 排行候选均异常，触发一次全量评分。', tag));
+			continue;
+		}
+		const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: target });
+		if (rc != 0) {
+			unresolved++;
+			log(sprintf('[quick] %s 切换到排行候选 %s 失败（rc=%d），触发一次全量评分。', tag, target, rc));
+			continue;
+		}
+
+		let tst = state.members[target] ?? {};
+		tst.ok = true;
+		tst.delay = target_delay;
+		tst.ts = now_ts;
+		tst.ok_cnt = (tst.ok_cnt ?? 0) + 1;
+		state.members[target] = tst;
+
+		let fg = state.flap[tag];
+		if (type(fg) !== 'object')
+			fg = { prev_incumbent: '', flap: 0, switches: 0 };
+		if (type(fg.flap_events) !== 'array')
+			fg.flap_events = [];
+		fg.switches = (fg.switches ?? 0) + 1;
+		if (fg.prev_incumbent === target) {
+			fg.flap = (fg.flap ?? 0) + 1;
+			push(fg.flap_events, now_ts);
+		}
+		fg.prev_incumbent = incumbent;
+		fg.last_ts = now_ts;
+		let events = [];
+		for (let ts in fg.flap_events)
+			if (ts >= now_ts - FLAP_WINDOW_SECS)
+				push(events, ts);
+		fg.flap_events = events;
+		fg.flap_window = length(events);
+		state.flap[tag] = fg;
+		state.quick_cd[tag] = 0;
+		switched++;
+		push(summary, sprintf('%s: %s -> %s', tag, incumbent, target));
+		log(sprintf('[quick-switch] %s: %s -> %s（排行候选，delay=%dms，switches=%d flap_window=%d）',
+			tag, incumbent, target, target_delay, fg.switches, fg.flap_window));
+		if (fg.flap_window >= 2)
+			log(sprintf('[flap-warn] %s 近 %d 小时回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整',
+				tag, int(FLAP_WINDOW_SECS / 3600), fg.flap_window));
+	}
+	if (switched > 0)
+		save_state(state);
+	return { switched: switched, unresolved: unresolved, summary: summary };
+}
+
 /* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；--speed-only 只
    用已有基础样本重算速度分与排行，不探测；否则直接完整评分 */
 let quick_mode = false, reuse_fresh = false, speed_only = false;
@@ -1738,8 +1900,15 @@ if (quick_mode && !speed_only) {
 			if (recheck || quick_backoff_until > 0 || quick_backoff_clear) {
 				apply_quick_updates();
 				if (recheck) {
-					result = run(true);
-					log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+					const fallback = quick_apply_fallbacks();
+					if (fallback.unresolved > 0) {
+						result = run(true);
+						log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
+					} else {
+						lock_release();
+						result = { result: true, changes: fallback.switched, summary: fallback.summary };
+						log(sprintf('==== 即时切换（排行候选）完成：切换 %d 组，未触发全量评分 ====', fallback.switched));
+					}
 				} else {
 					lock_release();
 					result = { result: true, backoff: true, changes: 0, summary: [] };
