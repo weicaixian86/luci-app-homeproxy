@@ -2,10 +2,10 @@
 适用于 OpenWrt 的 HomeProxy LuCI 管理界面，完美适配Clash API面板，增加eBPF技术、综合评分。
 ## 版本说明
 支持架构：amd64 / arm64  
-> **24.10 及更早不再提供安装包**：eBPF 透明代理需要 Linux 6.6+ 且内核编译带 `with_ebpf`，这些版本内核过低，装上也无法启用 eBPF，请升级到 25.12 后再安装。
-luci-app-homeproxy_<版本>-all.apk OpenWrt LUCI安装包
-sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（含 with_ebpf）
-sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl-upx.tar.gz Amd64带补丁UPX压缩内核（含 with_ebpf）
+> **24.10 及更早不再提供安装包**：eBPF 透明代理需要 Linux 6.6+ 且内核编译带 `with_ebpf`，这些版本内核过低，装上也无法启用 eBPF，请升级到 25.12 后再安装。  
+luci-app-homeproxy_<版本>-all.apk OpenWrt LUCI安装包  
+sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl.tar.gz Amd64带补丁内核（含 with_ebpf）  
+sing-box-1.14.4-reF1nd_<版本>-linux-amd64-musl-upx.tar.gz Amd64带补丁UPX压缩内核（含 with_ebpf）  
 homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁内核）
 ## 功能说明
 1.完美适配Clash API面板；  
