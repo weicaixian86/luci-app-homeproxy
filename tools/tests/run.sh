@@ -6026,6 +6026,20 @@ else
 	bad "score page button hierarchy / composition bar / warn contrast missing"
 fi
 
+# 手机排行（2026-12-10 用户反馈）：速度列不能被 display:none 掉，节点名要换行
+# 完整显示。卡片与「查看全部」弹窗共用同一张表，手机端行改成可换行的卡片式
+# flex 行，指标带 data-label。
+if grep -qF 'tbody tr { display: flex;' "$SCOREJS" \
+   && grep -qF 'content: attr(data-label)' "$SCOREJS" \
+   && grep -qF "'data-label': _('Speed')" "$SCOREJS" \
+   && grep -qF 'word-break: break-word' "$SCOREJS" \
+   && ! grep -qF '#modal_overlay .homeproxy-score-tbl .sp { display: none; }' "$SCOREJS" \
+   && ! grep -qF '.homeproxy-score-grid .homeproxy-score-tbl .sp { display: none; }' "$SCOREJS"; then
+	ok "mobile score rows keep the speed column and wrap full node names (card + modal)"
+else
+	bad "mobile score rows hide speed or truncate node names again"
+fi
+
 # 回归（0.4.63 实机缺陷）：两处会让「全量测试设置」整块渲染抛错、前端只剩
 # 「加载评分设置失败」的写法，必须保持修复状态。
 #  ① intervalValues 里改成 let：用 const 后再 vals = vals.filter(...) 会抛

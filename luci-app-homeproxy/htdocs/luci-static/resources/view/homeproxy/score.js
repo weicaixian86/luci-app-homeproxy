@@ -206,56 +206,61 @@ const css = '				\
 }						\
 .homeproxy-score-settings-status { font-size: 12.5px; color: var(--hp-text-muted); } \
 .homeproxy-speed-status { font-size: 12.5px; color: var(--hp-text-muted); } \
-.homeproxy-score-card {				\
-	background: var(--hp-surface);			\
-	border-radius: 8px;			\
-	box-shadow: var(--hp-shadow);	\
-	overflow: hidden;			\
-}						\
-.homeproxy-score-hd {				\
-	display: flex; align-items: center; justify-content: space-between; \
-	flex-wrap: wrap; gap: 8px 12px;		\
-	padding: 12px 16px;			\
-	border-bottom: 1px solid var(--hp-line);		\
-	background: linear-gradient(90deg,var(--hp-ok-grad-a),var(--hp-surface)); \
-}						\
-.homeproxy-score-hd .ttl { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; } \
-.homeproxy-score-hd h4 { margin: 0; font-size: 16px; font-weight: 700; } \
-.homeproxy-score-hd .mode { font-size: 12.5px; color: var(--hp-text-muted); } \
-.homeproxy-score-hd .stat { font-size: 12.5px; color: var(--hp-text-muted); white-space: nowrap; } \
-.homeproxy-score-hd .stat-avail { color: var(--hp-ok-deep); font-weight: 600; } \
-.homeproxy-score-badge { font-size: 12px; background: var(--hp-ok-mint); color: var(--hp-ok-deep); \
-	padding: 2px 10px; border-radius: 10px; font-weight: 600; white-space: nowrap; } \
-.homeproxy-score-hd-right { display: flex; align-items: center; justify-content: flex-end; \
-	gap: 10px; flex-wrap: wrap; } \
-.homeproxy-score-legend { display: inline-flex; align-items: center; gap: 8px; \
-	font-size: 11px; font-weight: 600; color: var(--hp-text-muted); white-space: nowrap; } \
-.homeproxy-score-legend > i { display: inline-flex; align-items: center; gap: 3px; font-style: normal; } \
-.homeproxy-score-legend > i::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; } \
-.homeproxy-score-legend > .tier-good { color: var(--hp-ok); } \
-.homeproxy-score-legend > .tier-warn { color: var(--hp-warn); } \
-.homeproxy-score-legend > .tier-bad { color: var(--hp-danger); } \
- .homeproxy-score-kv { display: grid; \
-	grid-template-columns: 40px minmax(0, 1fr) 116px 68px 112px 74px 96px; \
-	align-items: start; box-sizing: border-box; \
-	border-bottom: 1px solid var(--hp-line-soft); } \
-.homeproxy-score-kv > div { display: flex; flex-direction: column; gap: 3px; \
-	align-items: center; text-align: center; padding: 14px 18px; box-sizing: border-box; } \
-.homeproxy-score-kv > div > span { color: var(--hp-text-muted); font-size: 12px; white-space: nowrap; } \
-.homeproxy-score-kv > div > b { font-size: 18px; font-weight: 600; color: var(--hp-text-strong); white-space: nowrap; } \
-.homeproxy-score-kv .kv-score > b { font-size: 20px; } \
-.homeproxy-score-kv .kv-score > small { font-size: 11px; line-height: 1.1; font-weight: 600; \
-	color: var(--hp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; } \
-.homeproxy-score-kv .kv-score.tier-good > b { color: var(--hp-ok); } \
-.homeproxy-score-kv .kv-score.tier-warn > b { color: var(--hp-warn); } \
-.homeproxy-score-kv .kv-score.tier-bad > b { color: var(--hp-danger); } \
-.homeproxy-score-kv .kv-score.tier-none > b { color: var(--hp-text-muted); } \
-.homeproxy-score-kv .kv-score.is-stale > b, \
-.homeproxy-score-kv .kv-score.is-stale > small { color: var(--hp-text-faint); } \
- .homeproxy-score-kv .kv-cur { min-width: 0; max-width: 100%; align-items: flex-start; text-align: left; } \
-.homeproxy-score-kv .kv-cur > b { font-size: 15px; font-weight: 600; overflow: hidden; \
-	text-overflow: ellipsis; white-space: nowrap; max-width: 100%; } \
-.homeproxy-score-title { padding: 12px 18px 6px; font-size: 12.5px; color: var(--hp-text-muted); font-weight: 600; letter-spacing: .3px; } \
+.homeproxy-score-card {\
+	background: var(--hp-surface);\
+	border: 1px solid var(--hp-line-faint);\
+	border-radius: 12px;\
+	box-shadow: var(--hp-shadow);\
+	overflow: hidden;\
+}\
+.homeproxy-score-head {\
+	border-bottom: 1px solid var(--hp-line-soft);\
+	background: linear-gradient(135deg,var(--hp-ok-grad-a),var(--hp-surface) 72%);\
+}\
+.homeproxy-score-hd {\
+	display: flex; align-items: flex-start; justify-content: space-between;\
+	flex-wrap: wrap; gap: 8px 12px; padding: 14px 16px 8px;\
+}\
+.homeproxy-score-hd .ttl { display: flex; align-items: center; min-width: 0; gap: 8px; flex: 1 1 auto; }\
+.homeproxy-score-hd h3 { margin: 0; min-width: 0; color: var(--hp-text-strong); font-size: 17px; font-weight: 700; letter-spacing: .2px; line-height: 1.25; word-break: break-word; }\
+.homeproxy-score-hd h3::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--hp-ok); vertical-align: 2px; }\
+.homeproxy-score-hd-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-left: auto; }\
+.homeproxy-score-avail { display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 9px; border-radius: 999px; background: var(--hp-ok-mint); color: var(--hp-ok-deep); font-size: 10.5px; font-weight: 600; white-space: nowrap; }\
+.homeproxy-score-avail > span { font-weight: 500; opacity: .8; }\
+.homeproxy-score-avail > b { font-size: 11.5px; font-variant-numeric: tabular-nums; }\
+.homeproxy-score-badge { font-size: 12px; background: var(--hp-ok-mint); color: var(--hp-ok-deep);\
+	padding: 2px 10px; border-radius: 10px; font-weight: 600; white-space: nowrap; }\
+.homeproxy-score-legend { display: inline-flex; align-items: center; gap: 8px;\
+	font-size: 11px; font-weight: 600; color: var(--hp-text-muted); white-space: nowrap; }\
+.homeproxy-score-legend > i { display: inline-flex; align-items: center; gap: 3px; font-style: normal; }\
+.homeproxy-score-legend > i::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }\
+.homeproxy-score-legend > .tier-good { color: var(--hp-ok); }\
+.homeproxy-score-legend > .tier-warn { color: var(--hp-warn); }\
+.homeproxy-score-legend > .tier-bad { color: var(--hp-danger); }\
+.homeproxy-score-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }\
+.homeproxy-score-meta .stat { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 8px; border: 1px solid var(--hp-line-faint); border-radius: 6px; background: var(--hp-surface); color: var(--hp-text-muted); font-size: 10.5px; white-space: nowrap; }\
+.homeproxy-score-meta .stat > b { color: var(--hp-text-body); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }\
+.homeproxy-score-current { display: grid; gap: 12px; padding: 14px 18px 16px; border-bottom: 1px solid var(--hp-line-soft); }\
+.homeproxy-score-current-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-width: 0; }\
+.homeproxy-score-current-id { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\
+.homeproxy-score-current-k { color: var(--hp-text-muted); font-size: 10.5px; font-weight: 600; letter-spacing: .6px; line-height: 1.15; }\
+.homeproxy-score-current-name { color: var(--hp-text-strong); font-size: 18px; font-weight: 700; line-height: 1.3; word-break: break-word; }\
+.homeproxy-score-current-score { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: 0 0 auto; min-width: 78px; }\
+.homeproxy-score-current-score-line { display: flex; align-items: baseline; gap: 5px; line-height: 1; }\
+.homeproxy-score-current-score-num { color: var(--hp-ok); font-size: 26px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }\
+.homeproxy-score-current-score-split { color: var(--hp-text-muted); font-size: 10.5px; font-weight: 600; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }\
+.homeproxy-score-current-score .homeproxy-score-bar { width: 88px; margin-top: 5px; align-self: flex-end; }\
+.homeproxy-score-current.tier-warn .homeproxy-score-current-score-num { color: var(--hp-warn); }\
+.homeproxy-score-current.tier-bad .homeproxy-score-current-score-num { color: var(--hp-danger); }\
+.homeproxy-score-current.tier-none .homeproxy-score-current-score-num, .homeproxy-score-current.is-stale .homeproxy-score-current-score-num { color: var(--hp-text-muted); }\
+.homeproxy-score-current.is-stale .homeproxy-score-current-score-split { color: var(--hp-text-faint); }\
+.homeproxy-score-current-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }\
+.homeproxy-score-current-metrics > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 10px; border-radius: 8px; background: var(--hp-inset); }\
+.homeproxy-score-current-metrics > div > span { color: var(--hp-text-muted); font-size: 10px; line-height: 1.15; white-space: nowrap; }\
+.homeproxy-score-current-metrics > div > b { color: var(--hp-text-body); font-size: 14px; font-weight: 600; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }\
+.homeproxy-score-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 12px 18px 7px; color: var(--hp-text-muted); font-size: 12px; font-weight: 600; letter-spacing: .3px; }\
+.homeproxy-score-title::before { content: ""; flex: 0 0 auto; width: 3px; height: 12px; border-radius: 2px; background: var(--hp-ok); }\
+.homeproxy-score-title .score-hint { margin-left: 2px !important; color: var(--hp-text-faint); font-weight: 400; }\
 table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 14px; table-layout: fixed; } \
 .homeproxy-score-tbl th { text-align: center; padding: 7px 18px; color: var(--hp-text-muted); \
 	font-weight: 600; font-size: 12.5px; background: var(--hp-wash); border-bottom: 1px solid var(--hp-line-faint); } \
@@ -291,36 +296,83 @@ table.homeproxy-score-tbl { width: 100%; border-collapse: collapse; font-size: 1
 .homeproxy-score-tbl .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } \
 /* 表头与数据上下对齐：序号/延迟/评分表头居中，节点列表头左对齐（与数据一致） */ \
 .homeproxy-score-tbl th.nm { text-align: left; } \
-.homeproxy-score-ft { padding: 10px 18px; font-size: 12.5px; color: var(--hp-text-muted); \
-	display: flex; justify-content: space-between; align-items: center; } \
-.homeproxy-score-ft a { cursor: pointer; color: var(--hp-ok); font-weight: 600; display: inline-block; padding: 5px 8px; margin: -5px -8px; } \
+.homeproxy-score-ft { padding: 10px 16px; font-size: 12px; color: var(--hp-text-muted);\
+	display: flex; justify-content: space-between; align-items: center; gap: 8px;\
+	border-top: 1px solid var(--hp-line-fainter); }\
+.homeproxy-score-ft a { cursor: pointer; color: var(--hp-ok-deep); font-weight: 600;\
+	display: inline-flex; align-items: center; gap: 2px; padding: 6px 9px;\
+	margin: -6px -9px; border-radius: 999px; background: var(--hp-ok-mint);\
+	text-decoration: none; }\
 .homeproxy-score-empty { padding: 16px 18px; font-size: 14px; color: var(--hp-text-muted); } \
 .homeproxy-core-alert { margin: 0 auto 12px; max-width: 860px; padding: 10px 14px; \
 	border-radius: 8px; background: var(--hp-danger-bg); color: var(--hp-danger); font-size: 13px; line-height: 1.5; \
 	border: 1px solid var(--hp-danger-line); } \
 .homeproxy-score-nodata { padding: 10px 18px 14px; font-size: 13px; color: var(--hp-text-faint); } \
-	/* 响应式（audit P1）：窄屏时排行表横向滚动而非裁切，指标行自动换行。 */	\
+	/* 响应式：宽屏保留表格；窄屏改成卡片式排行，速度列不隐藏，节点名换行完整显示。 */	\
 	.homeproxy-score-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }	\
 	table.homeproxy-score-tbl { min-width: 672px; }	\
 	@media (max-width: 640px) {			\
-		.homeproxy-score-kv { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }			\
-		.homeproxy-score-kv .kv-sp { display: none; }			\
-		.homeproxy-score-kv .kv-cur { grid-column: 1 / -1; }			\
-		.homeproxy-score-kv > div { padding: 10px 12px; }			\
-		.homeproxy-score-hd { padding: 10px 12px; }			\
-		.homeproxy-score-title, .homeproxy-score-ft { padding-left: 12px; padding-right: 12px; }			\
-		.homeproxy-score-tbl th, .homeproxy-score-tbl td { padding: 6px 12px; }			\
-		/* 手机上的排行卡不再横向滚动：速度列通常为空，隐藏后让评分列直接露出。 */	\
-		.homeproxy-score-grid .homeproxy-score-tbl { min-width: 0; table-layout: fixed; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .sp { display: none; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl th,			\
-		.homeproxy-score-grid .homeproxy-score-tbl td { padding: 6px 8px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .rk { width: 28px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .dl { width: 72px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .ls { width: 48px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .dg { width: 48px; }	\
-		.homeproxy-score-grid .homeproxy-score-tbl .sc { width: 76px; }	\
+		.homeproxy-score-head { background: linear-gradient(135deg,var(--hp-ok-grad-a),var(--hp-surface) 78%); }\
+		.homeproxy-score-hd { padding: 13px 14px 7px; gap: 7px 8px; align-items: center; }\
+		.homeproxy-score-hd h3 { font-size: 17px; }\
+		.homeproxy-score-hd-right { gap: 6px; }\
+		.homeproxy-score-avail { padding: 3px 8px; font-size: 10px; gap: 4px; }\
+		.homeproxy-score-avail > b { font-size: 11px; }\
+		.homeproxy-score-legend { gap: 6px; font-size: 9.5px; }\
+		.homeproxy-score-meta { padding: 0 14px 12px; gap: 5px; }\
+		.homeproxy-score-meta .stat { padding: 0; border: 0; background: transparent; gap: 4px; font-size: 10px; }\
+		.homeproxy-score-meta .stat + .stat::before { content: "·"; color: var(--hp-text-faint); margin-right: 4px; }\
+		.homeproxy-score-meta .stat > b { font-size: 10.5px; }\
+		.homeproxy-score-current { padding: 12px 14px 14px; gap: 10px; }\
+		.homeproxy-score-current-name { font-size: 17px; }\
+		.homeproxy-score-current-score-num { font-size: 24px; }\
+		.homeproxy-score-current-score .homeproxy-score-bar { width: 82px; }\
+		.homeproxy-score-current-metrics { gap: 6px; }\
+		.homeproxy-score-current-metrics > div { padding: 7px 8px; }\
+		.homeproxy-score-current-metrics > div > span { font-size: 9.5px; }\
+		.homeproxy-score-current-metrics > div > b { font-size: 13px; }\
+		.homeproxy-score-title, .homeproxy-score-ft { padding-left: 14px; padding-right: 14px; }\
+		.homeproxy-score-scroll { overflow: visible; }			\
+		table.homeproxy-score-tbl { display: block; width: 100%; min-width: 0; table-layout: auto; }	\
+		.homeproxy-score-tbl thead { display: none; }			\
+		.homeproxy-score-tbl tbody { display: block; }			\
+		.homeproxy-score-tbl tbody tr { display: flex; flex-wrap: wrap; align-items: flex-start;	\
+			gap: 2px 8px; padding: 8px 10px 9px;	\
+			border-bottom: 1px solid var(--hp-line-fainter); }	\
+		.homeproxy-score-tbl tbody tr:last-child { border-bottom: 0; }	\
+		.homeproxy-score-tbl tbody tr::after { content: ""; flex-basis: 100%;	\
+			height: 0; order: 2; }			\
+		.homeproxy-score-tbl th, .homeproxy-score-tbl td { padding: 0; border-bottom: 0; }	\
+		.homeproxy-score-tbl td { display: block; }			\
+		.homeproxy-score-tbl .rk { order: 0; flex: 0 0 26px; height: 24px; display: flex;\
+			align-items: center; justify-content: center; align-self: flex-start;\
+			padding: 0; border-radius: 7px; background: var(--hp-inset);\
+			color: var(--hp-text-muted); font-size: 11px; font-weight: 700; }\
+		.homeproxy-score-tbl tbody tr:first-child .rk { background: var(--hp-ok-mint); color: var(--hp-ok-deep); }\
+		.homeproxy-score-tbl .nm { order: 1; flex: 1 1 150px; min-width: 0; width: auto;\
+			padding-top: 2px; white-space: normal; overflow: visible; text-overflow: clip;\
+			word-break: break-word; font-size: 13.5px; font-weight: 600; line-height: 1.3; }\
+		.homeproxy-score-tbl .sc { order: 2; flex: 0 0 62px; margin-left: auto;\
+			align-self: flex-start; width: auto; padding: 0; text-align: center; }\
+		.homeproxy-score-tbl .dl, .homeproxy-score-tbl .ls,\
+		.homeproxy-score-tbl .sp, .homeproxy-score-tbl .dg {\
+			flex: 1 1 auto; width: auto; white-space: nowrap; text-align: left;\
+			font-size: 12px; line-height: 1.2; font-variant-numeric: tabular-nums; }\
+		.homeproxy-score-tbl .dl { order: 3; flex: 1 1 56px; white-space: normal; overflow-wrap: break-word; }\
+		.homeproxy-score-tbl .ls { order: 4; flex: 1 1 40px; }\
+		.homeproxy-score-tbl .sp { order: 5; flex: 1 1 62px; }\
+		.homeproxy-score-tbl .dg { order: 6; flex: 1 1 40px; }\
+		.homeproxy-score-tbl td.dl::before, .homeproxy-score-tbl td.ls::before,\
+		.homeproxy-score-tbl td.sp::before, .homeproxy-score-tbl td.dg::before {\
+			content: attr(data-label); display: block; margin-bottom: 1px;\
+			font-size: 10px; line-height: 1.15; font-weight: 400; color: var(--hp-text-faint); }\
+		.homeproxy-score-tbl td.sc .score-num { font-size: 18px; }\
+		.homeproxy-score-tbl td.sc .score-split { font-size: 10.5px; }\
 		.homeproxy-check-all { width: 100%; min-height: 44px; }			\
+	}			\
+	@media (max-width: 339px) {			\
+		.homeproxy-score-hd { align-items: flex-start; }	\
+		.homeproxy-score-hd-right { flex: 1 1 100%; margin-left: 0; justify-content: flex-start; }	\
 	}			\
 	.homeproxy-connect-result { min-height: 24px; display: flex; align-items: center; }	\
 	/* 触屏（粗指针）：交互目标提到 44px（adapt 基准），不依赖 hover。 */	\
@@ -887,10 +939,10 @@ function renderScoreCards() {
 			const rows = (ret.members || []).map((m, i) => E('tr', {}, [
 				E('td', { 'class': 'rk' }, [ m.ok ? String(i + 1) : '—' ]),
 				E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
-				E('td', { 'class': 'dl' }, [ m.ok ? _('%d ms').format(m.delay) : _('Timeout / failed') ]),
-				E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
-				E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
-				E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
+				E('td', { 'class': 'dl', 'data-label': _('Latency') }, [ m.ok ? _('%d ms').format(m.delay) : _('Timeout / failed') ]),
+				E('td', { 'class': 'ls', 'data-label': _('Loss') }, [ fmtLoss(m) ]),
+				E('td', { 'class': 'sp', 'data-label': _('Speed') }, [ fmtSpeed(m) ]),
+				E('td', { 'class': 'dg', 'data-label': _('Degraded') }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
 				E('td', {
 					'class': 'sc tier-' + scoreTier(m.score),
 					'title': scoreTitle(m.base, m.speed_score, m.score),
@@ -906,20 +958,8 @@ function renderScoreCards() {
 					' { max-width: 90vw !important; width: 860px !important; }' +
 					/* 弹窗里节点名优先完整显示：放不下时换行，不用省略号截断。 */
 					' #modal_overlay .homeproxy-score-tbl .nm { white-space: normal;' +
-					' overflow: visible; text-overflow: clip; word-break: break-word; line-height: 1.35; }' +
-					/* 手机上 90vw 弹窗放不下 640px 固定表：隐藏通常为空的速度列，
-					   把宽度让给节点名。 */
-					'@media (max-width: 640px) {' +
-					' #modal_overlay .homeproxy-score-tbl { min-width: 0; table-layout: fixed; }' +
-					' #modal_overlay .homeproxy-score-tbl .sp { display: none; }' +
-					' #modal_overlay .homeproxy-score-tbl th,' +
-					' #modal_overlay .homeproxy-score-tbl td { padding: 6px 6px; }' +
-					' #modal_overlay .homeproxy-score-tbl .rk { width: 24px; }' +
-					' #modal_overlay .homeproxy-score-tbl .dl { width: 58px; }' +
-					' #modal_overlay .homeproxy-score-tbl .ls { width: 42px; }' +
-					' #modal_overlay .homeproxy-score-tbl .dg { width: 44px; }' +
-					' #modal_overlay .homeproxy-score-tbl .sc { width: 64px; }' +
-					' }' ].join('')),
+					' overflow: visible; text-overflow: clip; word-break: break-word; line-height: 1.35; }'
+					].join('')),
 				E('div', { 'style': 'max-height:60vh;overflow:auto;-webkit-overflow-scrolling:touch' }, [
 					E('table', { 'class': 'homeproxy-score-tbl' }, [
 						E('thead', {}, [ E('tr', {}, [
@@ -959,10 +999,10 @@ function renderScoreCards() {
 				return E('tr', {}, [
 					E('td', { 'class': 'rk' }, [ String(i + 1) ]),
 					E('td', { 'class': 'nm', 'title': m.name }, [ m.name ]),
-					E('td', { 'class': 'dl' }, [ _('%d ms').format(m.delay) ]),
-					E('td', { 'class': 'ls' }, [ fmtLoss(m) ]),
-					E('td', { 'class': 'sp' }, [ fmtSpeed(m) ]),
-					E('td', { 'class': 'dg' }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
+					E('td', { 'class': 'dl', 'data-label': _('Latency') }, [ _('%d ms').format(m.delay) ]),
+					E('td', { 'class': 'ls', 'data-label': _('Loss') }, [ fmtLoss(m) ]),
+					E('td', { 'class': 'sp', 'data-label': _('Speed') }, [ fmtSpeed(m) ]),
+					E('td', { 'class': 'dg', 'data-label': _('Degraded') }, [ m.deg ? E('b', { 'class': 'homeproxy-deg-yes' }, [ _('Yes') ]) : '—' ]),
 					E('td', {
 						'class': 'sc tier-' + scoreTier(m.score) + (core_running ? '' : ' is-stale'),
 						'title': title,
@@ -985,18 +1025,19 @@ function renderScoreCards() {
 			};
 			const gTitle = core_running ? scoreTitle(g.base, g.speed_score, g.score) : _('Stale snapshot — core not running');
 			return E('div', { 'class': 'homeproxy-score-card' }, [
+				E('div', { 'class': 'homeproxy-score-head' }, [
 				E('div', { 'class': 'homeproxy-score-hd' }, [
 					E('div', { 'class': 'ttl' }, [
-						/* P3：去掉 emoji 噪点；工作模式收进标题 tooltip（不再挤占标题行）；
-						   保留「上次基础评分」「上次速度评分」与「可用/总数」三条状态。 */
-						E('h3', { 'title': _('Auto select (comprehensive score)') }, [ g.tag ]),
-						E('span', { 'class': 'stat' }, [ _('Last base scored') + ' ' + fmtScored(g.updated) ]),
-						E('span', { 'class': 'stat' }, [ _('Last speed scored') + ' ' + fmtScored(g.speed_updated) ]),
-						E('span', { 'class': 'stat stat-avail' }, [ _('%s %d / %d').format(_('Available / Total'), g.ok, g.total) ])
+						E('h3', { 'title': _('Auto select (comprehensive score)') }, [ g.tag ])
 					]),
-					/* 「评分中」只在评分器真的在跑时显示（rpcd 查 score_nodes.lock）。
-					   以前是无条件静态渲染，导致永远显示、误导用户以为一直评分中。 */
 					E('div', { 'class': 'homeproxy-score-hd-right' }, [
+						E('span', {
+							'class': 'homeproxy-score-avail',
+							'title': _('Available / Total') + ' ' + g.ok + ' / ' + g.total
+						}, [
+							E('span', {}, [ _('Available / Total') ]),
+							E('b', {}, [ g.ok + ' / ' + g.total ])
+						]),
 						E('span', { 'class': 'homeproxy-score-legend' }, [
 							E('i', { 'class': 'tier-good' }, [ '≥80' ]),
 							E('i', { 'class': 'tier-warn' }, [ '60–79' ]),
@@ -1005,25 +1046,65 @@ function renderScoreCards() {
 						scoring ? E('span', { 'class': 'homeproxy-score-badge' }, [ _('Scoring') ]) : ''
 					])
 				]),
-				E('div', { 'class': 'homeproxy-score-kv' }, [
-					E('div', { 'class': 'kv-sp' }, [ ]),
-					E('div', { 'class': 'kv-cur' }, [ E('span', {}, [ _('Current') ]), E('b', { 'title': g.now || '—' }, [ g.now || '—' ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Latency') ]), E('b', {}, [ g.now_delay != null ? _('%d ms').format(g.now_delay) : '—' ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Loss') ]), E('b', {}, [ fmtLoss({ loss: g.now_loss }) ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Speed') ]), E('b', {}, [ fmtSpeed({ speed: g.now_speed, speed_ts: g.now_speed_ts }) ]) ]),
-					E('div', {}, [ E('span', {}, [ _('Degraded') ]), E('b', { 'class': g.now_deg ? 'homeproxy-deg-yes' : '' }, [ g.now_deg ? _('Yes') : '—' ]) ]),
-					E('div', { 'class': 'kv-score tier-' + scoreTier(g.score) + (core_running ? '' : ' is-stale') }, [
-						E('span', {}, [ _('Score') ]),
-						E('b', { 'title': gTitle, 'aria-label': gTitle }, [ (g.score != null) ? String(g.score) : '—' ]),
-						E('small', { 'title': gTitle }, [ scoreSplit(g.base, g.speed_score) ]),
-						scoreBar(g.base, g.speed_score, 'kv-bar')
+				E('div', { 'class': 'homeproxy-score-meta' }, [
+					E('span', { 'class': 'stat' }, [
+						E('span', {}, [ _('Last base scored') ]),
+						E('b', {}, [ fmtScored(g.updated) ])
+					]),
+					E('span', { 'class': 'stat' }, [
+						E('span', {}, [ _('Last speed scored') ]),
+						E('b', {}, [ fmtScored(g.speed_updated) ])
+					])
+				])
+			]),
+			E('div', {
+				'class': 'homeproxy-score-current tier-' + scoreTier(g.score) + (core_running ? '' : ' is-stale')
+			}, [
+				E('div', { 'class': 'homeproxy-score-current-main' }, [
+					E('div', { 'class': 'homeproxy-score-current-id' }, [
+						E('span', { 'class': 'homeproxy-score-current-k' }, [ _('Current') ]),
+						E('b', { 'class': 'homeproxy-score-current-name', 'title': g.now || '—' }, [ g.now || '—' ])
+					]),
+					E('div', { 'class': 'homeproxy-score-current-score' }, [
+						E('span', { 'class': 'homeproxy-score-current-k' }, [ _('Score') ]),
+						E('div', { 'class': 'homeproxy-score-current-score-line' }, [
+							E('b', {
+								'class': 'homeproxy-score-current-score-num',
+								'title': gTitle,
+								'aria-label': gTitle
+							}, [ (g.score != null) ? String(g.score) : '—' ]),
+							E('span', {
+								'class': 'homeproxy-score-current-score-split',
+								'title': gTitle
+							}, [ scoreSplit(g.base, g.speed_score) ])
+						]),
+						scoreBar(g.base, g.speed_score, 'current-bar')
 					])
 				]),
+				E('div', { 'class': 'homeproxy-score-current-metrics' }, [
+					E('div', {}, [
+						E('span', {}, [ _('Latency') ]),
+						E('b', {}, [ g.now_delay != null ? _('%d ms').format(g.now_delay) : '—' ])
+					]),
+					E('div', {}, [
+						E('span', {}, [ _('Loss') ]),
+						E('b', {}, [ fmtLoss({ loss: g.now_loss }) ])
+					]),
+					E('div', {}, [
+						E('span', {}, [ _('Speed') ]),
+						E('b', {}, [ fmtSpeed({ speed: g.now_speed, speed_ts: g.now_speed_ts }) ])
+					]),
+					E('div', {}, [
+						E('span', {}, [ _('Degraded') ]),
+						E('b', { 'class': g.now_deg ? 'homeproxy-deg-yes' : '' }, [ g.now_deg ? _('Yes') : '—' ])
+					])
+				])
+			]),
 				hasTop ? E('div', { 'class': 'homeproxy-score-title' }, [
 					_('Top 3 by score'),
 					/* P3 bridging：一句说明「上方 kv 是当前选中节点、这里是组内按综合分的前三名」，
 					   让新用户不被两段数字搞混。 */
-					E('span', { 'class': 'score-hint', 'style': 'font-weight:400;margin-left:8px' }, [
+					E('span', { 'class': 'score-hint' }, [
 						'— ' + _('ranked within this group; the row above is the current pick')
 					])
 				]) : '',
