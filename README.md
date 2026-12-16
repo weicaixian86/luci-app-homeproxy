@@ -61,7 +61,7 @@ homeproxy-deploy_<版本>-amd64.zip Amd64离线安装包（含LUCI、带补丁�
 1. 到 Releases 下载对应架构的 zip（按 `uname -m` 选择；`<版本>` 为实际发布号）：
    - `x86_64`  → `homeproxy-deploy_<版本>-amd64.zip`
    - `aarch64` → `homeproxy-deploy_<版本>-arm64.zip`
-2. 上传ZIP包到路由器 `/tmp`，安装：
+2. 上传ZIP包到路由器 `/tmp`，安装（homeproxy-deploy_0.4.69-amd64.zip包名自行修改）：
    ```sh
    cd /tmp && unzip -o homeproxy-deploy_0.4.69-amd64.zip && sed -i 's#^install -m 0755 ./sing-box /usr/bin/sing-box#cp -f ./sing-box /usr/bin/sing-box; chmod 0755 /usr/bin/sing-box#' install.sh && sh install.sh && rm -f homeproxy-deploy_*.zip install.sh README.md sing-box luci-app-homeproxy_*-all.apk
    ```
