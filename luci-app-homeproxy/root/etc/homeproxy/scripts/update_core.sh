@@ -77,7 +77,7 @@ fi
 
 # ---------- 内置完整性校验（发版时由 CI 注入） ----------
 # 每个发布版本的内核压缩包 SHA256，由 .github/workflows/build-deploy.yml 在
-# 编译完内核后 sed 写入下面五个变量（键为架构名）。之所以用「内置常量」而不是
+# 编译完内核后 sed 写入下面这些变量（键为架构名，amd64 与 amd64v3 各一份）。之所以用「内置常量」而不是
 # 从 Release 再下一个 .sha256：校验和若与压缩包走同一个镜像，镜像/中间人把
 # 两者一起换掉就形同虚设；内置值随包发布，只信任本仓库的构建产物。
 #
@@ -311,19 +311,19 @@ detect_arch_name() {
 	esac
 }
 
-# Detect x86-64-v3 (AVX2 / BMI2 / FMA / F16C). reF1nd ships a dedicated amd64v3
-# build for this micro-architecture level; preferring it on capable CPUs yields
-# better performance, while the baseline amd64 build remains as a fallback. Each
-# flag is checked independently (no ordering assumption, /proc/cpuinfo lists
-# them alphabetically with varying gaps).
+# Detect x86-64-v3. Go's GOAMD64=v3 requires all of:
+# AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE.
+# reF1nd/本仓库 ships a dedicated amd64v3 build for this micro-architecture
+# level; preferring it on capable CPUs yields better performance, while the
+# baseline amd64 build remains as a fallback. Each flag is checked
+# independently (no ordering assumption, /proc/cpuinfo lists them with gaps).
 cpu_supports_x86_64_v3() {
-	local f
+	local f flag
 	f="$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null)"
 	[ -n "$f" ] || return 1
-	case " $f " in *" avx2 "*) ;; *) return 1 ;; esac
-	case " $f " in *" bmi2 "*) ;; *) return 1 ;; esac
-	case " $f " in *" fma "*)  ;; *) return 1 ;; esac
-	case " $f " in *" f16c "*) ;; *) return 1 ;; esac
+	for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do
+		case " $f " in *" $flag "*) ;; *) return 1 ;; esac
+	done
 	return 0
 }
 

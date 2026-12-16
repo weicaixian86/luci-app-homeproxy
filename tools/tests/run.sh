@@ -2812,6 +2812,32 @@ else
 	bad "install.sh still references the .ipk package or lacks the 24.10 rejection"
 fi
 
+# x86_64 的 amd64 与 amd64v3 必须是两次不同指令集基线的构建，不能是副本。
+if grep -qE '^\s+- arch: amd64v3$' "$BD" \
+   && grep -qE '^\s+goamd64: v3$' "$BD" \
+   && grep -qE '^\s+goamd64: v1$' "$BD" \
+   && grep -q 'export GOAMD64=' "$BD" \
+   && grep -q "GOAMD64=v3" "$BD" \
+   && ! grep -q 'amd64v3 是 amd64 包的字节副本' "$BD" \
+   && grep -q 'kernel-variant' "$BD" \
+   && grep -q 'for arch in amd64 amd64v3 arm64' "$BD"; then
+	ok "CI builds real amd64 (GOAMD64=v1) and amd64v3 (GOAMD64=v3) kernels with separate checksums"
+else
+	bad "CI still copies amd64 to amd64v3 or misses the GOAMD64 matrix/build metadata check"
+fi
+
+# 离线 install.sh 必须能在停服务前拦住错架构/不支持 v3 的 CPU，且不依赖 install(1)。
+if grep -q '校验内核二进制与本机 CPU 兼容性' "$ROOT/deploy/install.sh" \
+   && grep -q 'kernel-variant' "$ROOT/deploy/install.sh" \
+   && grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave' "$ROOT/deploy/install.sh" \
+   && grep -q 'if ! ./sing-box version' "$ROOT/deploy/install.sh" \
+   && grep -q '^cp -f ./sing-box /usr/bin/sing-box' "$ROOT/deploy/install.sh" \
+   && ! grep -q '^install -m 0755 ./sing-box' "$ROOT/deploy/install.sh"; then
+	ok "offline install.sh preflights the bundled kernel before stopping the service and works without install(1)"
+else
+	bad "offline install.sh does not preflight amd64v3 compatibility or still calls install(1)"
+fi
+
 # ── CI 用真内核 check 预生成配置样例（借鉴 honk 的 parser-oracle）─────────────
 # 生成器（ucode）与内核 schema 会漂移：store_selected、detour 空 direct、
 # dns_mode 这些坑全是"生成的配置内核不认"。fixtures 覆盖两种最易漂移的形态：

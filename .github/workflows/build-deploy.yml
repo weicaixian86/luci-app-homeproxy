@@ -8,13 +8,16 @@ name: Build & Release All-in-One
 #     需要 24.10 的用户请升级到 25.12 再安装。
 #   - core job（matrix）：clone reF1nd/sing-box @ v1.14.4-reF1nd，打本项目补丁
 #     （仅 003 store_selected；002 clash proxy-providers 已由 reF1nd 1.14.4 官方自带，
-#     不再单独打），Go 交叉编译多架构静态内核（amd64 / arm64；amd64v3 为 amd64 副本）。
+#     不再单独打），Go 交叉编译多架构静态内核（amd64 / amd64v3 / arm64）。
+#     amd64 固定 GOAMD64=v1（兼容所有 x86-64），amd64v3 固定 GOAMD64=v3
+#     （要求 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT/MOVBE/XSAVE），两者分别编译、
+#     分别计算校验值，不再用 amd64 文件改名冒充 v3。
 #     0.4.0 起编入 with_ebpf（支持 Linux 内核 eBPF；reF1nd 源码存在 include/ebpf.go
 #     即自动启用，与官方流水线一致）。armv7 / mipsle 不再构建。
 #   - package job：只发一个 Release，tag 即输入版本号（如 0.4.0），包含：
-#       · 每架构一个一体化 zip（luci 包 + 内核 + install.sh + README）
+#       · 每个内核变体一个一体化 zip（luci 包 + 内核 + install.sh + README）
 #       · 独立 luci-app-homeproxy_<ver>-all.apk
-#       · sing-box-1.14.4-reF1nd-refind_<版本>-linux-{amd64,amd64v3,arm64}-musl.tar.gz
+#       · sing-box-1.14.4-reF1nd_<版本>-linux-{amd64,amd64v3,arm64}-musl.tar.gz（含 UPX 版本）
 #     构建时会把 update_core.sh 的 REFIND_TAG 改写为该 Release 标签，
 #     使「更新内核」按钮从同一个 Release 自动下载打补丁内核。
 #     内核二进制报告的版本为 1.14.4-reF1nd_<发布版本>（如 1.14.4-reF1nd_0.4.0），
@@ -159,7 +162,7 @@ jobs:
           pkg_dir="${{ steps.pkgdir.outputs.dir }}"
           script="$pkg_dir/root/etc/homeproxy/scripts/update_core.sh"
           [ -f "$script" ] || { echo "::error::update_core.sh not found: $script"; exit 1; }
-          for arch in amd64 arm64; do
+          for arch in amd64 amd64v3 arm64; do
             f="sha256-${arch}.txt"
             [ -f "$f" ] || { echo "::error::missing checksum artifact for ${arch} (${f})"; exit 1; }
             digest="$(awk '{print $1}' "$f")"
@@ -169,10 +172,6 @@ jobs:
             fi
             key="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')"
             sed -i "s|^CORE_SHA256_${key}=\".*\"|CORE_SHA256_${key}=\"${digest}\"|" "$script"
-            # amd64v3 是 amd64 包的字节副本，校验值相同
-            if [ "$arch" = "amd64" ]; then
-              sed -i "s|^CORE_SHA256_AMD64V3=\".*\"|CORE_SHA256_AMD64V3=\"${digest}\"|" "$script"
-            fi
 
             upx_f="sha256-${arch}-upx.txt"
             [ -f "$upx_f" ] || { echo "::error::missing UPX checksum artifact for ${arch} (${upx_f})"; exit 1; }
@@ -182,9 +181,6 @@ jobs:
               exit 1
             fi
             sed -i "s|^CORE_SHA256_${key}_UPX=\".*\"|CORE_SHA256_${key}_UPX=\"${upx_digest}\"|" "$script"
-            if [ "$arch" = "amd64" ]; then
-              sed -i "s|^CORE_SHA256_AMD64V3_UPX=\".*\"|CORE_SHA256_AMD64V3_UPX=\"${upx_digest}\"|" "$script"
-            fi
           done
           grep -E '^CORE_SHA256_' "$script"
 
@@ -306,10 +302,17 @@ jobs:
         include:
           - arch: amd64
             goarch: amd64
+            goamd64: v1
+            goarm: ""
+            gomips: ""
+          - arch: amd64v3
+            goarch: amd64
+            goamd64: v3
             goarm: ""
             gomips: ""
           - arch: arm64
             goarch: arm64
+            goamd64: ""
             goarm: ""
             gomips: ""
     env:
@@ -369,6 +372,12 @@ jobs:
           GOMIPS: ${{ matrix.gomips }}
         run: |
           set -e
+          # amd64 固定 v1 基线；amd64v3 固定 v3（AVX2/BMI2/FMA/F16C 等），
+          # arm64 不设置 GOAMD64。两套 x86_64 产物必须来自不同指令集基线。
+          if [ -n "${{ matrix.goamd64 }}" ]; then
+            export GOAMD64="${{ matrix.goamd64 }}"
+            echo "GOAMD64=${GOAMD64}"
+          fi
           # 内核版本串 = <reF1nd 基础版本>_<插件版本>（如 1.14.4-reF1nd_0.4.0）。
           # 后缀用于在 LuCI「核心版本」里区分官方 reF1nd 原版与本仓库打补丁的构建。
           # update_core.sh 的 ensure_core 只比对下划线前的基础版本，因此该后缀
@@ -388,6 +397,20 @@ jobs:
           f="sing-box-${{ matrix.arch }}"
           file "$f"
           ./$f version | head -n1
+          # 不能只信文件名：把 Go 的构建元数据打出来，并断言 amd64 基线确实是
+          # v1、amd64v3 确实是 v3，防止再次出现「复制 amd64 冒充 v3」。
+          go version -m "./$f" | tee /tmp/sing-box-buildinfo.txt
+          if [ "${{ matrix.goamd64 }}" = "v3" ]; then
+            grep -q 'GOAMD64=v3' /tmp/sing-box-buildinfo.txt || {
+              echo "::error::$f was not built with GOAMD64=v3"
+              exit 1
+            }
+          elif [ "${{ matrix.goamd64 }}" = "v1" ]; then
+            if grep -qE 'GOAMD64=v[23]' /tmp/sing-box-buildinfo.txt; then
+              echo "::error::$f baseline unexpectedly uses a higher GOAMD64 level"
+              exit 1
+            fi
+          fi
 
       # 用**真内核**对预生成配置样例跑 check（借鉴 honk 的 parser-oracle 思路）：
       # 生成器（ucode）与内核 schema 之间会漂移 —— store_selected、detour 空
@@ -395,12 +418,17 @@ jobs:
       # 最易漂移的形态：eBPF 全量（providers/组/DoH/cache_file.store_selected）
       # 与能力自检回退后的 redirect_tproxy 兜底。任一 check 失败即拒绝发布。
       # fixtures 的 rule_set 用相对路径 tools/tests/fixtures/ruleset/*.srs
-      # （随仓库分发，runner 上没有 /etc/homeproxy）；只跑 amd64 —— runner 是
-      # x86_64，无法执行 arm64 ELF，而 schema 校验与内核架构无关（同一份 Go 代码）。
+      # （随仓库分发，runner 上没有 /etc/homeproxy）；只跑 x86_64（amd64 与
+      # amd64v3），无法执行 arm64 ELF，而 schema 校验与内核架构无关（同一份
+      # Go 代码）。v3 产物在 runner 支持 AVX2 时也执行一次，验证它不是空壳。
       - name: Check generated config fixtures against real kernel
-        if: matrix.arch == 'amd64'
+        if: matrix.goarch == 'amd64'
         run: |
           set -e
+          if [ "${{ matrix.goamd64 }}" = "v3" ] && ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::warning::runner CPU lacks AVX2; skip executing the amd64v3 kernel"
+            exit 0
+          fi
           f="sing-box-${{ matrix.arch }}"
           fail=0
           for fx in tools/tests/fixtures/*.json; do
@@ -503,7 +531,7 @@ jobs:
           tag="${{ inputs.tag }}"
           version="${tag#v}"; version="${version#V}"
           echo "version=$version"
-          for arch in amd64 arm64; do
+          for arch in amd64 amd64v3 arm64; do
             # 命名与 luci 包（luci-app-homeproxy_<ver>-all.apk）一致：版本号在前、
             # 架构在后，用下划线分隔 —— README 与 deploy/README.md 都按这个名字
             # 写命令，用连字符会让用户照文档下载 404。
@@ -514,12 +542,14 @@ jobs:
             cp -f "artifacts/core-bin-$arch/sing-box-$arch"        "$d/sing-box"
             cp -f deploy/install.sh                                "$d/"
             cp -f deploy/README.md                                 "$d/"
+            # 供 install.sh 在停服务前区分 amd64 与 amd64v3（两者 uname -m 都是 x86_64）
+            printf '%s\n' "$arch" > "$d/kernel-variant"
             chmod 0755 "$d/install.sh" "$d/sing-box"
             ( cd "$d" && zip -r "../$d.zip" . )
             ls -la "$d.zip"
           done
 
-      # tarball 已在 core job 打好包（含 sha256），这里只做收集 + amd64v3 副本，
+      # tarball 已在 core job 打好包（含 sha256），这里只做收集，
       # 不再重新打包：tar/gzip 含 mtime，重打一次 sha256 就和注入的常量对不上。
       - name: Collect core tarballs for runtime auto-update
         run: |
@@ -527,7 +557,7 @@ jobs:
           VER="1.14.4-reF1nd"
           tag="${{ inputs.tag }}"
           version="${tag#v}"; version="${version#V}"
-          for arch in amd64 arm64; do
+          for arch in amd64 amd64v3 arm64; do
             src="artifacts/core-tar-${arch}/sing-box-${VER}_${version}-linux-${arch}-musl.tar.gz"
             [ -f "$src" ] || { echo "::error::missing core tarball: $src"; exit 1; }
             cp -f "$src" "./sing-box-${VER}_${version}-linux-${arch}-musl.tar.gz"
@@ -535,12 +565,9 @@ jobs:
             [ -f "$upx_src" ] || { echo "::error::missing UPX core tarball: $upx_src"; exit 1; }
             cp -f "$upx_src" "./sing-box-${VER}_${version}-linux-${arch}-musl-upx.tar.gz"
           done
-          # amd64v3 候选：字节副本，与 amd64 校验值相同（update_core.sh 优先试 v3 名，失败回退 amd64）
-          cp -f "sing-box-${VER}_${version}-linux-amd64-musl.tar.gz" "sing-box-${VER}_${version}-linux-amd64v3-musl.tar.gz"
-          cp -f "sing-box-${VER}_${version}-linux-amd64-musl-upx.tar.gz" "sing-box-${VER}_${version}-linux-amd64v3-musl-upx.tar.gz"
           # 顺手把校验值汇总成一个文件随 Release 发布，便于手工核对
           : > "sha256sums-${version}.txt"
-          for arch in amd64 arm64; do
+          for arch in amd64 amd64v3 arm64; do
             printf '%s  sing-box-%s_%s-linux-%s-musl.tar.gz\n' \
               "$(awk '{print $1}' "artifacts/core-sha-${arch}/sha256-${arch}.txt")" \
               "$VER" "$version" "$arch" >> "sha256sums-${version}.txt"

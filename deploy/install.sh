@@ -4,14 +4,17 @@
 #   本目录必须包含：
 #     - luci-app-homeproxy_<版本>-all.apk         （本仓库 CI 编译的 all 架构包）
 #       IPK（OpenWrt 24.10 及更早）已不再提供：那些版本内核过低，启用不了 eBPF，请升级到 25.12。
-#     - sing-box                 （打补丁的 reF1nd 内核，版本为 1.14.4-reF1nd_<插件版本>）
+#     - sing-box                 （打补丁的 reF1nd 内核，版本为 1.14.4-reF1nd_<插件版本>；
+#                                 离线包按 CPU 分为 amd64 / amd64v3 / arm64）
 #     - install.sh / README.md   （本脚本与说明）
+#     - kernel-variant           （CI 生成的 amd64 / amd64v3 / arm64 标记，老包可缺省）
 #
 # 用法（在路由器上，本脚本所在目录内执行）：
 #   sh install.sh
 #
-# 它会：停服务 → 安装 luci（自动解决依赖）→ 铺设打补丁内核 → 启用并启动。
-# 反复执行等价于「升级」（先卸旧 luci 保留配置，再装新 luci + 覆盖内核）。
+# 它会：预检内核与本机 CPU 是否兼容 → 停服务 → 安装 luci（自动解决依赖）→
+# 铺设打补丁内核 → 启用并启动。反复执行等价于「升级」（先卸旧 luci 保留配置，
+# 再装新 luci + 覆盖内核）。
 # =============================================================================
 set -e
 
@@ -38,12 +41,64 @@ else
 fi
 echo "==> 包管理器: $PKG"
 
-# ---- 2. 停止 homeproxy 服务 --------------------------------------------------
+# ---- 2. 预检内核二进制（必须早于停服务） ------------------------------------
+# 离线包按 amd64 / amd64v3 / arm64 分开提供；x86_64 的两种包不能只靠 uname -m
+# 区分。先按 kernel-variant 标记和 CPU flags 校验，再试运行内核，能在停服务/覆盖内核之前拦住：
+#   - 选错架构（例如把 arm64 包装到 x86_64）
+#   - 把 amd64v3 装到不支持 x86-64-v3 的老 CPU
+echo "==> [0/5] 校验内核二进制与本机 CPU 兼容性"
+if [ ! -f ./sing-box ]; then
+  echo ":: 错误：当前目录缺少内核文件 ./sing-box"
+  exit 1
+fi
+# 新离线包带 kernel-variant 标记：先用 uname + CPU flags 判断，避免把 v3 内核
+# 放到不支持的 CPU 上（试运行未必立刻触发非法指令，不能只靠它）。
+variant=""
+if [ -f ./kernel-variant ]; then
+  variant="$(cat ./kernel-variant 2>/dev/null || true)"
+fi
+machine="$(uname -m 2>/dev/null || echo unknown)"
+if [ -n "$variant" ]; then
+  case "$variant:$machine" in
+    amd64:x86_64|amd64v3:x86_64|arm64:aarch64|arm64:arm64) ;;
+    *)
+      echo ":: 错误：离线包内核变体（${variant}）与本机架构（${machine}）不匹配。"
+      echo "   请下载对应架构的 homeproxy-deploy zip 后重试。"
+      echo "   已中止：现有服务与内核均未改动。"
+      exit 1
+      ;;
+  esac
+fi
+if [ "$variant" = "amd64v3" ]; then
+  cpuflags="$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null || true)"
+  for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do
+    case " $cpuflags " in
+      *" $flag "*) ;;
+      *)
+        echo ":: 错误：amd64v3 内核需要 x86-64-v3 CPU，但本机缺少指令集标志：${flag}"
+        echo "   请改用 -amd64.zip（兼容所有 x86_64）。"
+        echo "   已中止：现有服务与内核均未改动。"
+        exit 1
+        ;;
+    esac
+  done
+fi
+chmod 0755 ./sing-box 2>/dev/null || true
+if ! ./sing-box version >/dev/null 2>&1; then
+  echo ":: 错误：当前目录的 ./sing-box 无法在本机运行。"
+  echo "   常见原因：离线包架构选错，或 amd64v3 内核用在不支持 x86-64-v3 的 CPU 上。"
+  echo "   x86_64 不确定时请用 -amd64.zip（兼容所有 x86_64）；确认支持 v3 再用 -amd64v3.zip。"
+  echo "   已中止：现有服务与内核均未改动。"
+  exit 1
+fi
+echo "==> 内核可执行：$(./sing-box version 2>/dev/null | head -n1)"
+
+# ---- 3. 停止 homeproxy 服务 --------------------------------------------------
 echo "==> [1/5] 停止 homeproxy 服务"
 /etc/init.d/homeproxy stop 2>/dev/null || true
 sleep 1
 
-# ---- 3. 安装 / 重装 luci-app-homeproxy --------------------------------------
+# ---- 4. 安装 / 重装 luci-app-homeproxy --------------------------------------
 echo "==> [2/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"
 # 只发 .apk（IPK 已随 24.10 一起退场；文件名带版本号）
 case "$PKG" in
@@ -68,16 +123,15 @@ if ! $PKG_INSTALL "$PKG_FILE"; then
   exit 1
 fi
 
-# ---- 4. 部署打补丁的 sing-box 内核 ------------------------------------------
+# ---- 5. 部署打补丁的 sing-box 内核 ------------------------------------------
 echo "==> [3/5] 部署打补丁的 sing-box 内核（版本 1.14.4-reF1nd_<插件版本>）"
-if [ ! -x ./sing-box ]; then
-  echo ":: 错误：当前目录缺少可执行的 ./sing-box"
-  exit 1
-fi
-install -m 0755 ./sing-box /usr/bin/sing-box
+# 不用 install(1)：iStoreOS/部分 OpenWrt 的 BusyBox 没有这个命令（现场报
+# "install: not found"）。cp -f + chmod 在所有目标固件上都可用。
+cp -f ./sing-box /usr/bin/sing-box
+chmod 0755 /usr/bin/sing-box
 chown root:root /usr/bin/sing-box
 
-# ---- 5. 启用并启动，刷新 LuCI 缓存 ------------------------------------------
+# ---- 6. 启用并启动，刷新 LuCI 缓存 ------------------------------------------
 echo "==> [4/5] 启用并启动 homeproxy"
 /etc/init.d/homeproxy enable 2>/dev/null || true
 /etc/init.d/homeproxy start
@@ -100,7 +154,8 @@ grep -A2 proxy_providers /var/run/homeproxy/sing-box-c.json 2>/dev/null \
 echo ""
 echo "提示："
 echo "  1) 面板『更新内核』指向本次发布标签的 Release（如 0.1.01，含补丁内核）："
-echo "     amd64/arm64 点它会从你的仓库拉补丁版，安全（0.4.0 起不再构建 armv7/mipsle）。"
+echo "     amd64/amd64v3/arm64 点它会从你的仓库拉补丁版，自动按 CPU 选择 v3 或基线；"
+echo "     0.4.0 起不再构建 armv7/mipsle。"
 echo "  2) 要升级内核/面板时，重新跑本脚本即可（它会再次覆盖 /usr/bin/sing-box 并重装 luci）。"
 echo "  3) 面板『代理供应商』页应列出每个订阅的节点/用量/到期；"
 echo "     『概览/连接/日志』三个实时页（WebSocket）也应恢复正常。"
