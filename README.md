@@ -57,7 +57,7 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    ```
 3. 首次启动服务时，插件会按架构自动下载并安装 reF1nd sing-box 内核（`1.14.4-reF1nd`，含 clash proxy-providers 与 Linux 内核 eBPF 支持）；也可以在 LuCI 状态页「sing-box 内核管理」中手动点「下载 / 更新内核」。x86_64 会先检测 CPU 是否支持 x86-64-v3：支持则优先下载 `amd64v3`，不支持或下载失败则自动回退 `amd64` 基线内核。
 ### 方式二：下载 ZIP 离线安装（含内核，无需额外下载）
-适合无法联网拉取内核、或希望一次性铺好「面板 + 内核」的路由器。每个内核变体一个 zip，内含 luci 包（`.apk`）、打补丁内核 `sing-box`、`install.sh` 与说明。x86_64 的 `amd64` 与 `amd64v3` 是两个不同的内核，不能混用。
+适合无法联网拉取内核、或希望一次性铺好「面板 + 内核」的路由器。每个内核变体一个 zip，内含 luci 包（`.apk`）、打补丁内核 `sing-box`、`kernel-variant` 变体标记、`install.sh` 与说明。x86_64 的 `amd64` 与 `amd64v3` 是两个不同的内核，不能混用。
 1. 到 Releases 下载对应架构的 zip（按 `uname -m` 选择；`<版本>` 为实际发布号）：
    - `x86_64` 且 CPU 支持 x86-64-v3 → `homeproxy-deploy_<版本>-amd64v3.zip`（性能更好）
    - 其他 `x86_64` → `homeproxy-deploy_<版本>-amd64.zip`（兼容所有 x86_64，不确定就选这个）
@@ -67,11 +67,16 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    ```sh
    ok=1; for f in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do grep -qw "$f" /proc/cpuinfo || ok=0; done; [ "$ok" = 1 ] && echo "支持 amd64v3" || echo "请用 amd64"
    ```
-2. 上传ZIP包到路由器 `/tmp`，安装（homeproxy-deploy_0.4.69-amd64.zip包名自行修改）：
+2. 上传 ZIP 包到路由器 `/tmp`，解压并安装（下面以 `0.4.70`、`amd64` 为例，请改成实际发布号和已选的变体）：
    ```sh
-   cd /tmp && unzip -o homeproxy-deploy_0.4.69-amd64.zip && sh install.sh && rm -f homeproxy-deploy_*.zip install.sh README.md sing-box kernel-variant luci-app-homeproxy_*-all.apk
+   cd /tmp
+   VER=0.4.70      # 改成实际发布号
+   VARIANT=amd64   # 支持 v3 改为 amd64v3；ARM 改为 arm64
+   unzip -o "homeproxy-deploy_${VER}-${VARIANT}.zip"
+   sh install.sh
+   rm -f homeproxy-deploy_*.zip install.sh README.md sing-box kernel-variant luci-app-homeproxy_*-all.apk
    ```
-3. `install.sh` 会先按包内 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核，不匹配时在停服务前退出；通过后自动执行：停服务 → 安装 luci（apk 自动解决依赖，需联网或已配源）→ 铺设 `/usr/bin/sing-box` 内核 → 启动服务 → 刷新 LuCI。升级时重新跑本脚本即可（会再次覆盖内核并重装 luci）。
+3. `install.sh` 会先按包内 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核，不匹配时在停服务前退出；通过后自动执行：停服务 → 安装 luci（apk 自动解决依赖，需联网或已配源）→ 铺设 `/usr/bin/sing-box` 内核 → 启动服务 → 刷新 LuCI。升级时重新跑本脚本即可（会再次覆盖内核并重装 luci）。切换 `amd64` / `amd64v3` 时请重新解压对应的 zip，不要只替换目录里的 `sing-box`。
 > 两种方式下内核版本都钉死为 `1.14.4-reF1nd_<插件版本>`（打过补丁），因此 `ensure_core` 会判定「已是最新」并跳过下载，从而保留补丁。
 ## 二、卸载
 ### OpenWrt 24.10（`opkg`）
