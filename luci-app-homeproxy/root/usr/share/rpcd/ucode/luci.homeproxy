@@ -1487,13 +1487,25 @@ const methods = {
 					return { result: true, started: true };
 				}
 
-				if (system(`/bin/sh ${shellquote(fetcher)} --budget 900${force_flag} --source ${shellquote('LuCI「更新面板」按钮')}`) === 0) {
+				const fetch_rc = system(`/bin/sh ${shellquote(fetcher)} --budget 900${force_flag} --source ${shellquote('LuCI「更新面板」按钮')}`);
+
+				if (fetch_rc === 0) {
 					const installed = stat(`${panel_dir}/index.html`);
 					if (installed && installed.type === 'file') {
 						panelLog(sprintf('下载成功（第 %d 次尝试，本地预下载）', attempt));
 						return { result: true };
 					}
 				}
+
+				/* 75 = 让路（另一个面板下载任务正在跑）。此时**不能**回落到
+				   Clash API：那会让两份下载同时写同一个 panel_dir（脚本自己
+				   刚用锁挡住的就是这件事）。直接回报「已在下载」，让调用方
+				   等那个任务的结果。 */
+				if (fetch_rc === 75) {
+					panelLog(sprintf('另一个面板下载任务正在运行，本次让路（第 %d 次尝试）', attempt));
+					return { result: true, started: true, skipped: true };
+				}
+
 				panelLog(sprintf('本地预下载未成功（第 %d 次尝试），改由 Clash API 下载', attempt));
 			}
 

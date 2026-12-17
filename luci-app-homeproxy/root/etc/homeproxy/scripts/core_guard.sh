@@ -37,6 +37,38 @@ RUN_DIR="${HP_RUN_DIR:-/var/run/homeproxy}"
 LOG_PATH="$RUN_DIR/homeproxy.log"
 CONF="homeproxy"
 
+# ── 单例：同一时刻只允许一个 core_guard ────────────────────────────────
+# start_service 每次启动都会 setsid 派生一个 guard，而 guard 自己失败时会调
+# /etc/init.d/homeproxy restart —— restart = stop + start，于是又派生一个。
+# 真·坏配置下 guard 数量按 2^n 增长（第 1 轮 1 个、重试后 2 个、再各重试 → 4 个…），
+# 而**每个 guard 都有权 init.d stop**：它们互相踩，谁最后醒来谁就把服务停掉，
+# 日志里还会看到同一秒多条「重试 1/2」。这里用 pid 文件做单例：
+# 已有活着的 guard 时，新来的直接退出，让老的那个继续守着。
+GUARD_PID_FILE="$RUN_DIR/core_guard.pid"
+
+guard_is_alive() {
+	local holder
+	holder="$(cat "$GUARD_PID_FILE" 2>/dev/null)"
+	case "$holder" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$holder" = "$$" ] && return 1
+	kill -0 "$holder" 2>/dev/null
+}
+
+if guard_is_alive; then
+	# 另一个 guard 正在守：它的窗口与重试额度都在推进，本进程无事可做。
+	exit 0
+fi
+
+mkdir -p "$RUN_DIR" 2>/dev/null
+printf '%s\n' "$$" > "$GUARD_PID_FILE" 2>/dev/null
+
+guard_cleanup() {
+	# 只删自己写的 pid 文件：退出时若已被别人接管，不能抹掉对方的
+	[ "$(cat "$GUARD_PID_FILE" 2>/dev/null)" = "$$" ] && rm -f "$GUARD_PID_FILE" 2>/dev/null
+	return 0
+}
+trap guard_cleanup EXIT INT TERM
+
 # 首次窗口 + 每次重试后的观察窗口（秒）。合计最长守护约 15*(1+MAX_RETRY)。
 WINDOW=15
 MAX_RETRY=2

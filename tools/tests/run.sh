@@ -4947,6 +4947,48 @@ else
 	bad "a failed rule-set download still triggers a start that hits its own pgrep and stalls everything"
 fi
 
+# 让路兜底：init.d 的 sync_rulesets 看到有 fetch_rulesets.sh 在跑就 return 1
+# （本次启动直接返回，不建 procd 实例），指望下载方 --autostart 拉起服务。
+# 但 cron 的两条路径（update_rulesets.sh）都不带 --autostart，单条模式更是只
+# 落盘不重启 —— 于是「cron 正在下载 → 用户重启/开机 → init.d 让路」会让服务
+# 永久停着，没有任何人再 start。update_rulesets.sh 必须在下载成功后自己兜底。
+URS2="$PKG/root/etc/homeproxy/scripts/update_rulesets.sh"
+if grep -q 'hp_core_running' "$URS2" \
+   && grep -q '让路兜底' "$URS2" \
+   && grep -q '\[ "$rc" = "0" \] && ! hp_core_running' "$URS2" \
+   && grep -q '/etc/init.d/homeproxy start' "$URS2"; then
+	ok "a cron rule-set update starts the service itself when init.d yielded to it and nobody else would"
+else
+	bad "init.d can yield to a cron rule-set download that never starts the service, leaving it stopped forever"
+fi
+
+# core_guard 单例：start_service 每次启动都派生一个 guard，guard 失败又调
+# init.d restart（= stop + start）→ 再派生一个，坏配置下按 2^n 增长，而每个
+# guard 都有权 init.d stop，互相踩。必须有 pid 文件单例。
+CGUARD="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
+if grep -q 'GUARD_PID_FILE' "$CGUARD" \
+   && grep -q 'guard_is_alive' "$CGUARD" \
+   && grep -q 'guard_cleanup' "$CGUARD" \
+   && sed -n '/^if guard_is_alive; then/,/^fi$/p' "$CGUARD" | grep -q 'exit 0'; then
+	ok "core_guard is a singleton, so its own restart retries cannot multiply into 2^n guards"
+else
+	bad "every core_guard retry spawns another guard; they fight and each may stop the service"
+fi
+
+# 面板下载让路必须用专用退出码 75（不能 exit 0）：调用方把 rc=0 当「下载成功」
+# 弹「Successfully updated.」，而真正在下载的那个任务可能随后失败。
+# 三个消费方（前端轮询、rpcd 同步路径、init.d ensure_panel）都必须认得 75，
+# 且都不能因 75 回落到 Clash API（两份同时写 panel_dir）。
+FPANEL="$PKG/root/etc/homeproxy/scripts/fetch_panel.sh"
+if grep -q 'exit 75' "$FPANEL" \
+   && grep -q 'ps.rc === 75' "$PKG/htdocs/luci-static/resources/view/homeproxy/client.js" \
+   && grep -q 'fetch_rc === 75' "$HPUC" \
+   && grep -q 'panel_rc" -eq 75' "$INIT"; then
+	ok "a panel download that yields to another task reports rc=75, and no caller mistakes it for success or refetches"
+else
+	bad "a yielding panel download still reports success, or a caller treats 75 as failure and starts a second download"
+fi
+
 # 三个后台 worker（内核 / 规则集 / 面板）收尾都会回调 init.d start 或 stop，所以
 # 它们必须在入口就把继承来的锁 fd 关掉。只看 init.d 里的 `( … ) &` 不够：
 # `start_core_download_in_background` 是**直接**调 update_core_async.sh --detach

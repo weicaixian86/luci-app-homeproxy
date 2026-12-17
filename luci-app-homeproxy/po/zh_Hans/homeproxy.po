@@ -1952,6 +1952,10 @@ msgstr "本地"
 msgid "Local address"
 msgstr "本地地址"
 
+#: htdocs/luci-static/resources/view/homeproxy/client.js:483
+msgid "Another panel download is already running, please wait."
+msgstr "另一个面板下载任务正在运行，请稍候。"
+
 #: htdocs/luci-static/resources/view/homeproxy/client.js:419
 msgid "Local download failed, asking the core to fetch the panel..."
 msgstr "本地下载失败，改由内核下载面板……"

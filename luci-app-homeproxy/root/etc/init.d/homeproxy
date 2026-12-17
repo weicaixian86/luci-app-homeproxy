@@ -528,12 +528,18 @@ ensure_panel_worker() {
 	if [ -x "$HP_DIR/scripts/fetch_panel.sh" ]; then
 		# --no-stop-service：这里的下载跑在后台，服务可能正在给用户上网。
 		# 为了拉一块面板去停服务（那会把全屋网络掐断几分钟）完全不值得。
-		if /bin/sh "$HP_DIR/scripts/fetch_panel.sh" --budget 900 --no-stop-service \
-			--source "服务启动（内核就绪后，ensure_panel）"; then
-			if [ -f "$panel_dir/index.html" ]; then
-				panel_log "下载成功（本地预下载，未依赖 clash API）"
-				return 0
-			fi
+		/bin/sh "$HP_DIR/scripts/fetch_panel.sh" --budget 900 --no-stop-service \
+			--source "服务启动（内核就绪后，ensure_panel）"
+		panel_rc=$?
+		if [ "$panel_rc" -eq 0 ] && [ -f "$panel_dir/index.html" ]; then
+			panel_log "下载成功（本地预下载，未依赖 clash API）"
+			return 0
+		fi
+		# 75 = 让路（另一个面板下载任务正在跑）。不能回落到 Clash API：
+		# 那会让两份下载同时写同一个 panel_dir，正是脚本用锁挡住的事。
+		if [ "$panel_rc" -eq 75 ]; then
+			panel_log "另一个面板下载任务正在运行，本次让路（不再走 clash API 兜底）。"
+			return 0
 		fi
 		panel_log "本地预下载未成功，改由核心的 /upgrade/ui 下载（需等待内核就绪）。"
 	fi

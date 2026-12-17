@@ -479,10 +479,15 @@ mkdir -p "$work" "$extract" "$stage" 2>/dev/null || { log_msg "下载失败：�
 trap cleanup EXIT INT TERM
 
 # 拿到锁之后再开始下载。抢不到说明另一个进程正在下载同一份面板：它做的
-# 正是本脚本要做的事，直接让路（rc 0，调用方会自行检查 index.html）。
+# 正是本脚本要做的事，本次让路。
+#
+# ⚠️ 让路必须用**专用退出码 75**，不能 exit 0：调用方（rpcd 的
+# clash_api_update_panel / 前端 updateDashboard）把 rc=0 当成「下载成功」，
+# 于是弹「Successfully updated.」——而真正在下载的那个任务可能随后就失败，
+# 面板一个字节都没变。fetch_rulesets.sh 早就用 75 表达同一件事，这里对齐。
 if ! lock_acquire; then
-	log_msg "另一个面板下载任务正在运行，本次跳过。"
-	exit 0
+	log_msg "另一个面板下载任务正在运行，本次让路（rc=75）。"
+	exit 75
 fi
 
 deadline=$(( $(date +%s) + BUDGET ))

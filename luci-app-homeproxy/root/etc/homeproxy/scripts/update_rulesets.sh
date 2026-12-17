@@ -62,6 +62,9 @@ if [ -f "$HP_DIR/scripts/fetch_rulesets.sh" ]; then
 	rc=$?
 	log "规则集定时更新：下载阶段结束（rc=$rc）。"
 else
+	# 下载脚本缺失：无法确认规则集就绪，按「失败」处理，兜底不启动服务
+	# （缺文件的规则集会让内核 FATAL）。
+	rc=1
 	log "规则集定时更新：下载脚本 $HP_DIR/scripts/fetch_rulesets.sh 缺失，跳过（内核将按 remote 方式自行下载）。"
 fi
 
@@ -80,7 +83,6 @@ if [ -n "$RULESET_SECTION" ]; then
 	# 只下载落盘、不重载内核（不断网）：新 .srs 待下次手动「重载服务」（界面
 	# 按钮 force=1 必执行）或重启服务时生效。
 	log "规则集定时更新：已更新 ${RULESET_SECTION}（不重载内核、不断网）；新规则将在下次手动「重载服务」或重启服务时生效。"
-	log "==== 规则集定时更新结束 ===="
 else
 	# cache.db（DNS/选择缓存，含 store_selected 的手动选择）只在全量模式清：
 	# 单条 .srs 更新与它无关——清掉会让 reload 后的内核丢缓存，用户的手动
@@ -89,5 +91,34 @@ else
 	rm -f "$CACHE_PATH"
 	log "规则集定时更新：已清除缓存 $CACHE_PATH，正在重启服务让新规则生效…"
 	/etc/init.d/homeproxy restart
-	log "==== 规则集定时更新结束（restart rc=$?）===="
+	log "规则集定时更新：重启服务结束（rc=$?）。"
 fi
+
+# ── 让路兜底：谁把服务拉起来？ ────────────────────────────────────────────
+# init.d 的 sync_rulesets() 在「本地缺规则集」时会**让路**：看到已有
+# fetch_rulesets.sh 在跑就 return 1（本次启动直接返回，一个 procd 实例都不建），
+# 指望那个下载方下完后 --autostart 把服务拉起来。
+#
+# 但 cron 的两条路径都不带 --autostart（单条模式更是明确只落盘不重启）。
+# 于是这条时序会永久停服：
+#   单条 cron 正在下载 → 用户重启服务 / 设备开机 → init.d 让路返回 1
+#   → cron 那条下完只落盘 → 没有任何人再 start → 服务一直停着。
+#
+# 这里补上兜底：下载成功（rc=0）且服务确实没在跑时，自己拉起一次。
+# 下载失败不启动——缺文件的规则集会让内核 FATAL（与 fetch_rulesets.sh 的
+# 「有失败项不 autostart」同一判断）。
+hp_core_running() {
+	if command -v pgrep >/dev/null 2>&1; then
+		pgrep -f '[s]ing-box run' >/dev/null 2>&1
+	else
+		ps w 2>/dev/null | grep -q '[s]ing-box run'
+	fi
+}
+
+if [ "$rc" = "0" ] && ! hp_core_running; then
+	log "让路兜底：规则集已就绪但服务未运行（可能是启动时让路给本次下载），执行 /etc/init.d/homeproxy start …"
+	/etc/init.d/homeproxy start >>"$LOG_FILE" 2>&1
+	log "让路兜底：启动结束（rc=$?）。"
+fi
+
+log "==== 规则集定时更新结束 ===="

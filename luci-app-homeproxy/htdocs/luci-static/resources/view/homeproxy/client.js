@@ -477,6 +477,14 @@ function updateDashboard() {
 				return;
 			}
 
+			/* 75 = 让路（另一个面板下载任务正在跑），不是失败：
+			   真正在下载的那个任务会自己装好面板，这里既不能报失败、也不能
+			   再去触发一次 Clash API 下载（那会两份同时写 panel_dir）。 */
+			if (ps.rc === 75) {
+				ui.addNotification(null, E('p', _('Another panel download is already running, please wait.')), 'info');
+				return;
+			}
+
 			ui.addNotification(null, E('p', _('Local download failed, asking the core to fetch the panel...')), 'warning');
 			return toClashApi();
 		}).catch(() => toClashApi());
