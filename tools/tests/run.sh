@@ -4980,6 +4980,7 @@ fi
 # 三个消费方（前端轮询、rpcd 同步路径、init.d ensure_panel）都必须认得 75，
 # 且都不能因 75 回落到 Clash API（两份同时写 panel_dir）。
 FPANEL="$PKG/root/etc/homeproxy/scripts/fetch_panel.sh"
+UC="$PKG/root/etc/homeproxy/scripts/update_core.sh"
 if grep -q 'exit 75' "$FPANEL" \
    && grep -q 'ps.rc === 75' "$PKG/htdocs/luci-static/resources/view/homeproxy/client.js" \
    && grep -q 'fetch_rc === 75' "$HPUC" \
@@ -4987,6 +4988,57 @@ if grep -q 'exit 75' "$FPANEL" \
 	ok "a panel download that yields to another task reports rc=75, and no caller mistakes it for success or refetches"
 else
 	bad "a yielding panel download still reports success, or a caller treats 75 as failure and starts a second download"
+fi
+
+# D) 单条规则集定时更新必须看下载结果：旧版不看 rc 就写「已更新 X」，
+#    失败（网络不通 / URL 404）时日志照样宣布成功，只能靠文件 mtime 猜。
+if grep -q '规则集定时更新：已更新 ${RULESET_SECTION}' "$URS2" \
+   && sed -n '/规则集定时更新：已更新/,+3p' "$URS2" | grep -q '更新失败' \
+   && sed -n '/^if \[ -n "\$RULESET_SECTION" \]; then$/,/^else$/p' "$URS2" | grep -q '\[ "\$rc" = "0" \]'; then
+	ok "a single rule-set cron update reports failure instead of claiming success when the download failed"
+else
+	bad "a failed single rule-set update still logs '已更新', so success cannot be told from failure"
+fi
+
+# E) 全量规则集更新失败时不能清缓存 + restart：清缓存会抹掉 store_selected
+#    手动选择；那次 restart 又会走 start_service → 规则集缺失 → 转后台 return 1，
+#    等于把本来在跑的服务停掉，而下载刚刚失败、后台多半也补不上。
+if sed -n '/^else$/,/^fi$/p' "$URS2" | grep -q '\[ "\$rc" != "0" \]' \
+   && sed -n '/下载阶段失败/,+2p' "$URS2" | grep -q '不清缓存、不重启服务'; then
+	ok "a failed full rule-set update neither clears cache.db nor restarts the service"
+else
+	bad "a failed full rule-set update still clears the cache and restarts, which can leave the service stopped"
+fi
+
+# F) 没走过 CI 的包（REFIND_TAG 仍是内核源码 tag）拼出的资产名必然 404。
+#    必须明确拒绝并说明原因，而不是让用户对着「返回码 22 / HTTP 404」猜网络。
+if grep -q '^ci_metadata_injected()' "$UC" \
+   && sed -n '/^fetch_core_asset()/,/^}/p' "$UC" | grep -q 'ci_metadata_injected' \
+   && sed -n '/^fetch_core_asset()/,/^}/p' "$UC" | grep -q '未注入发布标签'; then
+	ok "a package built without CI metadata refuses the core download with a clear reason instead of 404ing"
+else
+	bad "a non-CI package still builds an impossible asset name and only reports generic 404s"
+fi
+
+# G) ensure 让路时持锁者不一定带 --start-after（面板按钮走 update，不带）。
+#    那种情况下内核装好了却没人 start，服务一直停着 —— 必须自己兜底。
+if sed -n '/^\t\tensure)$/,/^\t\t\t;;/p' "$UC" | grep -q '让路兜底' \
+   && sed -n '/^\t\tensure)$/,/^\t\t\t;;/p' "$UC" | grep -q 'core_ready && core_variant_matches && ! service_running'; then
+	ok "a yielding core ensure starts the service itself when the lock holder will not"
+else
+	bad "ensure yields to an update that never starts the service, leaving it stopped"
+fi
+
+# H) 面板下载与内核下载各自会 stop 服务走真直连，两边的 other_start_running()
+#    只看 init.d start、互相看不见 → 交叉打断（两边各 start 一次，后者重启前者）。
+#    两边都必须先看一眼对方在不在跑。
+if sed -n '/^panel_download_running()/,/^}/p' "$UC" | grep -q 'etch_panel' \
+   && sed -n '/^core_direct_retry()/,/^}/p' "$UC" | grep -q 'panel_download_running' \
+   && sed -n '/^core_download_running()/,/^}/p' "$FPANEL" | grep -q 'pdate_core' \
+   && sed -n '/^stop_service_for_direct()/,/^}/p' "$FPANEL" | grep -q 'core_download_running'; then
+	ok "the panel and core downloaders see each other before stopping the service, so neither cuts the other off"
+else
+	bad "panel and core downloads stop the service blindly and can abort each other's transfer"
 fi
 
 # 三个后台 worker（内核 / 规则集 / 面板）收尾都会回调 init.d start 或 stop，所以

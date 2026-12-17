@@ -89,6 +89,21 @@ if [ "$(printf '%s' "$REFIND_ASSET_TAG" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$R
 	CORE_TARGET_VERSION="${REFIND_VERSION}_${REFIND_ASSET_TAG}"
 fi
 
+# CI 是否把发布标签注入了（决定「在线下载内核」能不能用）。
+#
+# 仓库里的 REFIND_TAG 默认是内核源码 tag（v1.14.4-reF1nd），CI 打包时用
+# sed 改写成本次插件发布标签（如 0.4.71）。两者去掉前导 v 后相同 ⇒ 没走过 CI，
+# 此时 REFIND_ASSET_TAG 等于内核版本，拼出的资产名会变成
+#   sing-box-1.14.4-reF1nd_1.14.4-reF1nd-linux-amd64-musl.tar.gz
+# —— Release 里没有这个文件，**必然 404**。
+#
+# 旧版对这种情况毫无提示：日志里只有一堆「下载失败（返回码 22，HTTP 404）」，
+# 用户会以为是自己网络或镜像坏了，实际是包本身没注入元数据。现在明确拒绝，
+# 并说清原因（离线包不受影响：install.sh 直接铺内核，不走这条下载路径）。
+ci_metadata_injected() {
+	[ "$(printf '%s' "$REFIND_ASSET_TAG" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$REFIND_VERSION" | tr 'A-Z' 'a-z')" ]
+}
+
 # ---------- 内置完整性校验（发版时由 CI 注入） ----------
 # 每个发布版本的内核压缩包 SHA256，由 .github/workflows/build-deploy.yml 在
 # 编译完内核后 sed 写入下面这些变量（键为架构名，amd64 与 amd64v3 各一份）。之所以用「内置常量」而不是
@@ -898,6 +913,24 @@ other_start_running() {
 	return 1
 }
 
+# 面板下载脚本是否正在跑。
+#
+# core_direct_retry() 会临时 stop 服务来走真直连，而 fetch_panel.sh 的
+# 「直连轮」做的是同一件事（也是 stop → 下载 → start）。两边各自的
+# other_start_running() 只看 init.d start，**互相看不见对方**，于是：
+#   面板刚 stop 掉服务走直连 → 内核下载这一轮失败也去 stop（已停，无害）
+#   → 但两边随后各 start 一次，第二次 start 会把第一次刚拉起的实例重启掉，
+#   面板下载因此被掐断，日志里是「下载进度突然停在 x%」。
+# 这里让内核侧先看一眼面板侧：它在跑就跳过「停服务」，用当前状态直接试，
+# 宁可这一轮直连不纯，也不去打断对方。
+panel_download_running() {
+	if command -v pgrep >/dev/null 2>&1; then
+		pgrep -f '[f]etch_panel\.sh' >/dev/null 2>&1
+	else
+		ps w 2>/dev/null | grep -q '[f]etch_panel\.sh'
+	fi
+}
+
 core_direct_retry() {
 	local url="$1" out="$2"
 
@@ -910,7 +943,12 @@ core_direct_retry() {
 	# 都没试，设备在「无内核」状态卡了 12 分钟（41 次重试全部只打了 github
 	# 直连，全部 rc7），只能人工 SSH 传内核。内核缺失正是最需要镜像的时刻，
 	# 此时应当**不停服务、直接进镜像轮**。
-	if service_running; then
+	if panel_download_running; then
+		# 面板下载正在跑：它自己会 stop/start 服务走真直连。这里再 stop 一次
+		# 会把它的直连轮掐断（随后两次 start 互相重启实例）。宁可这一轮直连
+		# 不纯，也不打断对方 —— 面板下不下来比内核慢一点更影响用户。
+		log_download "面板下载任务正在运行，本轮跳过「临时停服务」（避免打断它），直接走镜像轮。"
+	elif service_running; then
 		log_download "全部源都不可用，疑似当前代理节点已失效。临时停止 homeproxy 改用直连再试一轮（下载结束后自动恢复服务）"
 		/etc/init.d/homeproxy stop >/dev/null 2>&1
 		CORE_DIRECT_RETRY_STOPPED=1
@@ -961,6 +999,15 @@ fetch_core_asset() {
 
 	DOWNLOAD_ATTEMPTS=""
 	DOWNLOAD_ATTEMPTS_PROXIED=""
+
+	# 包没走过 CI（REFIND_TAG 还是内核源码 tag）：拼出的资产名必然 404。
+	# 直接拒绝并说清原因，不要让用户对着「返回码 22 / HTTP 404」猜网络。
+	if ! ci_metadata_injected; then
+		log_download "拒绝下载：本包未注入发布标签（REFIND_TAG=${REFIND_TAG} 仍是内核源码 tag），拼出的资产名在 Release 里不存在。"
+		log_download "原因：该包不是本仓库 CI 构建的（本地 make、或手工替换过脚本）。离线包不受影响；要在线下载内核请使用 Releases 里的官方包。"
+		return 1
+	fi
+
 	asset_url="https://github.com/${REFIND_REPO}/releases/download/${REFIND_TAG}/${asset}"
 	log_download "开始下载 reF1nd 内核：${asset}"
 
@@ -1299,6 +1346,21 @@ main() {
 			# 让路即可（rc 0，不把并发当成失败写进日志）。
 			if ! lock_acquire; then
 				log_download "另一个内核任务正在运行，ensure 让路退出。"
+				# 让路的前提是「对方会把服务拉起来」。但持锁者不一定带
+				# --start-after：面板「更新内核」按钮走的是 update（rpcd 直接
+				# --detach，不带 --start-after），cron/手动 update 也不带。
+				# 那种情况下内核装好了、却没有人 start —— 服务一直停着。
+				# 这里补一次兜底：稍等后复查内核是否就绪且服务确实没在跑，
+				# 是则自己 start（后台派生，不阻塞调用方）。
+				(
+					exec 1000>&- 2>/dev/null
+					sleep 20
+					if core_ready && core_variant_matches && ! service_running; then
+						log_download "让路兜底：内核已就绪但服务未运行（持锁者未负责启动），执行 init.d start。"
+						/etc/init.d/homeproxy start >/dev/null 2>&1 \
+							|| log_download "让路兜底：启动失败，请到「服务状态」页手动启动。"
+					fi
+				) >/dev/null 2>&1 &
 				exit 0
 			fi
 			trap 'lock_release' EXIT INT TERM

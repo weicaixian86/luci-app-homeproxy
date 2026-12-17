@@ -420,6 +420,21 @@ service_running() {
 	fi
 }
 
+# 内核下载脚本是否正在跑。
+#
+# 本脚本的「直连轮」会 stop 服务，而 update_core.sh 的 core_direct_retry()
+# 做的是同一件事。两边的 other_start_running() 只看 init.d start，互相看不见，
+# 于是会交叉打断：一边刚 stop 走直连、另一边也 stop，然后两边各 start 一次，
+# 第二次 start 把第一次刚拉起的实例重启掉，正在下的那份就断了。
+# 这里先看内核侧：它在跑就不 stop 服务，直接用当前状态试镜像。
+core_download_running() {
+	if command -v pgrep >/dev/null 2>&1; then
+		pgrep -f '[u]pdate_core\.sh' >/dev/null 2>&1
+	else
+		ps w 2>/dev/null | grep -q '[u]pdate_core\.sh'
+	fi
+}
+
 stop_service_for_direct() {
 	[ -n "$panel_stopped" ] && return 1
 
@@ -427,6 +442,13 @@ stop_service_for_direct() {
 	# 代价和收益完全不成比例。直接放弃这一轮，日志留痕。
 	if [ "$NO_STOP_SERVICE" = "1" ]; then
 		log_msg "跳过「临时停服务走直连」：本次是后台下载，不停正在运行的服务（面板不影响上网；失败可稍后在面板设置里手动更新）。"
+		return 1
+	fi
+
+	# 内核下载正在跑：它自己也会 stop/start。这里再停一次会把它的直连轮
+	# 掐断，随后两次 start 互相重启实例。让内核那边先跑完。
+	if core_download_running; then
+		log_msg "内核下载任务正在运行，本轮跳过「临时停服务」（避免打断它），直接走镜像轮。"
 		return 1
 	fi
 

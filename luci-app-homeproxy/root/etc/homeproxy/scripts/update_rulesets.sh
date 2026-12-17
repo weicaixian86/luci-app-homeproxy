@@ -82,16 +82,34 @@ CACHE_PATH="$(uci -q get homeproxy.cache.path)"
 if [ -n "$RULESET_SECTION" ]; then
 	# 只下载落盘、不重载内核（不断网）：新 .srs 待下次手动「重载服务」（界面
 	# 按钮 force=1 必执行）或重启服务时生效。
-	log "规则集定时更新：已更新 ${RULESET_SECTION}（不重载内核、不断网）；新规则将在下次手动「重载服务」或重启服务时生效。"
+	#
+	# ⚠️ 必须先看 rc：旧版不看结果就写「已更新」，于是下载失败（网络不通、
+	# URL 404）时日志照样宣布成功，事后只能靠文件 mtime 猜到底更新了没有。
+	if [ "$rc" = "0" ]; then
+		log "规则集定时更新：已更新 ${RULESET_SECTION}（不重载内核、不断网）；新规则将在下次手动「重载服务」或重启服务时生效。"
+	else
+		log "规则集定时更新：${RULESET_SECTION} 更新失败（rc=${rc}），本地副本保持不变；详见 $LOG_FILE。"
+	fi
 else
 	# cache.db（DNS/选择缓存，含 store_selected 的手动选择）只在全量模式清：
 	# 单条 .srs 更新与它无关——清掉会让 reload 后的内核丢缓存，用户的手动
 	# 选择（store_selected）也随之被抹（237/238 现场：每周 13 条错峰更新会
 	# 逐一抹掉「全球手动」的手动节点）。
-	rm -f "$CACHE_PATH"
-	log "规则集定时更新：已清除缓存 $CACHE_PATH，正在重启服务让新规则生效…"
-	/etc/init.d/homeproxy restart
-	log "规则集定时更新：重启服务结束（rc=$?）。"
+	#
+	# ⚠️ 只有下载**成功**才清缓存并重启：
+	#   · 失败时清缓存毫无意义（新规则集没下来），还会把用户的 store_selected
+	#     手动选择一起抹掉；
+	#   · 更糟的是那次 restart 会走 start_service → 发现规则集缺失 → 转后台
+	#     并 return 1，等于把本来在跑的服务**停掉**，而下载又刚刚失败、后台
+	#     任务多半也补不上，服务就一直停着。
+	if [ "$rc" != "0" ]; then
+		log "规则集定时更新：下载阶段失败（rc=${rc}），本次不清缓存、不重启服务（避免停掉正在运行的服务）。修好网络后可在「规则集」页点「立即更新」重试。"
+	else
+		rm -f "$CACHE_PATH"
+		log "规则集定时更新：已清除缓存 $CACHE_PATH，正在重启服务让新规则生效…"
+		/etc/init.d/homeproxy restart
+		log "规则集定时更新：重启服务结束（rc=$?）。"
+	fi
 fi
 
 # ── 让路兜底：谁把服务拉起来？ ────────────────────────────────────────────
