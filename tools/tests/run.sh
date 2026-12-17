@@ -5026,6 +5026,42 @@ else
 	bad "update_core.sh has no --source"
 fi
 
+# 离线包装好内核之后，正在跑的「内核缺失→后台下载」不能再白跑：
+#  1) install.sh 停服务时先杀掉 /var/run/homeproxy/core_update.pid 指的任务并清状态文件；
+#  2) update_core() 候选循环里每轮先复查 core_ready && core_variant_matches，就绪即 return 0。
+if grep -q 'core_update.pid' "$ROOT/deploy/install.sh" \
+   && sed -n '/^curl.*download\|core_update\.pid/,/^fi$/p' "$ROOT/deploy/install.sh" | grep -q 'kill'; then
+	ok "install.sh stops a leftover core download task before deploying the offline core"
+else
+	bad "install.sh leaves a previously started background core download running after the offline core is installed"
+fi
+
+if sed -n '/^update_core()/,/^}/p' "$UC" | grep -q 'core_ready && core_variant_matches' \
+   && sed -n '/^update_core()/,/^}/p' "$UC" | grep -q 'was_ready'; then
+	ok "update_core re-checks core_ready during the candidate loop and stops once the core is ready"
+else
+	bad "update_core keeps downloading even after the core becomes ready (offline install raced it)"
+fi
+
+# 「就绪即停」只对「开始时还没就绪」的下载生效：面板「更新内核」按钮是强制重下，
+# 内核已就绪也必须照下，否则按钮点了没反应。
+if sed -n '/^update_core()/,/^}/p' "$UC" | grep -q '\[ "$was_ready" = "0" \] && core_ready'; then
+	ok "the ready-bailout in update_core still lets the manual 'update core' button force a re-download"
+else
+	bad "the ready-bailout would make the manual core-update button a no-op when the core is already current"
+fi
+
+# 一次 curl 可能跑几十分钟，只在候选轮次之间复查来不及：进度轮询里也必须能中断，
+# 并且用返回码 3 把「没必要下了」和「下载失败」区分开，别再去试下一个候选。
+if sed -n '/^download_file()/,/^}/p' "$UC" | grep -q 'CORE_BAILOUT' \
+   && sed -n '/^download_file()/,/^}/p' "$UC" | grep -q 'return 3' \
+   && sed -n '/^fetch_core_asset()/,/^}/p' "$UC" | grep -q 'return 3' \
+   && sed -n '/^download_and_install_impl()/,/^}/p' "$UC" | grep -q 'return 3'; then
+	ok "an in-flight core download is aborted mid-transfer once the offline install supplies the core"
+else
+	bad "the core download keeps running for minutes after the offline install already supplied the core"
+fi
+
 if grep -q 'LuCI「更新内核」按钮' "$PKG/root/etc/homeproxy/scripts/update_core_async.sh"; then
 	ok "the LuCI core-update button names itself in the log"
 else

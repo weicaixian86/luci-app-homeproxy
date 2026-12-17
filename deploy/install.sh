@@ -99,6 +99,30 @@ echo "==> [1/5] 停止 homeproxy 服务"
 /etc/init.d/homeproxy stop 2>/dev/null || true
 sleep 1
 
+# 先停掉可能正在跑的「内核缺失→后台下载」任务：如果本离线包装上前已经 start 过服务
+# （内核缺失），init.d 会把 update_core_async.sh 派到后台去下 26-34 MB。
+# 离线包马上就会铺上 86.9 MB 的内核，这个下载已无意义；不停掉它会继续试镜像、
+# 写日志，下载成功还会把刚铺的内核覆盖回旧版本（extract_and_install）。
+# pid 来自 /var/run/homeproxy/core_update.pid（update_core_async.sh 自己写的 $$）。
+if [ -f /var/run/homeproxy/core_update.pid ]; then
+  _hp_pid="$(cat /var/run/homeproxy/core_update.pid 2>/dev/null | tr -dc '0-9')"
+  if [ -n "$_hp_pid" ] && kill -0 "$_hp_pid" 2>/dev/null; then
+    echo "  发现残留的在线内核下载任务（pid ${_hp_pid}），先停掉它"
+    kill "$_hp_pid" 2>/dev/null || true
+    # update_core.sh 是它的子进程（同一进程组）；连同子进程一起清
+    for _hp_c in $(pgrep -f 'update_core\.sh update' 2>/dev/null); do
+      [ "$_hp_c" = "$_hp_pid" ] || kill "$_hp_c" 2>/dev/null || true
+    done
+    sleep 1
+    kill -9 "$_hp_pid" 2>/dev/null || true
+    for _hp_c in $(pgrep -f 'update_core\.sh update' 2>/dev/null); do
+      kill -9 "$_hp_c" 2>/dev/null || true
+    done
+  fi
+  rm -f /var/run/homeproxy/core_update.pid /var/run/homeproxy/core_update.rc \
+        /var/run/homeproxy/core_update.out 2>/dev/null || true
+fi
+
 # ---- 4. 安装 / 重装 luci-app-homeproxy --------------------------------------
 echo "==> [2/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"
 # 只发 .apk（IPK 已随 24.10 一起退场；文件名带版本号）

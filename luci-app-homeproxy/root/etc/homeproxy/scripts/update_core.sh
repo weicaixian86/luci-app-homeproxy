@@ -49,6 +49,20 @@ CACHE_DIR="/tmp/homeproxy-core-dl"
 DOWNLOAD_ATTEMPTS=""
 DOWNLOAD_ATTEMPTS_PROXIED=""
 
+# 「下载途中内核被别的途径补好就停手」的开关与信号。
+#
+# 场景：内核缺失时 init.d 会把下载转后台，用户随后又跑离线包 install.sh 把
+# 86.9MB 的 sing-box 铺好。此时继续下 26–34MB 纯属白耗流量，而且下载成功后
+# 的 extract_and_install 会把刚铺好的内核覆盖回 Release 里的旧内容。
+#
+# CORE_BAILOUT=1 只由 update_core() 在「开始时内核还没就绪」时置位：面板
+# 「更新内核」按钮是用户明确要求强制重下，内核已就绪也必须照下，不能被它挡掉。
+# CORE_READY_ABORT=1 是 download_file() 真的中途放弃时留下的信号，让上层
+# （fetch_core_asset → download_and_install → update_core）把它当成
+# 「已经没必要下载」而不是「下载失败」，从而不去尝试下一个候选。
+CORE_BAILOUT=0
+CORE_READY_ABORT=0
+
 # Pinned reF1nd release. Only the leading 'v' differs between the git tag and
 # the download path; the version string itself is reused verbatim.
 #
@@ -475,6 +489,15 @@ download_file() {
 	fi
 
 	for candidate in $(candidate_urls "$url" "$mirror"); do
+		# 每换一个源之前复查：内核若已在下载途中被补好（离线包铺上了），
+		# 立刻收手，别再换镜像重试。只对「开始时没就绪」的下载生效。
+		# 返回 3 而不是 0/1：上层据此区分「没必要下了」与「下载失败」，
+		# 既不会去试下一个候选，也不会把这次记成失败。
+		if [ "$CORE_BAILOUT" = "1" ] && core_ready && core_variant_matches; then
+			CORE_READY_ABORT=1
+			log_download "检测到内核已就绪（$(installed_core_version)），停止下载"
+			return 3
+		fi
 		candidate_mode="${candidate%%|*}"
 		actual_url="${candidate#*|}"
 		via_proxy=""
@@ -527,6 +550,16 @@ download_file() {
 					[ -f "$out" ] && cur="$(wc -c < "$out" 2>/dev/null | tr -d ' ')"
 					[ -z "$cur" ] && cur=0
 					now=$(date +%s)
+					# 下载途中内核被补好（离线包铺上了）就掐掉这次 curl：
+					# 一次传输可能跑几十分钟，只在候选轮次之间检查来不及。
+					if [ "$CORE_BAILOUT" = "1" ] && core_ready && core_variant_matches; then
+						kill "$pid" 2>/dev/null
+						wait "$pid" 2>/dev/null
+						rm -f "$out" "$codefile"
+						CORE_READY_ABORT=1
+						log_download "检测到内核已就绪（$(installed_core_version)），停止下载"
+						return 3
+					fi
 					if [ "$total" -gt 0 ]; then
 						pct=$(( cur * 100 / total ))
 						if [ "$pct" -ge "$((last_pct + 5))" ] || [ "$pct" -ge 100 ] || [ "$((now - last_time))" -ge 10 ]; then
@@ -919,8 +952,9 @@ core_direct_restore() {
 }
 
 # 下载单个发布资产到缓存并校验。普通内核与 UPX 压缩内核共用这一条路径。
+# 返回 3 = 下载途中发现内核已就绪、主动放弃（不是失败），上层不应再试候选。
 fetch_core_asset() {
-	local asset="$1" asset_url detail
+	local asset="$1" asset_url detail rc
 
 	setup_cache_dir
 	clear_cache
@@ -930,9 +964,20 @@ fetch_core_asset() {
 	asset_url="https://github.com/${REFIND_REPO}/releases/download/${REFIND_TAG}/${asset}"
 	log_download "开始下载 reF1nd 内核：${asset}"
 
-	if ! download_file "$asset_url" "${CACHE_DIR}/${asset}" asset auto; then
+	download_file "$asset_url" "${CACHE_DIR}/${asset}" asset auto
+	rc=$?
+	if [ "$rc" -eq 3 ]; then
+		rm -f "${CACHE_DIR}/${asset}"
+		return 3
+	fi
+	if [ "$rc" -ne 0 ]; then
 		core_direct_retry "$asset_url" "${CACHE_DIR}/${asset}"
 		core_direct_restore
+		# 直连重试那一轮也可能在内核被补好后主动收手。
+		if [ "$CORE_READY_ABORT" = "1" ]; then
+			rm -f "${CACHE_DIR}/${asset}"
+			return 3
+		fi
 	fi
 
 	if [ ! -s "${CACHE_DIR}/${asset}" ]; then
@@ -977,7 +1022,15 @@ download_and_install_impl() {
 		selected="$asset"
 	fi
 
-	fetch_core_asset "$selected" || return 1
+	fetch_core_asset "$selected"
+	rc=$?
+	if [ "$rc" -eq 3 ]; then
+		# 下载途中内核已被补好（离线包铺上了）：不是失败，也别装缓存里的东西。
+		return 3
+	fi
+	if [ "$rc" -ne 0 ]; then
+		return 1
+	fi
 
 	extract_and_install "${CACHE_DIR}/${selected}"
 	rc=$?
@@ -1030,7 +1083,7 @@ core_ready() {
 }
 
 ensure_core() {
-	local arch candidates asset cur_ver cur_base
+	local arch candidates asset cur_ver cur_base rc
 
 	sync_time
 	arch="$(detect_arch_name)"
@@ -1062,8 +1115,17 @@ ensure_core() {
 		log_download "内核版本已是最新，但压缩形态为 $(core_installed_variant)，设置要求 $(core_variant_wanted)，开始切换"
 	fi
 
+	# 能走到这里说明内核还没就绪，允许在下载途中发现「已被补好」时收手
+	# （典型：后台 ensure 正在下，用户同时跑离线包 install.sh 铺好了内核）。
+	CORE_BAILOUT=1
 	for asset in $candidates; do
-		if download_and_install "$arch" "$asset"; then
+		download_and_install "$arch" "$asset"
+		rc=$?
+		if [ "$rc" -eq 3 ]; then
+			# 途中内核已就绪：当作成功，不再试下一个候选。
+			return 0
+		fi
+		if [ "$rc" -eq 0 ]; then
 			return 0
 		fi
 		log_download "候选内核 ${asset} 下载/安装失败，尝试下一个候选（若存在）"
@@ -1096,8 +1158,13 @@ ensure_core() {
 
 # Force a re-download regardless of the installed version.
 update_core() {
-	local arch candidates asset
+	local arch candidates asset was_ready=0 rc
 	sync_time
+	# 本次是否「一开始内核就已就绪」。面板「更新内核」按钮走的就是本函数，
+	# 那是用户明确要求强制重下 —— 下面的「就绪即停」复查不能把它挡掉。
+	if core_ready && core_variant_matches; then
+		was_ready=1
+	fi
 	arch="$(detect_arch_name)"
 	if [ "$arch" = "unsupported" ]; then
 		log_download "当前架构暂不支持，reF1nd 尚未提供该架构二进制"
@@ -1109,13 +1176,41 @@ update_core() {
 		echo "no_asset"
 		return 1
 	fi
+	# 只有「开始时还没就绪」的下载才允许提前收手。CORE_BAILOUT 传给
+	# download_file()，让它在传输途中（每次进度轮询、每个镜像切换前）复查。
+	if [ "$was_ready" = "0" ]; then
+		CORE_BAILOUT=1
+	fi
 	for asset in $candidates; do
-		if download_and_install "$arch" "$asset"; then
+		# 只有「开始时还没就绪」的下载才允许提前收手：内核可能在下载途中被
+		# 别的途径补上了（最典型：先 start 触发了后台下载，随后跑离线包
+		# install.sh 把 86.9MB 的 sing-box 铺好）。继续下只会白耗流量，下载
+		# 成功后的 extract_and_install 还会把刚铺的内核覆盖回旧版本。
+		if [ "$was_ready" = "0" ] && core_ready && core_variant_matches; then
+			log_download "检测到内核已就绪（$(installed_core_version)），停止下载"
+			echo "ok"
+			return 0
+		fi
+		download_and_install "$arch" "$asset"
+		rc=$?
+		if [ "$rc" -eq 3 ]; then
+			# 下载途中内核已被补好：当作成功收手，不再试下一个候选。
+			echo "ok"
+			return 0
+		fi
+		if [ "$rc" -eq 0 ]; then
 			echo "ok"
 			return 0
 		fi
 		log_download "候选内核 ${asset} 下载/安装失败，尝试下一个候选（若存在）"
 	done
+
+	# 候选都失败后内核可能已被离线包补好（上面只在每轮开头查）。
+	if [ "$was_ready" = "0" ] && core_ready && core_variant_matches; then
+		log_download "检测到内核已就绪（$(installed_core_version)），停止下载"
+		echo "ok"
+		return 0
+	fi
 
 	# Same manual-archive fallback as ensure_core(), so the UI button can also
 	# recover when no mirror is reachable.
