@@ -69,8 +69,9 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    ```
 2. 上传 ZIP 包到路由器 `/tmp`，SSH 登录路由器后执行：
    ```sh
-   d=/tmp/hp-install; z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); rm -rf "$d" && mkdir "$d" && unzip -qo "$z" -d "$d" && sh "$d/install.sh" && rm -rf "$d" "$z"
+   apk add unzip && d=/tmp/hp-install; z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); rm -rf "$d" && mkdir "$d" && unzip -qo "$z" -d "$d" && sh "$d/install.sh" && rm -rf "$d" "$z"
    ```
+   多数 OpenWrt 固件的 busybox 不带 `unzip` applet，上面的命令会先用 `apk` 装 `unzip`（需能联网或已配源）；装不了就直接用 `apk add unzip` 后再执行解压安装部分。
 ## 二、卸载
 ### OpenWrt 24.10（`opkg`）
 ```sh
