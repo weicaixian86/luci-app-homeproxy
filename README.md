@@ -63,20 +63,14 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    - 其他 `x86_64` → `homeproxy-deploy_<版本>-amd64.zip`（兼容所有 x86_64，不确定就选这个）
    - `aarch64` → `homeproxy-deploy_<版本>-arm64.zip`
 
-   检查 x86_64 是否支持 v3（Linux 把 LZCNT 显示为 `abm`，全部命中才用 v3）：
+   检查 x86_64 CPU是否支持 v3：
    ```sh
    ok=1; for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || ok=0; done; [ "$ok" = 1 ] && echo "支持 amd64v3" || echo "请用 amd64"
    ```
-2. 上传 ZIP 包到路由器 `/tmp`，解压并安装（下面以 `0.4.70`、`amd64` 为例，请改成实际发布号和已选的变体）：
+2. 上传 ZIP 包到路由器 `/tmp`，SSH 登录路由器后执行（homeproxy-deploy_0.4.71-amd64v3.zip请自行替换）：
    ```sh
-   cd /tmp
-   VER=0.4.70      # 改成实际发布号
-   VARIANT=amd64   # 支持 v3 改为 amd64v3；ARM 改为 arm64
-   unzip -o "homeproxy-deploy_${VER}-${VARIANT}.zip"
-   sh install.sh
-   rm -f homeproxy-deploy_*.zip install.sh README.md sing-box kernel-variant luci-app-homeproxy_*-all.apk
+   d=/tmp/hp-install; rm -rf "$d" && mkdir "$d" && unzip -qo /tmp/homeproxy-deploy_0.4.71-amd64v3.zip -d "$d" && sh "$d/install.sh" && rm -rf "$d" /tmp/homeproxy-deploy_0.4.71-amd64v3.zip
    ```
-3. `install.sh` 会先按包内 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核，不匹配时在停服务前退出；通过后自动执行：停服务 → 安装 luci（apk 自动解决依赖，需联网或已配源）→ 铺设 `/usr/bin/sing-box` 内核 → 启动服务 → 刷新 LuCI。升级时重新跑本脚本即可（会再次覆盖内核并重装 luci）。切换 `amd64` / `amd64v3` 时请重新解压对应的 zip，不要只替换目录里的 `sing-box`。
 > 两种方式下内核版本都钉死为 `1.14.4-reF1nd_<插件版本>`（打过补丁），因此 `ensure_core` 会判定「已是最新」并跳过下载，从而保留补丁。
 ## 二、卸载
 ### OpenWrt 24.10（`opkg`）

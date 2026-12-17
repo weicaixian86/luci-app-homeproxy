@@ -35,16 +35,20 @@
 
 ---
 
-## 二、安装（传到路由器 tmp，一条命令装好）
+## 二、安装（传到路由器 tmp，SSH 登录后一条命令装好）
 
 ```bash
 # 在本机把 zip 传到路由器
-scp homeproxy-deploy_0.1.01-amd64.zip root@路由器IP:/tmp/
-
-# SSH 进路由器，一条复合命令：解压 + 执行安装（zip 内文件直接铺在当前目录）
-ssh root@路由器IP
-cd /tmp && unzip -o homeproxy-deploy_0.1.01-amd64.zip && sh install.sh
+scp homeproxy-deploy_0.4.71-amd64v3.zip root@路由器IP:/tmp/
 ```
+
+SSH 登录路由器后执行：
+
+```sh
+d=/tmp/hp-install; rm -rf "$d" && mkdir "$d" && unzip -qo /tmp/homeproxy-deploy_0.4.71-amd64v3.zip -d "$d" && sh "$d/install.sh" && rm -rf "$d" /tmp/homeproxy-deploy_0.4.71-amd64v3.zip
+```
+
+把示例中的 `0.4.71`、`amd64v3` 换成实际发布号和已选变体；安装失败时会停在 `&&` 处并保留临时目录和 ZIP，成功后才清理。不要用 `homeproxy-deploy_*.zip` 通配，多个变体混在一起会装错。
 
 `install.sh` 会先按 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核；不匹配时在停服务前退出。通过后自动：
 停服务 → 用 apk 安装 luci（自动解决依赖，需联网或已配源）→
