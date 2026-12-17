@@ -2826,16 +2826,22 @@ else
 	bad "CI still copies amd64 to amd64v3 or misses the GOAMD64 matrix/build metadata check"
 fi
 
-# 离线 install.sh 必须能在停服务前拦住错架构/不支持 v3 的 CPU，且不依赖 install(1)。
+# 离线 install.sh 与在线 update_core.sh 必须用 Linux 的 abm 标志检测 LZCNT，
+# 且能在停服务前拦住错架构/不支持 v3 的 CPU，不依赖 install(1)。
 if grep -q '校验内核二进制与本机 CPU 兼容性' "$ROOT/deploy/install.sh" \
    && grep -q 'kernel-variant' "$ROOT/deploy/install.sh" \
-   && grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave' "$ROOT/deploy/install.sh" \
+   && grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave' "$ROOT/deploy/install.sh" \
+   && grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave' "$ROOT/luci-app-homeproxy/root/etc/homeproxy/scripts/update_core.sh" \
+   && grep -q 'for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave' "$ROOT/README.md" \
+   && ! grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave' "$ROOT/deploy/install.sh" \
+   && ! grep -q 'for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave' "$ROOT/luci-app-homeproxy/root/etc/homeproxy/scripts/update_core.sh" \
+   && ! grep -q 'for f in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave' "$ROOT/README.md" \
    && grep -q 'if ! ./sing-box version' "$ROOT/deploy/install.sh" \
    && grep -q '^cp -f ./sing-box /usr/bin/sing-box' "$ROOT/deploy/install.sh" \
    && ! grep -q '^install -m 0755 ./sing-box' "$ROOT/deploy/install.sh"; then
-	ok "offline install.sh preflights the bundled kernel before stopping the service and works without install(1)"
+	ok "online/offline v3 detection uses Linux abm (LZCNT); offline install.sh preflights before stopping the service and works without install(1)"
 else
-	bad "offline install.sh does not preflight amd64v3 compatibility or still calls install(1)"
+	bad "v3 detection still checks lzcnt or offline install.sh lacks preflight/uses install(1)"
 fi
 
 # ── CI 用真内核 check 预生成配置样例（借鉴 honk 的 parser-oracle）─────────────

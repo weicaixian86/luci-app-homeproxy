@@ -71,7 +71,8 @@ if [ -n "$variant" ]; then
 fi
 if [ "$variant" = "amd64v3" ]; then
   cpuflags="$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null || true)"
-  for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do
+  # Linux 把 LZCNT 暴露为 abm，而不是 lzcnt。
+  for flag in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do
     case " $cpuflags " in
       *" $flag "*) ;;
       *)

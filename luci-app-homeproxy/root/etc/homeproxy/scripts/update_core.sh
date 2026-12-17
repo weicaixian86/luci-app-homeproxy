@@ -313,6 +313,8 @@ detect_arch_name() {
 
 # Detect x86-64-v3. Go's GOAMD64=v3 requires all of:
 # AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE.
+# Linux exposes LZCNT as the "abm" flag in /proc/cpuinfo, not "lzcnt";
+# checking "lzcnt" misclassifies Intel Tiger Lake and other v3 CPUs.
 # reF1nd/本仓库 ships a dedicated amd64v3 build for this micro-architecture
 # level; preferring it on capable CPUs yields better performance, while the
 # baseline amd64 build remains as a fallback. Each flag is checked
@@ -321,7 +323,7 @@ cpu_supports_x86_64_v3() {
 	local f flag
 	f="$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null)"
 	[ -n "$f" ] || return 1
-	for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do
+	for flag in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do
 		case " $f " in *" $flag "*) ;; *) return 1 ;; esac
 	done
 	return 0

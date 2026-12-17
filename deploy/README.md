@@ -30,7 +30,7 @@
 
 > 说明：luci 包是架构无关的（all），每个 zip 只是内核二进制不同。
 > `amd64` 是 `GOAMD64=v1` 基线内核，兼容所有 x86_64；`amd64v3` 是
-> `GOAMD64=v3` 内核，要求 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT/MOVBE/XSAVE。
+> `GOAMD64=v3` 内核，要求 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT（Linux 标记为 `abm`）/MOVBE/XSAVE。
 > 一个版本 = 一个 Release 标签（如 `0.1.01`），所有产物都在里面。
 
 ---
@@ -63,7 +63,7 @@ cd /tmp && unzip -o homeproxy-deploy_0.1.01-amd64.zip && sh install.sh
 > 0.4.0 起不再构建 `armv7` / `mipsle` 内核（reF1nd 1.14.4 与自建构建均只发 amd64/amd64v3/arm64）。其余架构请用旧版本安装包或自行编译。
 
 `amd64` 与 `amd64v3` 使用同一份 `uname -m`（`x86_64`），区别在 CPU 指令集能力：
-`amd64v3` 需要 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT/MOVBE/XSAVE，老 CPU 会在运行内核时
+`amd64v3` 需要 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT（Linux 标记为 `abm`）/MOVBE/XSAVE，老 CPU 会在运行内核时
 触发非法指令。不确定时请选 `amd64`。`install.sh` 会在停服务前试运行内核并拦截
 不匹配的包；选错后换正确 zip 重来即可，已安装的服务/内核不会被破坏。
 

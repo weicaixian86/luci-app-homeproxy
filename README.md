@@ -63,9 +63,9 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    - 其他 `x86_64` → `homeproxy-deploy_<版本>-amd64.zip`（兼容所有 x86_64，不确定就选这个）
    - `aarch64` → `homeproxy-deploy_<版本>-arm64.zip`
 
-   检查 x86_64 是否支持 v3（全部命中才用 v3）：
+   检查 x86_64 是否支持 v3（Linux 把 LZCNT 显示为 `abm`，全部命中才用 v3）：
    ```sh
-   ok=1; for f in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave; do grep -qw "$f" /proc/cpuinfo || ok=0; done; [ "$ok" = 1 ] && echo "支持 amd64v3" || echo "请用 amd64"
+   ok=1; for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || ok=0; done; [ "$ok" = 1 ] && echo "支持 amd64v3" || echo "请用 amd64"
    ```
 2. 上传 ZIP 包到路由器 `/tmp`，解压并安装（下面以 `0.4.70`、`amd64` 为例，请改成实际发布号和已选的变体）：
    ```sh
