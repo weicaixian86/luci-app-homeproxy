@@ -71,7 +71,6 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    ```sh
    d=/tmp/hp-install; rm -rf "$d" && mkdir "$d" && unzip -qo /tmp/homeproxy-deploy_0.4.71-amd64v3.zip -d "$d" && sh "$d/install.sh" && rm -rf "$d" /tmp/homeproxy-deploy_0.4.71-amd64v3.zip
    ```
-> 两种方式下内核版本都钉死为 `1.14.4-reF1nd_<插件版本>`（打过补丁），因此 `ensure_core` 会判定「已是最新」并跳过下载，从而保留补丁。
 ## 二、卸载
 ### OpenWrt 24.10（`opkg`）
 ```sh
