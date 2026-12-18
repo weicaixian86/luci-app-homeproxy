@@ -276,9 +276,18 @@ chain dstnat {
 	{% if (control_info.listen_interfaces): %}
 	meta iifname {{ array_to_nftarr(control_info.listen_interfaces) }}
 	{%- endif /* listen_interfaces */ %}
-	{# 订阅抓取「只走直连」的 curl 以 GID 豁免（见 homeproxy.uc 的 suWrap）：
-	   它的 DNS 查询不该被劫持进 sing-box（dns.final 可能 detour=默认代理，
-	   代理又恰好是死的 → 直连更新也会解不出域名）。见 SUBSCRIPTION_FETCH_GID。 #}
+	{# 订阅抓取「只走直连」的 curl 以 GID 豁免（见 homeproxy.uc 的 suWrap /
+	   SUBSCRIPTION_FETCH_GID）：它发往**外部** DNS 服务器的查询不该被劫持进
+	   sing-box（dns.final 可能 detour=默认代理，代理死时解析不出来）。
+
+	   ⚠️ 别把这条规则的作用想大（2026-12-18 233 实测）：
+	   它只覆盖**经过 prerouting** 的包。路由器本机 curl/nslookup 读
+	   /etc/resolv.conf 得到 127.0.0.1:53，走 loopback，**根本不进这条链** ——
+	   所以「直连更新能不能解析域名」不靠它，靠 homeproxy.uc 里
+	   resolveDomainForCurl() + curl --resolve（先自己解析出 IP，跳过系统 DNS）。
+	   实测：gid 9911 + 系统 DNS 仍然 http=000；gid 9911 + --resolve 才 200。
+	   保留本条是为了让「本机发往外部 DNS 的查询」这类确实过 prerouting 的场景
+	   也被放行，语义与 passwall 的 PSW_DIRECT 一致。 #}
 	meta skgid {{ SUBSCRIPTION_FETCH_GID }} counter return comment "!{{ cfgname }}: dns hijack bypass (subscription fetch)"
 	meta nfproto { ipv4, ipv6 } udp dport 53 counter redirect to :{{ dns_port }} comment "!{{ cfgname }}: DNS hijack"
 {% endif /* dns_hijacked */ %}

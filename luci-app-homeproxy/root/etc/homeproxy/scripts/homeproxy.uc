@@ -27,12 +27,25 @@ const CMD_BINARY_SCAN = 4096;
 export const SUBSCRIPTION_FETCH_UID = 65534;
 
 /* 订阅抓取「只走直连」时运行的 GID（与 passwall 的 DIRECT_GID 取值一致）。
-   nft 的 dns hijack（udp dport 53 redirect to :5333）把**所有** 53 端口流量
-   都送进 sing-box 的 DNS —— 连 uid 65534 的直连 curl 也不豁免（nft 的
-   redirect 不知道 eBPF 的 exclude_uid）。于是直连 curl 解析域名的这一步
-   仍撞 dns.final（detour=默认代理）→ 死循环。
-   修法（学 passwall）：以 GID 豁免 —— 在 nft 的 dns hijack 规则之前加
-   `meta skgid <此 GID> counter return`，让这条 gid 的 DNS 查询直接放行。 */
+   nft 的 dns hijack（udp dport 53 redirect to :5333）把**所有经过 prerouting
+   的** 53 端口流量都送进 sing-box 的 DNS，连 uid 65534 的直连 curl 也不豁免
+   （nft 的 redirect 不认识 eBPF 的 exclude_uid）。
+   配套：firewall_post.ut 在 hijack 规则之前插
+   `meta skgid <此 GID> counter return`，让这条 gid 的包直接放行。
+
+   ⚠️ 2026-12-18 233 实测澄清（很重要，别把它的作用想大了）：
+   **这个 GID 豁免并不能救「路由器本机解析域名」**。
+   本机 curl/nslookup 读 /etc/resolv.conf 得到的是 127.0.0.1:53，包走 loopback，
+   **根本不经过 prerouting 链**，所以 skgid 那条规则永远不会命中；dnsmasq 照旧
+   把它转给 sing-box 5333 → dns.final（detour=默认代理）→ 代理死则解析失败。
+   实测三组对照（同一订阅地址）：
+     root        + 系统 DNS  → http=000（失败）
+     gid 9911    + 系统 DNS  → http=000（**仍然失败**，证明本豁免不覆盖本机解析）
+     gid 9911    + --resolve → http=200, 5112 字节（成功）
+   真正让直连可用的机制是 **resolveDomainForCurl() + curl --resolve**（先自己
+   用直连 DNS 解析出 IP，再让 curl 完全跳过系统 DNS），见 httpFetch 的直连分支。
+   保留 GID 豁免是为了覆盖「本机发往外部 DNS 的查询」这类确实经过 prerouting
+   的场景，以及在别处（如 ACL/转发路径）复用时语义一致。 */
 export const SUBSCRIPTION_FETCH_GID = 9911;
 /* Global variables end */
 
@@ -52,12 +65,16 @@ export function shellQuote(s) {
 
    ⚠️ 2026-12-18：233 上**根本没有 su**（busybox 被裁剪掉 su applet，也没有
    setpriv/chpst）。旧实现 `if (!su) return cmd;` 于是静默退化成**以 root 跑**
-   —— 既不在 eBPF 的 exclude_uid 里（被劫持进代理），也没有 GID 豁免 →
-   「直连更新」实际变成了走代理，而代理是死的 → 订阅更新失败。
+   —— 不在 eBPF 的 exclude_uid 里（被 cgroup_shared_socket_assign 劫持进代理
+   出站），「直连更新」实际变成了走代理，而代理是死的 → 订阅更新失败。
    修法（学 passwall 的 DIRECT_GID 思路）：改用 **`start-stop-daemon -c`**
    （busybox 的 start-stop-daemon 支持 `-c USER[:GRP]`，能真正 setgid/setuid）。
-   两个都设：`-c nobody:<GID>` → uid 65534（eBPF exclude_uid 命中）+ gid 9911
-   （nft `meta skgid ... return` 豁免 dns hijack）。
+   两个身份一起设：`-c nobody:<GID>` → uid 65534（命中 eBPF exclude_uid）+
+   gid 9911（命中 nft `meta skgid ... return`）。
+   注意两者各管一段、**都不负责本机域名解析**：uid 管「TCP 流量不被 eBPF 劫持」，
+   gid 管「经过 prerouting 的包不被 nft dns hijack 改写」。本机 curl 解析域名
+   走的是 loopback + 系统 resolv.conf，两者都覆盖不到 —— 那一段由 httpFetch 的
+   `--resolve` 解决（见 resolveDomainForCurl 与 SUBSCRIPTION_FETCH_GID 处的实测）。
    `-n <唯一名>` 是必需的：不给它 start-stop-daemon 会按可执行文件名去查
    「有没有同名进程在跑」，实测报 `/bin/sh is already running` 直接放弃。
    最后仍写 `-x /bin/sh -- -c <cmd>`（与 su 那条等价，cmd 里不能带空格拆分）。 */
@@ -218,11 +235,22 @@ function urlHostPort(url) {
 };
 
 /* 用直连 DNS 解析域名 → 返回 IPv4/IPv6 列表。用于直连抓取时给 curl 的
-   `--resolve` 参数：**绕开系统 DNS**（dnsmasq → sing-box 5333 → dns.final，
-   那条链可能在 dns.final 的 detour=默认代理处死掉）。
-   参考 passwall 的 resolve_domain()：busybox nslookup + gid 豁免 DNS。
-   这里 nslookup 本身也在直连 gid（由 suWrap 包住整个 httpFetch 的 sh 命令），
-   所以 nslookup 的 DNS 查询同样不被 nft 的 dns hijack 劫持。 */
+   `--resolve` 参数。
+
+   ⚠️ 这是「直连更新」能否工作的**决定性一环**（2026-12-18 233 实测）。
+   为什么光有 uid/gid 豁免不够：本机 curl 读 /etc/resolv.conf 拿到 127.0.0.1:53，
+   查询走 loopback、**不经过 nft 的 prerouting**，所以 skgid 豁免命中不了；
+   dnsmasq 照旧转发给 sing-box 5333 → dns.final（detour=默认代理）→ 代理死时
+   必然解析失败。同一订阅地址的三组对照：
+     root        + 系统 DNS  → http=000
+     gid 9911    + 系统 DNS  → http=000（豁免覆盖不到本机解析）
+     gid 9911    + --resolve → http=200, 5112 字节
+   所以这里显式指定一个**直连 DNS 服务器**跑 nslookup（不读 resolv.conf），
+   拿到 IP 后交给 curl 的 --resolve，curl 就完全不碰系统 DNS 了。
+
+   参考 passwall 的 resolve_domain()（busybox nslookup + DIRECT_GID）。
+   这里 nslookup 也在直连身份下执行（由 suWrap 包住整个 httpFetch 的 sh 命令），
+   保证它发往外部 DNS 的包不被 nft dns hijack 改写。 */
 function resolveDomainForCurl(host) {
 	/* 默认直连 DNS：与 passwall 一致用 223.5.5.5；如果 uci 里配了就用配置值。 */
 	let dns = '223.5.5.5';
@@ -305,19 +333,27 @@ function httpFetch(url, ua, timeout, proxy) {
 				'--max-time', sprintf('%d', timeout),
 				'-D', '/proc/self/fd/2', url);
 
-		/* 直连：以 SUBSCRIPTION_FETCH_UID 运行 curl（该 UID 被 eBPF exclude_uid
-		   排除 → 真正直连）。
+		/* 直连：以 SUBSCRIPTION_FETCH_UID/GID 运行 curl（uid 被 eBPF exclude_uid
+		   排除、gid 被 nft skgid 豁免 → 真正直连，TCP 层不会被劫持进代理出站）。
 		   ⚠️ 不能沿用 `-D /proc/self/fd/2`：那是 root 用 mkstemp 建的 fd，nobody
 		   打不开（`curl: Failed to open /proc/self/fd/2`）。改为：nobody 把响应头
 		   写到自己可写的 /tmp 临时文件（用 shell 的 $$ 生成唯一名），成功后外层
 		   `cat` 到 stderr —— wGETResponse 仍从 output.stderr 取 headers，结构不变。
 		   失败（403/网络错）时 curl 的 stderr 也原样带出，供诊断。
 
-		   ⚠️ 2026-12-18 233 现场再补一层：**直连的 DNS 也得绕开**。
-		   系统 resolv.conf → dnsmasq → sing-box 5333 → dns.final（可能是
-		   detour=默认代理）—— 代理是死的时这一串解析出不来，直连更新照样失败。
-		   学 passwall：先自己用直连 DNS（nslookup，gid 已豁免）解析出 IP，
-		   再给 curl 加 `--resolve host:port:ip`，curl 就不查系统 DNS 了。 */
+		   ⚠️ 2026-12-18 233 现场：**直连的 DNS 必须单独绕开，光靠 uid/gid 不够**。
+		   本机 curl 读 /etc/resolv.conf → 127.0.0.1:53，查询走 loopback、不经过
+		   nft 的 prerouting，所以 skgid 豁免命中不到它；dnsmasq 照旧转发给
+		   sing-box 5333 → dns.final（detour 可能是「默认代理」）—— 代理一死，
+		   直连更新照样解析不出域名。三组实测（同一订阅地址）：
+		     root     + 系统 DNS  → http=000
+		     gid 9911 + 系统 DNS  → http=000（豁免覆盖不到本机解析）
+		     gid 9911 + --resolve → http=200, 5112 字节
+		   做法（学 passwall 的 curl_direct）：先自己用直连 DNS 跑 nslookup
+		   解析出 IP（resolveDomainForCurl，不读 resolv.conf），再给 curl 加
+		   `--resolve host:port:ip` —— curl 就完全不查系统 DNS 了。
+		   决定性验证：把 /etc/resolv.conf 改成黑洞 127.0.0.2 后仍能 200、
+		   5112 字节，证明这条路径确实没碰系统 DNS。 */
 		const hp = urlHostPort(url);
 		if (hp) {
 			const ips = resolveDomainForCurl(hp.host);
@@ -330,7 +366,9 @@ function httpFetch(url, ua, timeout, proxy) {
 
 				return executeCommand('/bin/sh', '-c', suWrap(body_opt_r));
 			}
-			/* 解析不出来：退回原路径（让 curl 自己查系统 DNS，行为与之前一致）。 */
+			/* 解析不出来（直连 DNS 也不通）：退回原路径，让 curl 自己查系统 DNS。
+			   行为与修复前一致，不阻断更新 —— 此时日志里的 curl 报错会显示
+			   `Could not resolve`，据此可判断是 DNS 侧的问题。 */
 		}
 
 		const body_opt = sprintf(
