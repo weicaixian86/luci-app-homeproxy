@@ -88,6 +88,56 @@ fi
 
 mkdir -p "$RUN_DIR" 2>/dev/null || exit 1
 
+# ── 互斥：同一时刻只允许一个订阅更新进程 ──────────────────────────────────
+# 2026-12-18 233 现场：内核连续启动失败 → init.d 反复 start → 每次 start 都
+# （BOOT_MARK 还没落）再派一次 `--boot` 订阅更新。实测 12:23:38 / 12:23:55 /
+# 12:24:12 三个进程同时在跑：
+#   · 每个都记得自己刚试成功的 UA（Chrome / mihomo / Clash 互写同一
+#     `ua_<hash>` 记忆项），UA 记忆被来回踩成 sing-box → 下一轮拿到的
+#     空壳 JSON → 「no valid node found」；
+#   · 三份进度互相覆盖 $OUT_FILE / $RC_FILE，界面上的结果不可信。
+# 用 POSIX mkdir 原子锁（BusyBox 有 mkdir 但没有 flock），与 fetch_panel.sh
+# 的 lock_acquire/lock_release 同一套写法：
+#   · 拿到锁 → 正常跑；
+#   · 拿不到（持锁进程还活着）→ 让路，exit 75；
+#   · 锁目录残留但 pid 已死（上次被 kill -9）→ 视为陈旧锁，清掉重试。
+# 让路必须用专用退出码 75，不能 exit 0：subscription_update_progress 把
+# rc===0 当「更新成功」，界面上就弹「成功」了 —— 而真正在跑的那份可能随后
+# 失败（fetch_panel.sh 早就用 75 表达同一件事，这里对齐）。
+LOCK_DIR="${RUN_DIR}/subscription_update.lock"
+LOCK_HELD=0
+
+lock_acquire() {
+	local holder=""
+	if mkdir "$LOCK_DIR" 2>/dev/null; then
+		printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null
+		LOCK_HELD=1
+		return 0
+	fi
+	holder="$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -dc '0-9')"
+	if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+		return 1
+	fi
+	# 有锁目录但持有者已不在：陈旧锁，清掉重来
+	rm -rf "$LOCK_DIR" 2>/dev/null
+	mkdir "$LOCK_DIR" 2>/dev/null || return 1
+	printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null
+	LOCK_HELD=1
+	return 0
+}
+
+lock_release() {
+	# 只删自己持有的锁：没拿到锁就退出时绝不能把别人的锁清掉
+	[ "$LOCK_HELD" = "1" ] || return 0
+	rm -rf "$LOCK_DIR" 2>/dev/null
+	LOCK_HELD=0
+	return 0
+}
+
+if ! lock_acquire; then
+	exit 75
+fi
+
 # 上一次运行的退出码绝不能当成本次结果：先前跑失败的 rc 会让第一次轮询
 # 直接报「失败」，而这次其实刚起步。
 rm -f "$RC_FILE" "$OUT_FILE" 2>/dev/null
@@ -96,6 +146,7 @@ echo $$ > "$PID_FILE"
 
 cleanup() {
 	rm -f "$PID_FILE" 2>/dev/null
+	lock_release
 }
 trap cleanup EXIT
 

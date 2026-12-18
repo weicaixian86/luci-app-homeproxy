@@ -6385,6 +6385,54 @@ else
 	bad "stale ua_<hash> entries are never cleaned up"
 fi
 
+# ── sing-box 空壳配置（outbounds 只有 selector / urltest / direct）不能算节点 ──
+# 2026-12-18 233 现场：机场对 sing-box UA 返回的 JSON outbounds 只有 3 条
+# （节点选择=selector、自动选择=urltest、direct），一条真节点都没有。
+# detect_subscription_format 以前按 length(outbounds)=3 判 ok=true →
+# 「默认 0 个 → flag=singbox 后 3 个 → 采用后者」→ Node types: none →
+# no valid node found → 「订阅更新失败」。修：只数真实代理类型（与
+# parse_sing_box_outbound 的 case 列表一致）。
+if grep -q 'function is_real_outbound_type' "$USUB" \
+   && grep -q 'is_real_outbound_type(ob.type)' "$USUB" \
+   && grep -q 'real_nodes' "$USUB"; then
+	ok "sing-box outbounds are counted by real node types only (selector/urltest/direct are not nodes)"
+else
+	bad "detect_subscription_format still counts length(outbounds): an empty-shell sing-box JSON (selector/urltest/direct) passes as 3 nodes"
+fi
+
+# same filter for parse_subscription_nodes — choose_subscription_body compares its
+# length (the 3 policy entries would otherwise outnumber the real nodes)
+if sed -n '/^function parse_subscription_nodes/,/^}/p' "$USUB" | grep -q 'is_real_outbound_type'; then
+	ok "parse_subscription_nodes filters out non-node sing-box outbounds too"
+else
+	bad "parse_subscription_nodes returns raw outbounds: choose_subscription_body would treat selector/urltest/direct as nodes"
+fi
+
+# ── 订阅更新必须互斥：并发跑会互相踩 UA 记忆 ──────────────────────────────
+# 2026-12-18 233 现场：内核连续启动失败 → init.d 反复 start → 每次 start
+# （BOOT_MARK 还没落）再派一次 --boot 订阅更新。三个进程同时跑，各记各的
+# 成功 UA（Chrome / mihomo / Clash 互写同一个 ua_<hash>），UA 记忆被来回
+# 踩到 sing-box → 拿空壳 JSON → 「no valid node found」。
+# 用 mkdir 原子锁（与 fetch_panel.sh 同一套）；让路用专用退出码 75
+#（不能 exit 0 —— subscription_update_progress 把 rc===0 当成功）。
+ASUB="$PKG/root/etc/homeproxy/scripts/update_subscriptions_async.sh"
+if grep -q 'subscription_update.lock' "$ASUB" \
+   && grep -q 'lock_acquire' "$ASUB" \
+   && grep -q 'exit 75' "$ASUB"; then
+	ok "subscription update takes a mkdir lock and yields (exit 75) instead of running concurrently"
+else
+	bad "subscription update has no mutex: concurrent runs overwrite each other's UA memory"
+fi
+
+# unchanged branch: uci.set (subinfo + UA memory) must be committed before return.
+# 2026-12-18 233 现场：日志写 switched UA to mihomo，uci get 仍是 sing-box —
+# 那段 return true 前没有 uci.commit
+if sed -n '/全部 %d 个订阅正文均未变化/,/return true;/p' "$USUB" | grep -q 'uci.commit'; then
+	ok "the all-unchanged branch commits uci before returning (UA memory / subinfo survive)"
+else
+	bad "the all-unchanged branch sets uci without committing: UA switches and subinfo updates are lost"
+fi
+
 # 「有底色就必须有字色」：给元素设了不透明背景却不设 color 时，文字颜色会
 # 继承 LuCI 主题，而主题的文字色与我们的 --hp-surface 不保证配对 —— 深色主题下
 # 就是「深底 + 深字」，正文读不出来。2026-12-18 233 现场：日志页只有带独立

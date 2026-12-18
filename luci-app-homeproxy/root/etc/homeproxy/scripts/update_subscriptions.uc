@@ -2139,6 +2139,26 @@ function try_base64_decode(input) {
 	return null;
 }
 
+/*
+ * 这个 sing-box outbound type 是不是「一条真节点」？
+ *
+ * 必须与 parse_sing_box_outbound 的 case 列表保持一致 —— 那边 switch 走
+ * default 会 return null，也就是这些 type 根本不会被当成节点计数。
+ * selector / urltest / direct / block 这类是 sing-box 的策略条目，不是节点。
+ * 2026-12-18 233 现场：机场对 sing-box UA 返回空壳 JSON（3 条 outbounds：
+ * 节点选择=selector、自动选择=urltest、direct），旧代码按 length(outbounds)=3
+ * 判 ok=true → 「flag=singbox 后 3 个 → 采用后者」→ 最后 0 节点 → 报
+ * 「no valid node found」。
+ */
+function is_real_outbound_type(t) {
+	if (type(t) !== 'string')
+		return false;
+
+	return t in [ 'anytls', 'vmess', 'vless', 'trojan', 'shadowsocks',
+		'shadowtls', 'hysteria', 'hysteria2', 'tuic', 'socks', 'http',
+		'ssh', 'wireguard' ];
+}
+
 function detect_subscription_format(body) {
 	const empty = { format: 'empty', ok: false, nodes: 0 };
 
@@ -2201,20 +2221,33 @@ function detect_subscription_format(body) {
 					   `type`（+ 扁平字段）。前者内核解析不了，误判成可用会
 					   把垃圾正文写进 provider 种子、内核启动即 FATAL。
 					   判据：outbounds 里至少有一条带 `type` 才算 sing-box；
-					   全是 `protocol` 则明确判为不支持的 v2ray 配置。 */
-					let typed = 0, protocolled = 0;
+					   全是 `protocol` 则明确判为不支持的 v2ray 配置。
+
+					   ⚠️ 数节点时**只数真节点类型**，不能数 outbounds 的数组长度：
+					   sing-box 格式里还有 selector / urltest / direct / block 这类
+					   不是节点的条目（parse_sing_box_outbound 对它们返回 null）。
+					   2026-12-18 233 现场：机场对 sing-box UA 返回的是空壳 JSON —
+					   outbounds 只有 3 条（节点选择=selector、自动选择=urltest、
+					   direct），一条真节点都没有。以前这里量 length(outbounds)=3
+					   就判 ok=true，于是「默认格式解析出 0 个 → flag=singbox 后 3 个
+					   → 采用后者」，最后 Node types: none → 剥 0 个 → 报
+					   「no valid node found」。 */
+					let typed = 0, protocolled = 0, real_nodes = 0;
 
 					for (let ob in parsed.outbounds) {
 						if (type(ob) !== 'object')
 							continue;
-						if (length(ob.type))
+						if (length(ob.type)) {
 							typed++;
+							if (is_real_outbound_type(ob.type) && length(ob.server))
+								real_nodes++;
+						}
 						if (length(ob.protocol))
 							protocolled++;
 					}
 
 					if (typed > 0)
-						return { format: 'sing-box', nodes: length(parsed.outbounds) };
+						return { format: 'sing-box', nodes: real_nodes };
 
 					if (protocolled > 0)
 						return { format: 'v2ray-config', nodes: 0, unusable: true };
@@ -2417,7 +2450,10 @@ function parse_subscription_nodes(body) {
 			nodes = parsed.proxies;
 			map(nodes, (_, i) => nodes[i].nodetype = 'mihomo');
 		} else if (type(parsed?.outbounds) === 'array') {
-			nodes = parsed.outbounds;
+			/* 只留真节点条目（selector / urltest / direct / block 等策略条目不是节点）。
+			   choose_subscription_body 拿本函数的 length 当「节点数」比较，
+			   不过滤会把空壳 JSON 的 3 条策略条目误当 3 个节点（2026-12-18 233 现场）。 */
+			nodes = filter(parsed.outbounds, (ob) => type(ob) === 'object' && is_real_outbound_type(ob.type));
 			map(nodes, (_, i) => nodes[i].nodetype = 'sing-box');
 		} else if (type(parsed) === 'array') {
 			nodes = parsed;
@@ -3020,6 +3056,12 @@ function main() {
 				});
 				return sprintf('%s=%d', subscription_display_name(u), c);
 			})) + '.');
+			/* 这条路径也有 uci.set：本轮的 subinfo（流量/到期）和 UA 记忆
+			   （fetch_subscription_with_ua_probe 里 remember_subscription_ua）。
+			   以前这里直接 return true，没有 commit —— 于是「UA 从 sing-box 换到
+			   mihomo」的日志明明写了，配置里却还是旧的（2026-12-18 233 现场：
+			   日志 switched to mihomo，uci get 仍是 sing-box）。一次 commit 让它生效。 */
+			uci.commit(uciconfig);
 			return true;
 		}
 
