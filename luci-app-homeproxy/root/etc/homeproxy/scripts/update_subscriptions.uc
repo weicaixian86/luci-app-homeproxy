@@ -8,7 +8,7 @@
 'use strict';
 
 import { md5 } from 'digest';
-import { open, readfile, writefile } from 'fs';
+import { open, readfile, writefile, lstat } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 
@@ -17,7 +17,7 @@ import { init_action } from 'luci.sys';
 
 import {
 	wGETResponse, wGETHeaders, decodeBase64Str, getTime, isEmpty, parseURL,
-	validation, HP_DIR, RUN_DIR
+	validation, shellQuote, HP_DIR, RUN_DIR
 } from 'homeproxy';
 
 /* UCI config start */
@@ -3533,6 +3533,25 @@ function main() {
 	}
 
 	if (need_restart) {
+		/* ⚠️ 重启前必须清掉内核的 bbolt 缓存（2026-12-19 现场，238）：
+		   内核的 provider 内容**优先从 cache.db 读**，而不是 initial_path。
+		   于是「订阅已更新、种子也写对了」之后，面板仍可能显示上一轮的旧节点
+		   （实测：SNY 种子已是 6 个真节点、HTTP 镜像也返回真节点，面板却
+		   还是 4 个「订阅已过期」伪节点；`grep 您的订阅已过期 cache.db` 命中，
+		   说明数据来自缓存）。单独重启**不能**解决，删掉 cache.db 再启动才行。
+		   代价：store_selected 的手动选择会一起丢失（内核重启后会按当前
+		   配置重新写一份）。这是有意的取舍 —— 「面板显示的节点与实际不符」
+		   比「手动选择需要重选一次」严重得多。只在**确实要重启**时清
+		   （need_restart 为真 = 本轮真有节点变化），unchanged 那轮不动它。 */
+		const cache_path = uci.get(uciconfig, 'cache', 'path') || (HP_DIR + '/cache.db');
+		if (lstat(cache_path)) {
+			system('rm -f ' + shellQuote(cache_path));
+			if (lstat(cache_path))
+				log(sprintf('Warning: failed to remove the kernel cache %s; the panel may still show the previous provider content.', cache_path));
+			else
+				log(sprintf('Cleared the kernel cache (%s) so the panel reloads the provider from the freshly written seed.', cache_path));
+		}
+
 		log('Restarting service...');
 		/* ⚠️ 必须用 restart，不能写成 stop 紧跟 start。每次 init_action 都是
 		   一次独立的 /etc/init.d/homeproxy 调用，各自去抢 rc.common 的

@@ -2534,6 +2534,32 @@ else
 	bad "the uci-rebuild fallback rewrites the seed on every start: the panel shows the failed-fetch time as 'updated'"
 fi
 
+# 订阅更新后必须清掉内核的 bbolt 缓存（2026-12-19 现场，238）：
+# 内核的 provider 内容**优先从 cache.db 读**，不是 initial_path。于是「订阅已更新、
+# 种子也写对了」之后面板仍显示上一轮的旧节点（SNY 种子是 6 个真节点、HTTP 镜像也
+# 返回真节点，面板却还是 4 个「订阅已过期」伪节点；grep 该串在 cache.db 里命中）。
+# 单独重启**不能**解决，删掉 cache.db 再启动才行。所以重启前先删缓存。
+# ⚠️ 代价：store_selected 的手动选择会一起丢失 —— 这是有意取舍（面板显示与实际
+# 不符，比手动选择要重选一次严重得多）。
+SUBUC_CACHE="$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc"
+if grep -q "uci.get(uciconfig, 'cache', 'path')" "$SUBUC_CACHE" \
+   && grep -q 'Cleared the kernel cache' "$SUBUC_CACHE" \
+   && grep -q "import { open, readfile, writefile, lstat } from 'fs'" "$SUBUC_CACHE"; then
+	ok "a subscription update clears the kernel cache before restarting (the panel stops showing the previous provider)"
+else
+	bad "a subscription update leaves cache.db alone: the panel keeps showing the previous provider even though the seed was rewritten"
+fi
+
+# 上面那条要求 lstat 从 'fs' 导入 —— 这是需求书 §十五-36 记过的坑：
+# update_subscriptions.uc 的 import 列表里原本没有 lstat，直接引用会抛
+# `Reference error: access to undeclared variable lstat`，而且 ucode -T -c
+# **查不出来**（语法合法、运行才炸）。2026-12-19 现场正是这么炸的。
+if sed -n "/^import { open, readfile, writefile/,/} from 'fs'/p" "$SUBUC_CACHE" | grep -q 'lstat'; then
+	ok "update_subscriptions.uc imports lstat from 'fs' (a missing import only fails at runtime, not in ucode -T -c)"
+else
+	bad "update_subscriptions.uc uses lstat without importing it: 'Reference error: access to undeclared variable lstat' at runtime"
+fi
+
 # 同一个时间戳问题还有第二个来源（真正的主因）：update_provider_mirror.sh 在
 # 每次服务启动（init.d 会 --force 跑一遍）都会**无条件重写种子**
 # providers/<hash>.sub。修法：写之前 cmp 比一次，内容相同就跳过。
