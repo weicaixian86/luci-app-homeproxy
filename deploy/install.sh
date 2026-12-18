@@ -99,12 +99,17 @@ echo "==> [1/5] 停止 homeproxy 服务"
 /etc/init.d/homeproxy stop 2>/dev/null || true
 sleep 1
 
-# 先停掉可能正在跑的「内核缺失→后台下载」任务：如果本离线包装上前已经 start 过服务
-# （内核缺失），init.d 会把 update_core_async.sh 派到后台去下 26-34 MB。
-# 离线包马上就会铺上 86.9 MB 的内核，这个下载已无意义；不停掉它会继续试镜像、
-# 写日志，下载成功还会把刚铺的内核覆盖回旧版本（extract_and_install）。
+# 停掉可能正在跑的「内核缺失→后台下载」任务。
+#
+# 场景：本离线包装上前已经 start 过服务且当时内核缺失，init.d 会把
+# update_core_async.sh 派到后台去下 26–34 MB。离线包马上就会铺上 86.9 MB
+# 内核，这个下载已无意义；不停掉它会继续试镜像、写日志，下载成功还会把刚铺的
+# 内核覆盖回旧版本（extract_and_install）。
+#
 # pid 来自 /var/run/homeproxy/core_update.pid（update_core_async.sh 自己写的 $$）。
-if [ -f /var/run/homeproxy/core_update.pid ]; then
+# 包成函数是因为**必须调用两次**：停服务后一次，apk 安装后再一次 —— 后者见下方注释。
+hp_kill_core_download() {
+  [ -f /var/run/homeproxy/core_update.pid ] || return 0
   _hp_pid="$(cat /var/run/homeproxy/core_update.pid 2>/dev/null | tr -dc '0-9')"
   if [ -n "$_hp_pid" ] && kill -0 "$_hp_pid" 2>/dev/null; then
     echo "  发现残留的在线内核下载任务（pid ${_hp_pid}），先停掉它"
@@ -121,10 +126,30 @@ if [ -f /var/run/homeproxy/core_update.pid ]; then
   fi
   rm -f /var/run/homeproxy/core_update.pid /var/run/homeproxy/core_update.rc \
         /var/run/homeproxy/core_update.out 2>/dev/null || true
-fi
+}
+hp_kill_core_download
 
-# ---- 4. 安装 / 重装 luci-app-homeproxy --------------------------------------
-echo "==> [2/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"
+# ---- 4. 部署打补丁的 sing-box 内核（**必须早于 apk 安装**）-------------------
+# ⚠️ 顺序是硬要求，238 现场（0.4.72，2026-12-18 07:46）踩过：
+#   apk 安装 luci-app-homeproxy 时会执行包内 pre-deinstall / post-install，
+#   它们会 stop / start 服务。若此刻 /usr/bin/sing-box 还不存在，
+#   start 里的 `update_core.sh check` 必然返回 core=missing → 转入后台下载
+#   26–34 MB —— 而这份内核马上就会被本脚本铺好，那次下载纯属白耗流量。
+#   现场证据：/usr/bin/sing-box 的 Birth 是 07:48:25（下载装的），
+#   而 install.sh 在 07:46:32 就已经 start 过；07:48:23 下载跑完还覆盖了内核。
+#
+# 因此把「铺内核」提前到 apk 安装**之前**：预检已在 [0/5] 通过，此时铺内核是安全的，
+# 之后 apk 期间的任何 start 都会看到 core=ready，不会触发下载。
+echo "==> [2/5] 部署打补丁的 sing-box 内核（版本 1.14.4-reF1nd_<插件版本>）"
+# 不用 install(1)：iStoreOS/部分 OpenWrt 的 BusyBox 没有这个命令（现场报
+# "install: not found"）。cp -f + chmod 在所有目标固件上都可用。
+cp -f ./sing-box /usr/bin/sing-box
+chmod 0755 /usr/bin/sing-box
+chown root:root /usr/bin/sing-box
+echo "  内核已就位：$(/usr/bin/sing-box version 2>/dev/null | head -n1)"
+
+# ---- 5. 安装 / 重装 luci-app-homeproxy --------------------------------------
+echo "==> [3/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"
 # 只发 .apk（IPK 已随 24.10 一起退场；文件名带版本号）
 case "$PKG" in
   apk)  PKG_EXT="apk" ;;
@@ -144,17 +169,14 @@ fi
 $PKG_REMOVE luci-app-homeproxy 2>/dev/null || true
 if ! $PKG_INSTALL "$PKG_FILE"; then
   echo ":: 错误：luci 安装失败（多半是软件源不可用或依赖缺失）。"
-  echo "   请确认 apk 源可用后重试；本次未部署内核，避免出现半安装状态。"
+  echo "   本次内核已铺好（[2/5] 已完成），服务未启动；修好软件源后重跑本脚本即可。"
   exit 1
 fi
 
-# ---- 5. 部署打补丁的 sing-box 内核 ------------------------------------------
-echo "==> [3/5] 部署打补丁的 sing-box 内核（版本 1.14.4-reF1nd_<插件版本>）"
-# 不用 install(1)：iStoreOS/部分 OpenWrt 的 BusyBox 没有这个命令（现场报
-# "install: not found"）。cp -f + chmod 在所有目标固件上都可用。
-cp -f ./sing-box /usr/bin/sing-box
-chmod 0755 /usr/bin/sing-box
-chown root:root /usr/bin/sing-box
+# apk 安装期间可能又派生了一次后台下载（包脚本的 start 在极端情况下仍可能
+# 走到下载分支，例如 apk 把 /usr/bin/sing-box 当成"非本包文件"清掉）。
+# 这里再清一次，保证进入启动步骤时没有多余下载在跑。
+hp_kill_core_download
 
 # ---- 6. 启用并启动，刷新 LuCI 缓存 ------------------------------------------
 echo "==> [4/5] 启用并启动 homeproxy"

@@ -5130,6 +5130,37 @@ else
 	bad "install.sh leaves a previously started background core download running after the offline core is installed"
 fi
 
+# 【顺序是硬要求】铺内核必须早于 apk 安装。
+# 238 现场（0.4.72，2026-12-18 07:46）：apk 安装 luci-app-homeproxy 时会执行包内
+# pre-deinstall / post-install，它们会 stop/start 服务；此刻 /usr/bin/sing-box 还
+# 不存在 → start 里 check 返回 core=missing → 转后台下载 26–34 MB，而这份内核
+# 马上就被 install.sh 铺好。现场证据：/usr/bin/sing-box 的 Birth 是 07:48:25
+#（下载装的），install.sh 却在 07:46:32 就已 start；下载跑完还覆盖了内核。
+# 判据：install.sh 里 `cp -f ./sing-box /usr/bin/sing-box` 的行号必须小于
+#      `$PKG_INSTALL "$PKG_FILE"` 的行号。
+INS="$ROOT/deploy/install.sh"
+CP_LINE=$(grep -n '^cp -f \./sing-box /usr/bin/sing-box' "$INS" | head -n1 | cut -d: -f1)
+PKG_LINE=$(grep -n '\$PKG_INSTALL "\$PKG_FILE"' "$INS" | head -n1 | cut -d: -f1)
+case "$CP_LINE$PKG_LINE" in
+	''|*[!0-9]*) bad "cannot locate the core copy / apk install lines in install.sh" ;;
+	*)
+		if [ "$CP_LINE" -lt "$PKG_LINE" ]; then
+			ok "install.sh deploys the core before installing the apk, so the package scripts' start sees core=ready"
+		else
+			bad "install.sh installs the apk before the core is in place: the package scripts' start then triggers a needless 26-34 MB download"
+		fi
+		;;
+esac
+
+# apk 安装后必须再清一次残留下载：包脚本在极端情况下仍可能派生出一次下载
+#（例如 apk 把 /usr/bin/sing-box 当作非本包文件清掉）。函数必须被调用两次。
+if grep -q '^hp_kill_core_download()' "$INS" \
+   && [ "$(grep -c '^hp_kill_core_download$' "$INS")" -ge 2 ]; then
+	ok "install.sh re-checks for a leftover core download after the apk install too"
+else
+	bad "install.sh only clears the leftover core download once, so the apk step can still leave one running"
+fi
+
 if sed -n '/^update_core()/,/^}/p' "$UC" | grep -q 'core_ready && core_variant_matches' \
    && sed -n '/^update_core()/,/^}/p' "$UC" | grep -q 'was_ready'; then
 	ok "update_core re-checks core_ready during the candidate loop and stops once the core is ready"
