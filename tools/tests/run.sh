@@ -2506,6 +2506,54 @@ else
 	bad "patch 004 does not use the seed mtime: the panel's provider 'updatedAt' stays stale"
 fi
 
+# 面板「更新于 X 前」= 种子 mtime（上一条）。因此**任何在「拉取失败」时重写种子
+# 的代码都会把这个时间刷成失败时刻** —— 用户看到「刚更新过」，实际是失败。
+# 2026-12-18 SNY 现场：日志 17:56 明确 failed，面板显示「更新于 17 分钟前」。
+# 根因：rebuild_provider_seed_from_uci() 每次生成配置都会从 uci 重写种子，
+# mtime 被反复刷新。修法：只在种子「不存在或没有节点」时才重建。
+if sed -n '/^function rebuild_provider_seed_from_uci/,/^}/p' \
+      "$PKG/root/etc/homeproxy/scripts/generate_client.uc" \
+   | grep -q 'provider_content_has_nodes(provider_seed_path(group_hash))'; then
+	ok "the uci-rebuild fallback never overwrites an existing seed (panel 'updatedAt' keeps the last success time)"
+else
+	bad "the uci-rebuild fallback rewrites the seed on every start: the panel shows the failed-fetch time as 'updated'"
+fi
+
+# 同一个时间戳问题还有第二个来源（真正的主因）：update_provider_mirror.sh 在
+# 每次服务启动（init.d 会 --force 跑一遍）都会**无条件重写种子**
+# providers/<hash>.sub。修法：写之前 cmp 比一次，内容相同就跳过。
+if sed -n '/mkdir -p "\$HP_DIR\/providers"/,/^	fi$/p' \
+      "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   | grep -q 'cmp -s'; then
+	ok "the mirror script skips rewriting an unchanged seed (failed airports keep their last-success timestamp)"
+else
+	bad "the mirror script rewrites the seed unconditionally on every start: the panel shows the failed-fetch time"
+fi
+
+# 订阅「0 节点」的原因必须分三层（2026-12-18 用户要求）：
+#   ① 强判据：机场返回的节点名里明确写过期/续费 → 确定地说「已过期」并摘出原话；
+#   ② 启发式兜底：没有关键词但有节点被过滤 → 措辞弱，只说「可能」；
+#   ③ 都没有 → 格式/内容问题。
+# 只有 ② 而没有 ① 时，「客户端太旧导致无法显示」这类公告会被误报成「订阅已过期」。
+# 注意：本段位置早于 L6338 的 USUB 定义，所以用完整路径。
+SUBUC="$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc"
+if grep -q 'expired_re' "$SUBUC" \
+   && grep -q 'expired_hit' "$SUBUC" \
+   && grep -q '订阅已过期（机场返回：' "$SUBUC" \
+   && grep -q '可能是订阅已过期' "$SUBUC"; then
+	ok "a 0-node subscription distinguishes a confirmed expiry (keyword + quoted evidence) from a mere guess"
+else
+	bad "0-node subscriptions still blame expiry without evidence: 'client too old' notices get misreported as expired"
+fi
+
+# 「到期」二字刻意不收进关键词：机场常规公告常写「到期时间：<日期>」，
+# 收进来会把正常公告误报成过期（237 探针验证过）。
+if ! grep -qE 'const expired_re = .*到期' "$SUBUC"; then
+	ok "the expiry keyword list excludes '到期' (a plain '到期时间: …' notice is not an expiry claim)"
+else
+	bad "the expiry keyword list matches '到期', which also appears in normal 'expiry date' notices"
+fi
+
 if [ -f "$PATCHDIR/archive-1.14.3/002-support-clash-proxy-providers-1.14.3-reF1nd.patch" ]; then
 	ok "the obsolete 1.14.3 providers patch is archived, not dropped silently"
 else
@@ -6520,6 +6568,50 @@ if grep -q 'fetch_failed' "$USUB" \
 	ok "the final failure line distinguishes an unreachable proxy from a genuinely node-less subscription"
 else
 	bad "the final failure line still blames the nodes even when the fetch itself failed (proxy unreachable)"
+fi
+
+# 末尾必须「按机场逐条」汇总结果与原因（2026-12-18 用户要求）。
+# 之前只有一句「Updated 2 of 6, 4 failed」，用户得自己翻三十行日志才能对出
+# 哪个机场失败、是过期还是 HTTP 403。现在要求：
+#   · 收集 per_sub_result（每个机场一条记录，含 ok/unchanged/failed 与原因）
+#   · 按 HTTP 状态码分类（429 限流 / 401,403,451 风控 / 其它码）
+#   · 输出「✓ 成功」「✗ 失败」两组，失败带可行动的原因
+if grep -q 'per_sub_result' "$USUB" \
+   && grep -q 'function fetch_failure_reason' "$USUB" \
+   && grep -q 'function http_status_of' "$USUB" \
+   && grep -q '各机场结果' "$USUB" \
+   && grep -q 'HTTP 429 机场限流' "$USUB" \
+   && grep -q '机场按出口 IP / 访问控制拒绝' "$USUB"; then
+	ok "the update ends with a per-airport summary (result + actionable reason: expired / HTTP 4xx / timeout)"
+else
+	bad "the update still ends with bare counts: users cannot tell which airport failed or why"
+fi
+
+# 两个新函数必须在 main() 之前定义（ucode 无函数提升；且它们定义在模块顶层，
+# 不做嵌套 function —— 全项目没有嵌套 function 的先例，不冒这个方言风险）。
+HTTPFN=$(grep -n '^function http_status_of' "$USUB" | cut -d: -f1)
+FAILFN=$(grep -n '^function fetch_failure_reason' "$USUB" | cut -d: -f1)
+MAINLN=$(grep -n '^function main' "$USUB" | cut -d: -f1)
+if [ -n "$HTTPFN" ] && [ -n "$FAILFN" ] && [ -n "$MAINLN" ] \
+   && [ "$HTTPFN" -lt "$MAINLN" ] && [ "$FAILFN" -lt "$MAINLN" ]; then
+	ok "the per-airport summary helpers are declared at module top level, before main()"
+else
+	bad "the summary helpers are nested inside main() or declared after it — ucode has no function hoisting"
+fi
+
+# 面板「单个机场更新」也要有同样的提示（2026-12-18 用户要求）。
+# 那条链路是：Clash API → update_provider.sh → update_subscriptions.uc（把
+# subscription_urls 过滤成 1 个）。所以：
+#   · 汇总段必须共用（天然覆盖，不需要第二份逻辑）；
+#   · update_provider.sh 收尾必须把「机场名 + 原因」写出来，而不是只报 32 位 hash；
+#   · 两边通过 subscription-last-result.json 传结论，判断只在 uc 里做一次。
+if grep -q 'subscription-last-result.json' "$USUB" \
+   && grep -q 'subscription-last-result.json' "$PKG/root/etc/homeproxy/scripts/update_provider.sh" \
+   && grep -q 'prov_report_result' "$PKG/root/etc/homeproxy/scripts/update_provider.sh" \
+   && ! grep -q 'prov_reason_from_log\|_pair_prov_label' "$PKG/root/etc/homeproxy/scripts/update_provider.sh"; then
+	ok "the panel's per-airport update also logs the airport name and reason (shared via a result file, not re-judged)"
+else
+	bad "the panel's per-airport update still logs only the 32-hex hash, or duplicates the failure classification"
 fi
 
 

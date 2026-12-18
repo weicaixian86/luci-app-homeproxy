@@ -289,18 +289,45 @@ if (j && (j.total || j.download || j.expire))
 	CURRENT_TMP=""
 
 	mkdir -p "$HP_DIR/providers" 2>/dev/null
-	CURRENT_TMP="$seed.$$.tmp"
-	{
-		[ -n "$ui" ] && printf '%s\n' "$ui"
-		printf '%s\n' "$b64"
-	} > "$seed.$$.tmp" 2>/dev/null
-	if ! mv "$seed.$$.tmp" "$seed" 2>/dev/null; then
-		log "$hash: 无法写入 provider 种子 $seed，镜像已更新但种子保持旧内容。"
-		rm -f "$seed.$$.tmp" 2>/dev/null
-		CURRENT_TMP=""
-		continue
+	# ⚠️ 种子（providers/<hash>.sub）**内容没变就不要重写**（2026-12-18 面板时间戳事故）：
+	# 面板「更新于 X 前」取自补丁 004 的 providerInfo —— 它把 updatedAt 覆盖成这个
+	# 种子的 **mtime**（见 tools/sing-box-patches/004 的注释）。而本脚本在每次服务
+	# 启动（init.d 会 `--force` 跑一遍）都会无条件重写种子，于是 mtime 被刷成
+	# 「刚刚」，面板永远显示「更新于 1 分钟前」——**哪怕这个机场已经几天没拉取
+	# 成功**（237 现场：SNY 订阅早已过期、日志明确 failed，面板却显示「更新于
+	# 17 分钟前」，用户会以为它刚更新成功）。
+	# 判据：先把「要写的内容」和「现有种子」逐字节比一次，相同就跳过（mtime 保持
+	# 在「上次内容真正变化」的时刻，也就是上次拉取成功）；不同才写。
+	# 镜像（providers-mirror/<hash>.sub）不走这个优化：内核从它取内容，重写无害。
+	seed_changed=1
+	if [ -f "$seed" ]; then
+		seed_tmp="$seed.$$.cmp"
+		{
+			[ -n "$ui" ] && printf '%s\n' "$ui"
+			printf '%s\n' "$b64"
+		} > "$seed_tmp" 2>/dev/null
+		if cmp -s "$seed_tmp" "$seed" 2>/dev/null; then
+			seed_changed=0
+		fi
+		rm -f "$seed_tmp" 2>/dev/null
 	fi
-	CURRENT_TMP=""
+
+	if [ "$seed_changed" = "0" ]; then
+		: # 内容一致：不重写种子，mtime 保留「上次真正变化」的时刻
+	else
+		CURRENT_TMP="$seed.$$.tmp"
+		{
+			[ -n "$ui" ] && printf '%s\n' "$ui"
+			printf '%s\n' "$b64"
+		} > "$seed.$$.tmp" 2>/dev/null
+		if ! mv "$seed.$$.tmp" "$seed" 2>/dev/null; then
+			log "$hash: 无法写入 provider 种子 $seed，镜像已更新但种子保持旧内容。"
+			rm -f "$seed.$$.tmp" 2>/dev/null
+			CURRENT_TMP=""
+			continue
+		fi
+		CURRENT_TMP=""
+	fi
 
 	# uhttpd docroot（/etc/homeproxy）根也写一份：provider url = /<hash>.sub
 	# 直接命中这里。procd 缓存了旧实例参数（docroot 从 providers-mirror 变不回

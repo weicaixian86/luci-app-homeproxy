@@ -54,6 +54,42 @@ log() {
 	printf '%s [SUBSCRIBE] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
+
+# ── 把本轮该机场的结论写成一行中文日志 ─────────────────────────────────────
+# 数据来自 update_subscriptions.uc 末尾写的
+#   $RUN_DIR/subscription-last-result.json
+# 元素：{ id, name, host, result, reason, nodes }（result: ok / unchanged / failed）
+#
+# 这里只做「按 id 找一条 + 拼一句中文」，**不重复任何失败分类逻辑** ——
+# 分类只在 update_subscriptions.uc 里做一次；两处各判一次，早晚会出现
+# 「面板说 HTTP 403、日志说过期」这种自相矛盾。
+#
+# ⚠️ 为什么把 ucode 代码放独立文件（provider_result.uc）而不是内联在下面：
+#   OpenWrt 的 /bin/sh 是 dash 系，dash 解析「heredoc 里含 for-in、后面再跟
+#   while 循环」时会报 `Syntax error: ... expecting "do"`（bash 能过）。
+#   移出去之后 shell 侧只剩一行调用，也顺带能用 `ucode -c` 单独验语法。
+prov_report_result() {
+	_prov_id="${1:-}"
+	[ -n "$_prov_id" ] || return 0
+
+	_hp_helper="$HP_DIR/scripts/provider_result.uc"
+	[ -f "$_hp_helper" ] || return 0
+	command -v ucode >/dev/null 2>&1 || return 0
+
+	# 环境变量传参：`ucode 文件 arg` 会把 arg 当成另一个输入文件（见 ucode -h），
+	# 靠位置参数传值不可靠。
+	_hp_out="$(HP_PROV_ID="$_prov_id" HP_RUN_DIR="$RUN_DIR" ucode "$_hp_helper" 2>/dev/null)"
+
+	if [ -n "$_hp_out" ]; then
+		printf '%s\n' "$_hp_out" | while IFS= read -r _hp_line; do
+			[ -n "$_hp_line" ] && log "$_hp_line"
+		done
+	fi
+
+	unset _hp_helper _hp_out _hp_line
+}
+
+
 case "$PROVIDER_ID" in
 	*[!0-9a-f]*|'') log "更新请求被忽略：提供者标识非法（'${PROVIDER_ID}'）。"; exit 1 ;;
 esac
@@ -171,7 +207,17 @@ if [ "$rc" -eq 0 ]; then
 	[ -f "$HP_DIR/scripts/update_provider_mirror.sh" ] && \
 		/bin/sh "$HP_DIR/scripts/update_provider_mirror.sh" --force >/dev/null 2>&1
 	log "机场更新完成（${PROVIDER_ID}）。"
+	prov_report_result "$PROVIDER_ID"
 else
+	# ⚠️ 这里以前只写「机场更新失败（<32位hash>），返回码 N，详见上方日志」：
+	# hash 对用户没有意义（他只知道机场叫 LX/PKM），「详见上方日志」又要自己
+	# 翻三十行。现在把「哪个机场、为什么」直接写出来。
+	#
+	# 数据来源是 update_subscriptions.uc 末尾写下的
+	#   $RUN_DIR/subscription-last-result.json
+	# 而不是在本脚本里重新判断一遍 —— 判断只有一处（那个脚本），这里只负责
+	# 把结论翻译成一行中文。这样面板单机场与「更新全部」的措辞永远一致。
 	log "机场更新失败（${PROVIDER_ID}），更新脚本返回码 ${rc}，详见上方日志。"
+	prov_report_result "$PROVIDER_ID"
 	exit 4
 fi

@@ -1216,6 +1216,18 @@ function rebuild_provider_seed_from_uci(group_hash) {
 	if (isEmpty(group_hash))
 		return false;
 
+	/* ⚠️ 只重建「不存在」的种子，绝不覆盖已存在的（2026-12-18 面板时间戳事故）：
+	   面板「更新于 X 前」取自补丁 004 的 providerInfo —— 它把 updatedAt 覆盖成
+	   providers/<hash>.sub 的 **mtime**（见 tools/sing-box-patches/004 的注释）。
+	   本函数原来每次生成配置都会重写种子，于是 mtime 被反复刷新到「刚刚」，
+	   面板永远显示「更新于 1 分钟前」——**哪怕这个机场已经几天没拉取成功**
+	   （SNY 现场：日志 17:56 明确 failed，面板却显示「更新于 17 分钟前」，
+	   用户会以为它刚更新成功）。
+	   种子已存在时直接返回 true（它里面就是上次成功的内容），让 mtime 保持
+	   在「上次真正写种子」的时刻 —— 那正是面板该显示的时间。 */
+	if (provider_content_has_nodes(provider_seed_path(group_hash)))
+		return true;
+
 	let outbounds = [];
 	uci.foreach(uciconfig, ucinode, (cfg) => {
 		if (cfg.grouphash !== group_hash)

@@ -1868,6 +1868,69 @@ function url_host_part(url) {
 	return host;
 }
 
+/* 从 curl 的 stderr 里抠出 HTTP 状态码（`curl: (22) ... error: 403`）。
+   curl -f 把 4xx/5xx 都记成 exit=22，真正的码只在那一行里。 */
+function http_status_of(response) {
+	if (!response)
+		return null;
+
+	const m = match(response.headers ?? '', /error: ([0-9][0-9][0-9])/);
+
+	return (length(m) > 0) ? m[1] : null;
+}
+
+/* 把「抓取失败」的 response 归成一句人能直接行动的原因。
+   顺序重要：越具体的越先判（DNS → 限流 → 风控 → 具体状态码 → 网络层）。
+   全部基于已实测过的字段，不做猜测：
+     · exit=6  → DNS 解析失败（curl 的 CURLE_COULDNT_RESOLVE_HOST）
+     · 429     → 机场限流
+     · 401/403/451 → 机场按出口 IP / 访问控制拒绝
+     · 400     → 请求被拒（地址/参数问题，或机场侧拒绝）—— 不与风控合并
+     · 其它 4xx/5xx → 直接把状态码报出来
+     · 其余 → 报 curl 退出码（超时 28 / 连接失败 7 / 证书 60 …）
+   ⚠️ 只用于「正文为空」的失败；拿到了正文但 0 节点是另一类原因，
+   由调用方（count == 0 分支）单独描述。 */
+function fetch_failure_reason(response) {
+	if (!response)
+		return '没有拿到响应（抓取器未执行或返回空）';
+
+	if (response.exitcode === 6)
+		return 'DNS 解析失败（域名解析不出 IP）';
+
+	const code = http_status_of(response);
+
+	if (code === '429')
+		return 'HTTP 429 机场限流（同一时间窗内请求过多）';
+
+	if (code === '401' || code === '403' || code === '451')
+		return sprintf('HTTP %s 机场按出口 IP / 访问控制拒绝（换出口或联系机场）', code);
+
+	/* 400 与 403 语义不同，别混成「风控」：403 是「知道你是谁但不让你看」，
+	   400 是「你发来的请求本身有问题」——常见于订阅转换服务不认某个参数、
+	   或内层订阅地址失效（237 现场 LY 的 URL 里嵌了 url=… 转换参数）。
+	   归成风控会让用户去换出口/联系机场，方向就错了，所以单独说清楚。 */
+	if (code === '400')
+		return 'HTTP 400 请求被拒（订阅地址/参数可能有问题，或机场侧拒绝）';
+
+	if (code)
+		return sprintf('HTTP %s 服务器拒绝该请求', code);
+
+	switch (response.exitcode) {
+	case 28:
+		return '连接或传输超时（curl exit=28）';
+	case 7:
+		return '连接被拒绝（curl exit=7，端口不可达）';
+	case 35:
+		return 'TLS 握手失败（curl exit=35）';
+	case 60:
+		return '证书校验失败（curl exit=60，多为系统时间未同步）';
+	case 22:
+		return '服务器返回错误状态（curl exit=22，未取到状态码）';
+	}
+
+	return sprintf('抓取失败（curl exit=%s）', response.exitcode ?? '?');
+}
+
 /* 日志里只保留主机名 + URL 指纹，绝不写完整订阅地址（含 token/查询参数）。
  * 必须定义在 fetch_with_dns_retry 之前：ucode 的函数声明不是 JavaScript 那样
  * 整体提升，运行到调用行时函数变量还没创建，会抛
@@ -2776,6 +2839,17 @@ function main() {
 	   收尾那行据此给出可执行的提示（见下方 isEmpty(node_result) 分支）。 */
 	let fetch_failed = 0;
 
+	/* 每个机场的最终结果，供末尾「按机场逐条汇总」使用。
+	   元素：{ name, result, reason, nodes }
+	     result: 'ok' | 'unchanged' | 'failed'
+	     reason: 失败时的具体原因（中文，给人看）
+	     nodes:  本轮解析出的节点数（失败时为 0）
+	   为什么要单独收一份：循环里每个机场的结果散落在多处（continue 有 3 个出口），
+	   末尾只凭 succeeded/failed 两个计数回答不了「是哪个机场、为什么」——而
+	   用户真正要的就是这个（2026-12-18 现场：6 个订阅报 4 失败，得自己翻
+	   30 行日志才能逐个对出来）。 */
+	let per_sub_result = [];
+
 	/* 读「上一次成功更新时」存下的 机场名→hash 作为旧值。用户改过订阅 URL 时，
 	   策略组里存的还是旧 hash，更新结束后要把它们换成新 hash（见
 	   sync_group_hashes）。注意不能在本函数开头现算一次当旧值——那时 uci 里
@@ -2820,6 +2894,13 @@ function main() {
 			failed_groups[groupHash] = true;
 			failed++;
 			fetch_failed++;
+			push(per_sub_result, {
+				name: subscription_display_name(url),
+				host: url_host_part(url),
+				result: 'failed',
+				reason: fetch_failure_reason(response),
+				nodes: 0
+			});
 			continue;
 		}
 
@@ -2850,6 +2931,13 @@ function main() {
 			log(sprintf('订阅「%s」(%s) 正文未变化，跳过解析、沿用现有节点。',
 				subscription_display_name(url), url_host_part(url)));
 			unchanged++;
+			push(per_sub_result, {
+				name: subscription_display_name(url),
+				host: url_host_part(url),
+				result: 'unchanged',
+				reason: '正文未变化（内容与上轮相同，无需重新解析）',
+				nodes: -1
+			});
 			continue;
 		}
 
@@ -2964,6 +3052,55 @@ function main() {
 			log(sprintf('No valid node found in %s.', url_log_label(url)));
 			failed_groups[groupHash] = true;
 			failed++;
+
+			/* 抓到了正文却 0 节点。原因要分三种，按「证据强度」从强到弱判：
+			   ① **强判据**：机场自己返回的节点名里明确写了「已过期/续费」——
+			      这是直接证据，可以确定地告诉用户「订阅已过期」，并把机场
+			      原话摘出来（比任何推断都可信）；
+			   ② **启发式兜底**：没有过期关键词，但有节点被黑名单过滤了 ——
+			      可能过期、也可能只是「客户端太旧」「剩余流量」这类公告，
+			      所以措辞要弱，只说「可能」；
+			   ③ 既无关键词、也没过滤：正文本身就没有可解析的节点，
+			      属格式/内容问题。
+			   为什么要有 ①：以前只看「有没有被过滤」，于是机场返回
+			   「❗客户端太旧导致无法显示」时也会被说成「订阅已过期」，
+			   用户跑去续费，方向就错了（2026-12-18 用户提出）。 */
+			/* 关键词要覆盖机场的真实写法。实机探针（237，2026-12-18）发现
+			   「🔗 请到官网续费 🔗」这种中间插字的写法用「请续费」匹配不到，
+			   所以「续费」单独成一项（宁可宽一点：只要机场在节点名里提续费，
+			   基本就是过期/欠费，而不是「客户端太旧」那类公告）。
+			   ⚠️ 刻意**不收**「到期」二字：机场的常规公告常写「到期时间：
+			   <日期>」（那是流量/有效期提示，不是过期声明），收进来会把
+			   正常公告误报成「已过期」——探针已验证过这个风险。 */
+			const expired_re = /已过期|订阅过期|已经过期|过期|续费|expired|renew/i;
+			let expired_hit = null;
+
+			for (let nm in skipped_blacklist_names) {
+				const s = trim(sprintf('%s', nm ?? ''));
+				if (length(s) && match(s, expired_re)) {
+					expired_hit = s;
+					break;
+				}
+			}
+
+			let zero_reason;
+			if (expired_hit != null)
+				zero_reason = sprintf('订阅已过期（机场返回：%s）；请去机场续费后重新更新',
+					expired_hit);
+			else if (skipped_blacklist > 0)
+				zero_reason = sprintf('订阅里没有可用节点：收到 %d 条记录，其中 %d 条被当作「续费/公告」类提示过滤，可能是订阅已过期（正文里没有明确的过期字样，也可能是客户端版本/格式问题）',
+					length(nodes), skipped_blacklist);
+			else
+				zero_reason = sprintf('订阅里没有可用节点：收到 %d 条记录，全部无法解析成本插件支持的协议（检查订阅格式或机场是否改了内容）',
+					length(nodes));
+
+			push(per_sub_result, {
+				name: subscription_display_name(url),
+				host: url_host_part(url),
+				result: 'failed',
+				reason: zero_reason,
+				nodes: 0
+			});
 		}
 		else {
 			/* 先解析 userinfo 头，把结果留给下面「种子首行」用；种子本身在信息
@@ -3040,6 +3177,15 @@ function main() {
 
 			log(sprintf('Successfully fetched %s nodes of total %s from %s.', count, length(nodes), url_log_label(url)));
 			succeeded++;
+			push(per_sub_result, {
+				name: subscription_display_name(url),
+				host: url_host_part(url),
+				result: 'ok',
+				reason: skipped_blacklist > 0
+					? sprintf('已拉取 %d 个节点（另有 %d 个被黑名单过滤）', count, skipped_blacklist)
+					: sprintf('已拉取 %d 个节点', count),
+				nodes: count
+			});
 		}
 	}
 
@@ -3467,6 +3613,82 @@ function main() {
 	log(sprintf('==== 订阅更新完成：新增 %s 个、删除 %s 个，现有 %d 个订阅节点，共 %d 个订阅%s ====',
 		added, removed, total_nodes, total_subs,
 		failed > 0 ? sprintf('，其中 %d 个抓取失败', failed) : ''));
+
+	/* ── 按机场逐条汇总（2026-12-18 用户要求）─────────────────────────────
+	 * 上面的结论行只说「6 个订阅、4 个失败」，用户要自己翻三十行日志才能对出
+	 * 「是哪个机场、为什么失败、是过期还是 403」。这里一次性列清楚：
+	 *   · 先列成功（含「正文未变化」），再列失败 —— 失败放最后，便于一眼看到；
+	 *   · 每个机场给「名称 + 主机名 + 结果 + 具体原因 + 现有节点数」；
+	 *   · 失败原因直接给可行动的结论（已过期 / HTTP 403 / 超时 …），
+	 *     不是把 curl 的原始 stderr 再抄一遍（那行前面已经有了）。
+	 * 数量以 per_sub_result 为准；它与 succeeded/unchanged/failed 同源，
+	 * 不会出现「汇总里 3 条、结论说 4 个失败」这种自相矛盾。
+	 *
+	 * 单机场（面板上点某个机场的「更新」）也走这里 —— 那条路径是把
+	 * subscription_urls 过滤成 1 个再进 main()，所以天然共用同一段汇总。
+	 * 只有一个机场时换个标题措辞，免得「各机场结果（共 1）」读起来别扭。 */
+	let ok_lines = [], bad_lines = [];
+	for (let r in per_sub_result) {
+		/* 现有节点数从 uci 里取（失败时是沿用的旧节点，成功时是刚写入的）。
+		   用机场显示名反查 URL 拿 grouphash —— per_sub_result 里的 name 就是
+		   subscription_display_name(url)，同一份配置下两者一一对应。 */
+		let have = 0;
+		for (let url in subscription_urls) {
+			if (subscription_display_name(url) !== r.name)
+				continue;
+			const gh = md5(replace(url, /#.*$/, ''));
+			have = nodes_per_group[gh] ?? 0;
+			break;
+		}
+
+		if (r.result === 'failed')
+			push(bad_lines, sprintf('  ✗ %s（%s）：失败 — %s；现有 %d 个节点是上一轮留下的',
+				r.name, r.host, r.reason, have));
+		else
+			push(ok_lines, sprintf('  ✓ %s（%s）：正常 — %s；现有 %d 个节点',
+				r.name, r.host, r.reason, have));
+	}
+
+	if (length(per_sub_result)) {
+		if (total_subs <= 1)
+			log(sprintf('──── 本次更新的机场结果（%s）────',
+				failed > 0 ? '失败' : '成功'));
+		else
+			log(sprintf('──── 各机场结果（成功 %d / 未变化 %d / 失败 %d，共 %d）────',
+				succeeded, unchanged, failed, total_subs));
+
+		for (let line in ok_lines)
+			log(line);
+		for (let line in bad_lines)
+			log(line);
+	}
+
+	/* 把本轮每个机场的结论落一份 JSON 状态文件，供调用方（面板单机场更新走
+	   update_provider.sh）直接读 —— 它只认得 32 位 hash，要拿「机场名 + 原因」
+	   得跨进程传，不能指望它去解析日志文本（那个脚本可能跑在极简 PATH 下，
+	   也不该复制一份判断逻辑）。判断只在这里做一次，那边只负责展示。
+	   格式：[{ id, name, host, result, reason, nodes }, ...]
+	   id 是 md5(去掉 # 的 URL)，与 provider-update-id / grouphash 同一口径。 */
+	try {
+		let dump = [];
+		for (let r in per_sub_result) {
+			let gh = null;
+			for (let url in subscription_urls) {
+				if (subscription_display_name(url) !== r.name)
+					continue;
+				gh = md5(replace(url, /#.*$/, ''));
+				break;
+			}
+			push(dump, {
+				id: gh, name: r.name, host: r.host,
+				result: r.result, reason: r.reason,
+				nodes: (r.nodes < 0) ? null : r.nodes
+			});
+		}
+		writefile(RUN_DIR + '/subscription-last-result.json', sprintf('%.J\n', dump));
+	} catch (e) {
+		/* 写不出来不影响更新本身，只影响面板那侧的一句提示。 */
+	}
 
 	return true;
 }
