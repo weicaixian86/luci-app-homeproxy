@@ -53,22 +53,109 @@ let info_line = "";
 	}
 }
 
-/* 尝试把正文解析成 JSON 对象：命中「完整配置」（同时有 outbounds 和 dns）
-   就规范化并输出，随后结束（不再走 base64 链接过滤那段）。 */
+/* ── 关键词表：必须**在** JSON 分支之前准备好 ───────────────────────────────
+ * 2026-12-18 现场（238）：原来这段在文件末尾，只服务「base64 链接列表」分支；
+ * 而 sing-box JSON 格式的订阅（如 NB 机场）走上面的 JSON 分支，那个分支
+ * 压根没做关键词过滤 —— 于是「❗如果只显示此节点|0.1x」「🇭🇰香港HKT05|v6入口」
+ * 这类本该被拉黑的节点全部漏进节点表（238 实测：21 个节点里 7 个该被过滤，
+ * 一个都没过滤掉）。所以把关键词解析提到前面，两个分支共用。 */
+let keywords = [];
 {
-	let j = null;
-	const head = substr(trim(body), 0, 1);
-	if (head == '{') {
-		try { j = json(body); } catch (e) { j = null; }
+	const kw_raw = readfile(kw_file) || '';
+	for (let line in split(replace(kw_raw, /\r/g, ''), '\n')) {
+		line = trim(line);
+		if (!line)
+			continue;
+		for (let k in split(line, '|')) {
+			k = trim(k);
+			if (k)
+				push(keywords, k);
+		}
+	}
+}
+
+/* 判断一个节点名是否命中关键词（blacklist 语义：命中=该丢弃）。
+   与 update_subscriptions.uc 的 filter_check() 保持同一口径：
+     · 关键词按「正则」解释（历史行为，用户可能写 Expire\.Date 之类）；
+     · 正则编译失败就退回子串匹配，绝不因为一条坏关键词让整轮过滤失效；
+     · 节点名先 urldecode 再比（订阅里的中文名常是百分号编码）。 */
+function name_matches(name) {
+	if (name == null)
+		return false;
+
+	const decoded = urldecode(sprintf('%s', name)) ?? sprintf('%s', name);
+
+	for (let kw in keywords) {
+		let re = null;
+		try { re = regexp(kw); } catch (e) { re = null; }
+
+		if (re != null) {
+			let m = null;
+			try { m = match(decoded, re); } catch (e) { m = null; }
+			if (length(m) > 0)
+				return true;
+			try { m = match(sprintf('%s', name), re); } catch (e) { m = null; }
+			if (length(m) > 0)
+				return true;
+		} else {
+			/* 坏正则：退回子串，保证「这条关键词」仍然起作用 */
+			if (index(decoded, kw) >= 0 || index(sprintf('%s', name), kw) >= 0)
+				return true;
+		}
 	}
 
-	if (type(j) == 'object' && type(j.outbounds) == 'array' && ('dns' in j)) {
+	return false;
+}
+
+/* 尝试把正文解析成 JSON 对象：命中「完整配置」（同时有 outbounds 和 dns）
+   就规范化并输出，随后结束（不再走 base64 链接过滤那段）。
+
+   ⚠️ 2026-12-18 现场（238）：这里原来只看 `substr(trim(body), 0, 1) == '{'`，
+   可机场常常把 sing-box JSON **base64 包装**后再返回（NB 就是：正文首字符是
+   'e'，解码后才是 `{ "outbounds": [...` ）。于是：
+     · JSON 分支不执行（head 不是 '{'）；
+     · 落到下面的链接列表分支，解码后是 JSON、不含 '://'，`text` 又被退回
+       base64 原文；
+     · 关键词在 base64 文本里匹配不到任何东西 → **黑名单对这类订阅完全失效**
+       （238 实测：NB 的 21 个节点里 7 个该被过滤，一个都没过滤掉）。
+   修法：先判断「明文是不是 JSON」，不是就**再试一次 base64 解码后的内容**。 */
+{
+	let j = null;
+
+	/* ① 明文 JSON（机场直接返回） */
+	if (substr(trim(body), 0, 1) == '{') {
+		try { j = json(trim(body)); } catch (e) { j = null; }
+	}
+
+	/* ② base64 包装的 JSON（机场常见做法） */
+	if (j == null) {
+		let dec = null;
+		try { dec = decodeBase64Str(body); } catch (e) { dec = null; }
+		if (dec != null && substr(trim(dec), 0, 1) == '{') {
+			try { j = json(trim(dec)); } catch (e) { j = null; }
+		}
+	}
+
+	/* 判据放宽为「有 outbounds 数组」：完整配置（含 dns）与纯节点列表
+	   （{outbounds:[...]}，NB 就是这种）都要走这条路，否则后者会被当成
+	   「一行一个链接」处理，关键词永远匹配不上。 */
+	if (type(j) == 'object' && type(j.outbounds) == 'array') {
 		const STRATEGY = { selector: true, urltest: true, direct: true, block: true, dns: true };
 		let kept_nodes = [];
+		let dropped = 0;
 		for (let ob in j.outbounds) {
 			if (type(ob) != 'object' || !ob.type)
 				continue;
 			if (STRATEGY[ob.type])          /* 丢弃策略组/内建出站，只留真节点 */
+				continue;
+			/* ⚠️ 关键词过滤（2026-12-18 新增）：以前这里只剥 domain_resolver，
+			   完全不看节点名，于是黑名单对 sing-box 格式的订阅形同虚设。
+			   只对 blacklist 生效；whitelist 语义下「命中才保留」。 */
+			if (mode === 'blacklist' && name_matches(ob.tag)) {
+				dropped++;
+				continue;
+			}
+			if (mode === 'whitelist' && !name_matches(ob.tag))
 				continue;
 			delete ob.domain_resolver;      /* 剥掉引用不存在 resolver 的字段 */
 			if (type(ob.tls) == 'object')
@@ -83,6 +170,13 @@ let info_line = "";
 			   明文 JSON 经 b64enc 包装，保持与既有链路同格式）。 */
 			const plain = info_line != '' ? (info_line + '\n' + norm) : norm;
 			print(b64enc(plain));
+			exit(0);
+		}
+
+		/* 节点全被关键词过滤掉 → 与链接列表分支一致，打哨兵让调用方
+		   「保留上一次的有效镜像」，而不是让内核拿到 0 节点的 provider。 */
+		if (dropped > 0) {
+			print('__HP_FILTER_EMPTY__');
 			exit(0);
 		}
 	}
@@ -115,19 +209,7 @@ if (is_yaml) {
 	exit(0);
 }
 
-/* 关键词：按行读，管道串也拆成多个 */
-let keywords = [];
-const kw_raw = readfile(kw_file) || '';
-for (let line in split(replace(kw_raw, /\r/g, ''), '\n')) {
-	line = trim(line);
-	if (!line)
-		continue;
-	for (let k in split(line, '|')) {
-		k = trim(k);
-		if (k)
-			push(keywords, k);
-	}
-}
+/* 关键词已在文件开头解析（keywords 数组），JSON 与链接列表两个分支共用。 */
 
 /* 逐行过滤：节点名有三个来源，必须全部参与匹配，否则会漏过滤——
    ① URL 的 #fragment（vless/trojan/ss/hysteria2/anytls 等）；
@@ -138,10 +220,17 @@ for (let line in split(replace(kw_raw, /\r/g, ''), '\n')) {
 let kept = [];
 for (let raw in split(replace(text, /\r/g, ''), '\n')) {
 	raw = trim(raw);
-	if (!raw) {
-		push(kept, raw);
+	/* ⚠️ 空行必须**直接跳过**，不能 push 进 kept（2026-12-18 现场，238）：
+	   以前这里是 `push(kept, raw); continue;`，于是订阅正文末尾那个换行
+	   会在 kept 里留下一个空串 —— `length(kept)` 变成 1（永不为 0），
+	   下面「过滤后全空 → 打印哨兵」的分支永远进不去，最终走
+	   `print(b64enc(join('\n', [''])))` 输出**空字符串**。
+	   调用方（update_provider_mirror.sh）看到空输出，又误判成「助手挂了」
+	   而把未过滤的原文透传回镜像 —— 被拉黑的伪节点就是这样回到面板上的。
+	   实测（238）：LX 的正文 split 出 3 行（2 个伪节点 + 1 个空行），
+	   kept=1 / out_len=0，正是这个原因。 */
+	if (!raw)
 		continue;
-	}
 
 	/* 收集所有候选名称片段 */
 	let names = [ raw ];
@@ -194,4 +283,25 @@ for (let raw in split(replace(text, /\r/g, ''), '\n')) {
 
 /* 重新编码为单行 base64 */
 const out = join('\n', kept);
-print(b64enc(out));
+
+/* ⚠️ 「过滤后一条不剩」必须与「助手出错/无输出」区分开（2026-12-18 现场）：
+ * 以前两者都表现为 stdout 为空，于是 update_provider_mirror.sh 的
+ *   if [ -z "$b64" ]; then ... 原样透传不过滤 ... fi
+ * 把「黑名单把节点全过滤掉了」误判成「助手挂了」，**把未过滤的原始正文
+ * 原样写回镜像** —— 结果被拉黑的伪节点（如「订阅已过期，需要续费」）
+ * 反而出现在面板上（238 现场 LX 的 2 个伪节点就是这么来的）。
+ *
+ * 现在：真的全被过滤掉时打印这个哨兵串，让调用方能明确区分：
+ *   · stdout == 哨兵        → 过滤生效，一条不剩（调用方按「保留旧内容」处理）
+ *   · stdout 为空           → 助手确实没产出（调用方按「透传不过滤」兜底）
+ *   · stdout 是 base64      → 正常结果
+ * 哨兵取一个绝不可能与 base64 撞车的形态（含尖括号）。
+ *
+ * ⚠️ 判据用 `out === ''` 而不是 `length(kept) === 0`：kept 里可能残留空串
+ * （历史上空行被 push 进来过），那时 length(kept) 非 0 但 join 出来是空的，
+ * 只看 length 会漏判 —— 这正是本 bug 最初藏身的地方。 */
+if (out === '')
+	print('__HP_FILTER_EMPTY__');
+else
+	print(b64enc(out));
+

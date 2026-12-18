@@ -255,6 +255,23 @@ if (j && (j.total || j.download || j.expire))
 	b64="$(cd "$HP_DIR/scripts" && ucode -S filter_sub.uc "$FETCH_BODY" "$MODE" "$kw_file" 2>/dev/null)"
 	rm -f "$kw_file" 2>/dev/null
 
+	# 方案 B（2026-12-18 定稿）：黑名单把节点**全部**过滤掉时，保留上一次的有效镜像，
+	# 既不写空（内核 provider 0 节点 → no servers found → 整个内核退出，0.4.40 的坑），
+	# 也不写未过滤的原文（那等于让被拉黑的伪节点回到面板上，238 现场 LX 的
+	# 「订阅已过期，需要续费」就是这样漏出来的）。
+	# filter_sub.uc 现在会用哨兵串明确区分「过滤后全空」与「助手无输出」：
+	# 哨兵 __HP_FILTER_EMPTY__ → 过滤生效但一条不剩 → 保留旧文件，本次不更新
+	# 空字符串               → 助手真没产出（脚本坏了/参数错）→ 仍按旧行为透传兜底
+	# · 其它                   → 正常 base64 结果
+	if [ "$b64" = "__HP_FILTER_EMPTY__" ]; then
+		if [ -f "$mirror" ]; then
+			log "$hash: 黑名单把该订阅的节点全部过滤掉了（$MODE 模式），保留上一次的有效镜像不动。若这是「订阅已过期」导致的，面板会继续显示旧节点与上次成功时间。"
+		else
+			log "$hash: 黑名单把该订阅的节点全部过滤掉了，且此前没有可用镜像 —— 本次不生成镜像（避免内核 provider 0 节点崩溃）。"
+		fi
+		continue
+	fi
+
 	if [ -z "$b64" ]; then
 		log "$hash: ucode 过滤助手无输出，原样透传不过滤。"
 		CURRENT_TMP="$mirror.$$.tmp"
@@ -313,7 +330,7 @@ if (j && (j.total || j.download || j.expire))
 	fi
 
 	if [ "$seed_changed" = "0" ]; then
-		: # 内容一致：不重写种子，mtime 保留「上次真正变化」的时刻
+		: # 内容一致：不重写种子，mtime 保持原样
 	else
 		CURRENT_TMP="$seed.$$.tmp"
 		{
@@ -328,6 +345,26 @@ if (j && (j.total || j.download || j.expire))
 		fi
 		CURRENT_TMP=""
 	fi
+
+	# ⚠️ **无论是否重写**，都要把种子 mtime 打回「真正的上次成功时间」（2026-12-18 事故的最后一环）。
+	# 为什么不能只放在「重写」分支里（238 实测踩到）：cmp 守卫跳过重写时，mtime 保持原样
+	# —— 而那个原样很可能是**上一次被错误刷新的时刻**（比如首次安装时反向重建写下的
+	# 安装时间）。SNY 就是这样：种子内容与镜像完全一致 → 跳过重写 → mtime 停在 23:07:22
+	# 那个错误值上，永远得不到纠正。所以修正必须无条件执行。
+	#
+	# 面板「更新于 X 前」= 种子 mtime（补丁 004），而本脚本每次启动都会重抓订阅，
+	# 流量数字每轮都在涨 → 内容几乎必然不同 → 光靠 cmp 守卫挡不住。
+	# 做法：从 subinfo_<hash16>.updated_at 取真实时间，`touch -d` 打回去。
+	# 实测（238，BusyBox 1.37）：`touch -d "2026-12-13 03:00:12"` 可用，
+	# 但**只认空格分隔**（`2026-12-13T03:00:12` 报 invalid date）；subinfo 里
+	# 存的正是空格格式。取不到就保持现状（从没成功过的机场没有「上次成功」可显示）。
+	seed_last_success="$(uci -q get "homeproxy.subscription.subinfo_$(printf '%s' "$hash" | cut -c1-16)" 2>/dev/null \
+		| sed -n 's/.*"updated_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+	if [ -n "$seed_last_success" ]; then
+		touch -d "$seed_last_success" "$seed" 2>/dev/null || \
+			log "$hash: 无法把种子时间设回 $seed_last_success（面板可能显示成刚更新）。"
+	fi
+	unset seed_last_success
 
 	# uhttpd docroot（/etc/homeproxy）根也写一份：provider url = /<hash>.sub
 	# 直接命中这里。procd 缓存了旧实例参数（docroot 从 providers-mirror 变不回

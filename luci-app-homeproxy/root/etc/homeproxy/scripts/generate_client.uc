@@ -1243,6 +1243,7 @@ function rebuild_provider_seed_from_uci(group_hash) {
 
 	/* userinfo 首行（可选）：来自持久化的 subinfo_<hash16>。 */
 	let ui_line = null;
+	let last_success = null;
 	try {
 		const raw = uci.get(uciconfig, 'subscription', 'subinfo_' + substr(group_hash, 0, 16));
 		if (!isEmpty(raw)) {
@@ -1250,6 +1251,10 @@ function rebuild_provider_seed_from_uci(group_hash) {
 			if (type(j) === 'object' && (j.total || j.download || j.expire))
 				ui_line = sprintf('upload=%s;download=%s;total=%s;expire=%s',
 					j.upload ?? 0, j.download ?? 0, j.total ?? 0, j.expire ?? 0);
+			/* 真正的「上次成功拉取时间」。下面要把重建出的种子 mtime 设回它，
+			   否则面板会把这个「救急合成的时刻」当成更新时间。 */
+			if (type(j) === 'object' && !isEmpty(j.updated_at))
+				last_success = trim(sprintf('%s', j.updated_at));
 		}
 	} catch (e) { ui_line = null; }
 
@@ -1260,6 +1265,26 @@ function rebuild_provider_seed_from_uci(group_hash) {
 	} catch (e) {
 		_hp_log(sprintf('警告：无法为 %s 重建 provider 种子：%s', group_hash, trim(sprintf('%s', e))));
 		return false;
+	}
+
+	/* ⚠️ 把 mtime 设回「真正的上次成功时间」（2026-12-18 面板时间戳事故的最后一环）：
+	   补丁 004 的 providerInfo 用种子 mtime 当 updatedAt，而本函数是**救急合成**
+	   —— 种子原本不存在（首次安装、或文件被清），合成出来的 mtime 天然是「现在」。
+	   于是面板会把「安装/重启的时刻」显示成「更新于 1 分钟前」，哪怕这个机场
+	   已经几天没拉取成功（238 现场：LX/SNY/PKM/LY 四个失败机场，uci 里的真实
+	   上次成功分别是 12-13 / 12-13 / 12-13 / 12-09，面板却显示 22:29）。
+	   做法：从 subinfo.updated_at 取真实时间，`touch -d` 打回种子上。
+	   实测（238，BusyBox 1.37）：`touch -d "2026-12-13 03:00:12"` 可用；
+	   注意**只认空格分隔**，`2026-12-13T03:00:12` 会报 invalid date —— 而
+	   subinfo 里存的正是空格格式，可直接用。
+	   subinfo 缺失（从没成功过）时保持现在的 mtime：那种情况面板显示「刚刚」
+	   本来就无所谓，没有「上次成功」可显示。 */
+	if (last_success != null && !isEmpty(last_success)) {
+		const seed_path = provider_seed_path(group_hash);
+		if (system(sprintf('touch -d %s %s 2>/dev/null',
+			shellQuote(last_success), shellQuote(seed_path))) !== 0)
+			_hp_log(sprintf('警告：无法把 %s 的种子时间设回 %s（面板可能显示成刚更新）',
+				substr(group_hash, 0, 8), last_success));
 	}
 
 	_hp_log(sprintf('订阅 %s 抓取失败但 uci 仍有 %d 个节点，已从 uci 反向重建 provider 种子（面板可继续看到该机场）。',
