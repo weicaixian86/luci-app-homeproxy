@@ -6510,6 +6510,18 @@ else
 	bad "dark tokens only match html[class*=dark]: under fanchmwrt's dark mode the log box stays white"
 fi
 
+# 收尾那行必须能指向「下一步查什么」。2026-12-18 233 现场：勾了「使用代理更新」，
+# 节点服务器 TCP 不通，日志前几行写着 exit=35 / Connection reset by peer，
+# 收尾却只说「no valid node found」—— 用户会去机场面板找节点问题，方向就错了。
+# 现在按「抓取阶段失败」与「正文里 0 节点」分开给提示。
+if grep -q 'fetch_failed' "$USUB" \
+   && grep -q '代理不可达时必然全部失败' "$USUB" \
+   && grep -q '订阅内容/格式问题，不是网络问题' "$USUB"; then
+	ok "the final failure line distinguishes an unreachable proxy from a genuinely node-less subscription"
+else
+	bad "the final failure line still blames the nodes even when the fetch itself failed (proxy unreachable)"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'

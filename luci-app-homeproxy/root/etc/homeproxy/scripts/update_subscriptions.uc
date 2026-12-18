@@ -2771,6 +2771,10 @@ function main() {
 	}
 
 	let succeeded = 0, failed = 0, failed_groups = {}, unchanged = 0;
+	/* 抓取层面就失败的条数（连正文都没拿到），与「拿到正文但解析出 0 节点」
+	   区分开：前者在代理模式下几乎总是「代理不可达」，后者才是「节点无效」。
+	   收尾那行据此给出可执行的提示（见下方 isEmpty(node_result) 分支）。 */
+	let fetch_failed = 0;
 
 	/* 读「上一次成功更新时」存下的 机场名→hash 作为旧值。用户改过订阅 URL 时，
 	   策略组里存的还是旧 hash，更新结束后要把它们换成新 hash（见
@@ -2815,6 +2819,7 @@ function main() {
 				length(hops) ? hops + ': ' : '', why));
 			failed_groups[groupHash] = true;
 			failed++;
+			fetch_failed++;
 			continue;
 		}
 
@@ -3066,6 +3071,23 @@ function main() {
 		}
 
 		log('Failed to update subscriptions: no valid node found.');
+
+		/* 收尾一行必须能指向「下一步该查什么」。以前无论什么原因都只写
+		   「no valid node found」——233 现场（2026-12-18）代理模式下节点服务器
+		   TCP 不通，日志前几行明明写着 exit=35 / Connection reset by peer，
+		   收尾却说「节点无效」，用户会去机场面板找节点问题，方向就错了。
+		   两类失败要分开说：
+		     · fetch_failed > 0（连正文都没拿到）→ 网络/代理链路问题；
+		     · fetch_failed == 0（拿到正文但解析出 0 个节点）→ 订阅内容问题。 */
+		if (fetch_failed > 0) {
+			if (proxy_url)
+				log(sprintf('全部 %d 个订阅在抓取阶段就失败了：本次勾选了「使用代理更新」，所有请求都从本地代理 %s（默认出站）发出，代理不可达时必然全部失败。请先在「服务状态」确认内核在运行、且默认出站节点可用（可停掉本插件直连同一订阅地址对比，直连能通即说明问题在节点侧）。',
+					fetch_failed, proxy_url));
+			else
+				log(sprintf('全部 %d 个订阅在抓取阶段就失败了：本次为直连模式，请检查本机能否访问该订阅地址（DNS / 出网 / 机场侧风控）。', fetch_failed));
+		} else {
+			log('订阅地址能访问，但正文里解析不出任何可用节点（订阅内容/格式问题，不是网络问题）。');
+		}
 
 		/* 服务从未被停过（见 main() 开头的注释），失败时什么都不用恢复。
 		 * 旧版这里要 start 回来，是因为它先前把服务停了。 */
