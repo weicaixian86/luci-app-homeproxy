@@ -510,13 +510,21 @@ const css = `
 	font-size: 12px;
 }
 /* One merged log box with its own scrollbar: all sources share this
-   viewport, so the page no longer grows with the amount of history. */
+   viewport, so the page no longer grows with the amount of history.
+
+   ⚠️ 必须同时写 color，不能只写 background。这里给了不透明底色（--hp-surface），
+   而 LuCI 主题给 .cbi-section / body 设的文字色与它**不保证配对**：
+   深色主题下 --hp-surface 变成 #242930（深底），文字却仍继承主题的浅色变量
+   在某些主题上会落到接近 #333 的深灰 → 深底深字，正文几乎不可读
+   （2026-12-18 233 现场截图：只有带独立颜色的 WARN/ERROR 行看得见，
+   其余 [INFO] 行一片灰白）。显式绑定 --hp-text-body 让底色与字色成对出现。 */
 .hp-log-scroll {
 	max-height: 62vh;
 	min-height: 240px;
 	overflow-y: scroll;
 	overflow-x: hidden;
 	background: var(--hp-surface, #fff);
+	color: var(--hp-text-body, #5a6470);
 	border: 1px solid var(--hp-line, #ddd);
 	border-radius: 4px;
 	padding: 6px 0;

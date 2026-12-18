@@ -6385,6 +6385,27 @@ else
 	bad "stale ua_<hash> entries are never cleaned up"
 fi
 
+# 「有底色就必须有字色」：给元素设了不透明背景却不设 color 时，文字颜色会
+# 继承 LuCI 主题，而主题的文字色与我们的 --hp-surface 不保证配对 —— 深色主题下
+# 就是「深底 + 深字」，正文读不出来。2026-12-18 233 现场：日志页只有带独立
+# 颜色的 WARN/ERROR 行看得见，其余 [INFO] 行一片灰白。
+# 这里守两处最容易踩的：日志容器与 chip 标签。
+LOGVIEW="$PKG/htdocs/luci-static/resources/homeproxy/logview.js"
+HPJS="$PKG/htdocs/luci-static/resources/homeproxy.js"
+if sed -n '/^\.hp-log-scroll {/,/^}/p' "$LOGVIEW" | grep -q 'background:' \
+   && sed -n '/^\.hp-log-scroll {/,/^}/p' "$LOGVIEW" | grep -q 'color:'; then
+	ok "the log box pairs its background with an explicit text colour (readable under dark themes)"
+else
+	bad "the log box sets a background but no colour: log text inherits the theme and can vanish"
+fi
+
+# chip 的两处定义：前一条只留布局、后一条给色；生效的那条必须同时有 bg 与 color。
+if sed -n '/^\t*\.hp-chip { display: inline-block; max-width: 130px;/,/}/p' "$HPJS" | grep -q 'color:'; then
+	ok "the chip label that actually wins the cascade sets both background and text colour"
+else
+	bad "the winning .hp-chip rule sets a background but no colour: labels can be unreadable"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'

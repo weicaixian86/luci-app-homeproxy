@@ -1153,8 +1153,9 @@ return baseclass.extend({
 					white-space: nowrap; cursor: default; }
 				.hp-chips { display: inline-flex; flex-wrap: wrap; gap: 4px;
 					justify-content: center; max-width: 280px; }
+				/* 这里的底色/字色会被下方 L1218 那条 .hp-chip 覆盖（同块内后写优先），
+				   真正生效的定义在那里；此处只保留布局属性，避免两处各写一套颜色。 */
 				.hp-chip { display: inline-block; padding: 1px 8px; border-radius: 10px;
-					background: rgba(96, 60, 190, .12); border: 1px solid rgba(96, 60, 190, .28);
 					font-size: .85rem; line-height: 1.5; white-space: nowrap; }
 				.hp-rs-status { display: inline-flex; align-items: center; gap: 5px;
 					font-size: .85rem; white-space: nowrap; }
