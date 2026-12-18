@@ -25,6 +25,15 @@ const CMD_BINARY_SCAN = 4096;
 /* 订阅抓取「只走直连」时运行的 UID（nobody）。必须与 generate_client.uc 的
    ebpf.local.exclude_uid 一致 —— 该 UID 被 eBPF 排除，从而真正直连。 */
 export const SUBSCRIPTION_FETCH_UID = 65534;
+
+/* 订阅抓取「只走直连」时运行的 GID（与 passwall 的 DIRECT_GID 取值一致）。
+   nft 的 dns hijack（udp dport 53 redirect to :5333）把**所有** 53 端口流量
+   都送进 sing-box 的 DNS —— 连 uid 65534 的直连 curl 也不豁免（nft 的
+   redirect 不知道 eBPF 的 exclude_uid）。于是直连 curl 解析域名的这一步
+   仍撞 dns.final（detour=默认代理）→ 死循环。
+   修法（学 passwall）：以 GID 豁免 —— 在 nft 的 dns hijack 规则之前加
+   `meta skgid <此 GID> counter return`，让这条 gid 的 DNS 查询直接放行。 */
+export const SUBSCRIPTION_FETCH_GID = 9911;
 /* Global variables end */
 
 /* Utilities start */
@@ -40,7 +49,19 @@ export function shellQuote(s) {
    在 su 拉起的 shell 里原样执行，参数不被拆分（237 实测：这与手工 su 完全等价，
    拿到 200）。曾试过 heredoc 写脚本再 `sh 脚本`，结果 curl 仍 403（脚本执行路径
    下环境与内联不同），故改回内联。
-   - 找不到 su 时退化为原命令（原 UID，不阻断更新）。 */
+
+   ⚠️ 2026-12-18：233 上**根本没有 su**（busybox 被裁剪掉 su applet，也没有
+   setpriv/chpst）。旧实现 `if (!su) return cmd;` 于是静默退化成**以 root 跑**
+   —— 既不在 eBPF 的 exclude_uid 里（被劫持进代理），也没有 GID 豁免 →
+   「直连更新」实际变成了走代理，而代理是死的 → 订阅更新失败。
+   修法（学 passwall 的 DIRECT_GID 思路）：改用 **`start-stop-daemon -c`**
+   （busybox 的 start-stop-daemon 支持 `-c USER[:GRP]`，能真正 setgid/setuid）。
+   两个都设：`-c nobody:<GID>` → uid 65534（eBPF exclude_uid 命中）+ gid 9911
+   （nft `meta skgid ... return` 豁免 dns hijack）。
+   `-n <唯一名>` 是必需的：不给它 start-stop-daemon 会按可执行文件名去查
+   「有没有同名进程在跑」，实测报 `/bin/sh is already running` 直接放弃。
+   最后仍写 `-x /bin/sh -- -c <cmd>`（与 su 那条等价，cmd 里不能带空格拆分）。 */
+let _hp_ssd_seq = 0;
 export function suWrap(cmd) {
 	const user = 'nobody';
 
@@ -49,10 +70,23 @@ export function suWrap(cmd) {
 		if (!su && lstat(p))
 			su = p;
 
-	if (!su)
-		return cmd;
+	if (su)
+		return sprintf("HOME=/tmp %s %s -s /bin/sh -c %s", shellQuote(su), user, shellQuote(cmd));
 
-	return sprintf("HOME=/tmp %s %s -s /bin/sh -c %s", shellQuote(su), user, shellQuote(cmd));
+	/* 没有 su：改用 start-stop-daemon -c 以 nobody:<GID> 跑（见上）。 */
+	let ssd = null;
+	for (let p in [ '/sbin/start-stop-daemon', '/usr/sbin/start-stop-daemon', '/bin/start-stop-daemon' ])
+		if (!ssd && lstat(p))
+			ssd = p;
+
+	if (ssd) {
+		_hp_ssd_seq++;
+		return sprintf("HOME=/tmp %s -S -n hp_fetch_%d_%d -c %s:%d -x /bin/sh -- -c %s",
+			shellQuote(ssd), _hp_ssd_seq, time(), user, SUBSCRIPTION_FETCH_GID, shellQuote(cmd));
+	}
+
+	/* 两个都没有：只能以原身份跑（此前的退化行为，保留不阻断更新）。 */
+	return cmd;
 };
 
 export function isBinary(str) {
@@ -166,6 +200,68 @@ function httpFetcher() {
 	return null;
 };
 
+/* 从 URL 里取出 host 和 port（port 缺省按 scheme）。只处理 http(s)。 */
+function urlHostPort(url) {
+	/* ⚠️ ucode 的 regexp 不支持非捕获组 `(?:...)` —— 报「Repetition not
+	   preceded by valid expression」。改用普通捕获组。 */
+	const m = match(url, /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^\/?#:]+)(:(\d+))?/);
+	if (!m)
+		return null;
+
+	const host = m[1];
+	const port = m[3] ? m[3] : (match(url, /^https:/i) ? '443' : '80');
+
+	if (match(host, /^[0-9.]+$/) || match(host, /:/))   /* IPv4 字面量 / IPv6 */
+		return null;
+
+	return { host, port };
+};
+
+/* 用直连 DNS 解析域名 → 返回 IPv4/IPv6 列表。用于直连抓取时给 curl 的
+   `--resolve` 参数：**绕开系统 DNS**（dnsmasq → sing-box 5333 → dns.final，
+   那条链可能在 dns.final 的 detour=默认代理处死掉）。
+   参考 passwall 的 resolve_domain()：busybox nslookup + gid 豁免 DNS。
+   这里 nslookup 本身也在直连 gid（由 suWrap 包住整个 httpFetch 的 sh 命令），
+   所以 nslookup 的 DNS 查询同样不被 nft 的 dns hijack 劫持。 */
+function resolveDomainForCurl(host) {
+	/* 默认直连 DNS：与 passwall 一致用 223.5.5.5；如果 uci 里配了就用配置值。 */
+	let dns = '223.5.5.5';
+	try {
+		const uci = require('uci').cursor();
+		const d = uci.get('homeproxy', 'config', 'china_dns_server') ||
+		          uci.get('homeproxy', 'infra', 'default_dns');
+		/* china_dns_server 可能是 URL（https://…），只认可以当地址的；别乱用。 */
+		if (d && match(d, /^[0-9.]+$/))
+			dns = d;
+	} catch (e) {}
+
+	const out = executeCommand('/usr/bin/nslookup', host, dns);
+	const text = (out.stdout || '') + '\n' + (out.stderr || '');
+	const ips = [];
+	let seen = {};
+	let inAnswer = false;
+
+	for (let line in split(text, '\n')) {
+		line = replace(line, /[ \t]+$/, '');
+		if (match(line, /^\s*Name:/))
+			inAnswer = true;
+		else if (match(line, /^\s*Address\s*\d*\s*:/) && inAnswer) {
+			const m = match(line, /^\s*Address\s*\d*\s*:\s*(\S+)/);
+			if (m) {
+				let ip = m[1];
+				if (match(ip, /^[0-9.]+$/)) {
+					if (!(ip in seen)) { seen[ip] = 1; push(ips, ip); }
+				}
+			}
+		}
+	}
+	/* 也接受 AAAA（nslookup 的同一 Address 行都算）。若全无则返回 null。 */
+	if (!length(ips))
+		return null;
+
+	return ips;
+};
+
 /* 取回正文 + 响应头。curl 用 -D 把响应头写进 stderr（/proc/self/fd/2
    就是本次调用被重定向的那个 stderr），与 wget -S 的输出通道完全一致，
    上层解析逻辑不必区分下载器。用 /proc 而不是 /dev/stderr：OpenWrt 的
@@ -215,7 +311,28 @@ function httpFetch(url, ua, timeout, proxy) {
 		   打不开（`curl: Failed to open /proc/self/fd/2`）。改为：nobody 把响应头
 		   写到自己可写的 /tmp 临时文件（用 shell 的 $$ 生成唯一名），成功后外层
 		   `cat` 到 stderr —— wGETResponse 仍从 output.stderr 取 headers，结构不变。
-		   失败（403/网络错）时 curl 的 stderr 也原样带出，供诊断。 */
+		   失败（403/网络错）时 curl 的 stderr 也原样带出，供诊断。
+
+		   ⚠️ 2026-12-18 233 现场再补一层：**直连的 DNS 也得绕开**。
+		   系统 resolv.conf → dnsmasq → sing-box 5333 → dns.final（可能是
+		   detour=默认代理）—— 代理是死的时这一串解析出不来，直连更新照样失败。
+		   学 passwall：先自己用直连 DNS（nslookup，gid 已豁免）解析出 IP，
+		   再给 curl 加 `--resolve host:port:ip`，curl 就不查系统 DNS 了。 */
+		const hp = urlHostPort(url);
+		if (hp) {
+			const ips = resolveDomainForCurl(hp.host);
+			if (ips && length(ips)) {
+				let res_arg = sprintf('%s:%s:%s', hp.host, hp.port, join(',', ips));
+				const body_opt_r = sprintf(
+					'H=/tmp/.hp_hdr_$$; %s -fsSL --user-agent %s --header %s --connect-timeout 10 --max-time %d --resolve %s -D "$H" %s; rc=$?; cat "$H" >&2 2>/dev/null; rm -f "$H"; exit $rc',
+					shellQuote(fetcher.path), shellQuote(ua), shellQuote('Accept-Encoding: identity'),
+					timeout, shellQuote(res_arg), shellQuote(url));
+
+				return executeCommand('/bin/sh', '-c', suWrap(body_opt_r));
+			}
+			/* 解析不出来：退回原路径（让 curl 自己查系统 DNS，行为与之前一致）。 */
+		}
+
 		const body_opt = sprintf(
 			'H=/tmp/.hp_hdr_$$; %s -fsSL --user-agent %s --header %s --connect-timeout 10 --max-time %d -D "$H" %s; rc=$?; cat "$H" >&2 2>/dev/null; rm -f "$H"; exit $rc',
 			shellQuote(fetcher.path), shellQuote(ua), shellQuote('Accept-Encoding: identity'),

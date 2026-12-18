@@ -3,7 +3,7 @@
 {%-
 import { readfile } from 'fs';
 import { cursor } from 'uci';
-import { isEmpty } from '/etc/homeproxy/scripts/homeproxy.uc';
+import { isEmpty, SUBSCRIPTION_FETCH_GID } from '/etc/homeproxy/scripts/homeproxy.uc';
 
 const fw4 = require('fw4');
 
@@ -276,6 +276,10 @@ chain dstnat {
 	{% if (control_info.listen_interfaces): %}
 	meta iifname {{ array_to_nftarr(control_info.listen_interfaces) }}
 	{%- endif /* listen_interfaces */ %}
+	{# 订阅抓取「只走直连」的 curl 以 GID 豁免（见 homeproxy.uc 的 suWrap）：
+	   它的 DNS 查询不该被劫持进 sing-box（dns.final 可能 detour=默认代理，
+	   代理又恰好是死的 → 直连更新也会解不出域名）。见 SUBSCRIPTION_FETCH_GID。 #}
+	meta skgid {{ SUBSCRIPTION_FETCH_GID }} counter return comment "!{{ cfgname }}: dns hijack bypass (subscription fetch)"
 	meta nfproto { ipv4, ipv6 } udp dport 53 counter redirect to :{{ dns_port }} comment "!{{ cfgname }}: DNS hijack"
 {% endif /* dns_hijacked */ %}
 {% if (match(proxy_mode, /redirect/)): %}

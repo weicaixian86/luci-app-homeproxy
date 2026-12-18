@@ -6433,6 +6433,49 @@ else
 	bad "the all-unchanged branch sets uci without committing: UA switches and subinfo updates are lost"
 fi
 
+# ── 直连更新必须真的直连（2026-12-18 233 现场，学 passwall）──────────────────
+# 两个独立的坑，缺一不可：
+#   ① `su` 缺失时旧 suWrap 静默退化成 root → 既不在 eBPF exclude_uid 里（被
+#      劫持进代理），也没 GID 豁免。233 的 busybox 被裁掉 su applet，于是
+#      「直连更新」实际走代理、而代理是死的 → 订阅更新失败。
+#      修：改用 start-stop-daemon -c nobody:<GID>（busybox 支持，能真 setuid/setgid）。
+#   ② 就算 uid 对了，curl 解析域名仍走系统 DNS（dnsmasq → sing-box 5333 →
+#      dns.final，可能 detour=默认代理）。修：先用直连 DNS 解析出 IP，再给
+#      curl 加 `--resolve host:port:ip`，彻底不查系统 DNS。
+HPUC="$PKG/root/etc/homeproxy/scripts/homeproxy.uc"
+FWUT="$PKG/root/etc/homeproxy/scripts/firewall_post.ut"
+if grep -q 'start-stop-daemon' "$HPUC" \
+   && grep -q 'SUBSCRIPTION_FETCH_GID' "$HPUC" \
+   && grep -q -- '-c %s:%d' "$HPUC"; then
+	ok "direct fetch falls back to start-stop-daemon -c nobody:<gid> when su is missing"
+else
+	bad "direct fetch silently degrades to root without su: eBPF/GID exemption never applies"
+fi
+
+if grep -q 'meta skgid {{ SUBSCRIPTION_FETCH_GID }}' "$FWUT"; then
+	ok "nft exempts the subscription-fetch gid from the DNS hijack (skgid ... return)"
+else
+	bad "the DNS hijack rule has no gid exemption: direct fetch still resolves via sing-box DNS"
+fi
+
+if grep -q 'function resolveDomainForCurl' "$HPUC" \
+   && grep -q 'function urlHostPort' "$HPUC" \
+   && grep -q -- '--resolve %s' "$HPUC"; then
+	ok "direct fetch pre-resolves the host and passes --resolve to curl (bypasses system DNS)"
+else
+	bad "direct fetch relies on system DNS: a dead proxy-side dns.final blocks subscription updates"
+fi
+
+# ucode 的 regexp 不支持非捕获组 (?:...) —— 会抛
+# 「Syntax error: Repetition not preceded by valid expression」。
+# 只查真正的正则字面量（跳过注释行，注释里会写 (?:...) 做说明）。
+if sed -n 's|/\*.*\*/||; /^[[:space:]]*\/\*/d; /^[[:space:]]*\*/d; /^[[:space:]]*\/\//d; p' "$HPUC" \
+   | grep -qE '/[^/]*\(\?:'; then
+	bad "homeproxy.uc uses a non-capturing group (?:...) which ucode's regexp rejects at runtime"
+else
+	ok "no non-capturing groups in homeproxy.uc regexp literals (ucode cannot parse them)"
+fi
+
 # 「有底色就必须有字色」：给元素设了不透明背景却不设 color 时，文字颜色会
 # 继承 LuCI 主题，而主题的文字色与我们的 --hp-surface 不保证配对 —— 深色主题下
 # 就是「深底 + 深字」，正文读不出来。2026-12-18 233 现场：日志页只有带独立
