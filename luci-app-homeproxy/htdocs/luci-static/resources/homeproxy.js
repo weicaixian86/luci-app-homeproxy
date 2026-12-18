@@ -1104,7 +1104,14 @@ return baseclass.extend({
 					   轻灰底把等宽代码与正文分开，暗色主题下用半透明白。以前若
 					   用 rgba(255,255,255,.06) 硬编码，浅色主题下几乎看不见。 */
 					--hp-code-bg:#eef1f5; --hp-code-ink:#33404f; }
-				html[class*="dark"] { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
+				/* 深色 token 的命中条件必须覆盖各家 LuCI 主题的「深色」写法：
+				   · html[class*="dark"]        —— bootstrap-dark 等用 class
+				   · :root[data-darkmode="true"] —— 233 的 fanchmwrt 主题用这个属性
+				   少写一条，主题切到深色时 --hp-surface 仍是 #fff（浅底），
+				   于是整页深色里嵌着一块白底日志框（2026-12-18 233 现场：
+				   页面上半截已是深色，日志框却还是白的）。 */
+				html[class*="dark"],
+				:root[data-darkmode="true"] { --hp-surface:#242930; --hp-wash:#1d2126; --hp-panel:#2b3138; --hp-inset:#2e343b;
 					--hp-line:#3a4149; --hp-line-soft:#333a41; --hp-line-faint:#3d434b; --hp-line-fainter:#30363d;
 					--hp-ok-grad-a:#222b24; --hp-text-strong:#e6e9ed; --hp-text-body:#b6bec7;
 					--hp-text-muted:#97a1ac; --hp-text-faint:#8b95a1;

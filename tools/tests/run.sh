@@ -6406,6 +6406,19 @@ else
 	bad "the winning .hp-chip rule sets a background but no colour: labels can be unreadable"
 fi
 
+# 深色 token 的命中条件必须覆盖各家 LuCI 主题的写法：233 的 fanchmwrt 主题用
+# :root[data-darkmode="true"] 而不是 html[class*="dark"] —— 少写一条的话，主题
+# 切到深色时 --hp-surface 仍是 #fff（浅底），整页深色里嵌着一块白底日志框
+# （2026-12-18 233 现场：页面已是深色、日志框却还是白的）。
+if grep -q ':root\[data-darkmode="true"\]' "$HPJS" \
+   && grep -q 'html\[class\*="dark"\],' "$HPJS" \
+   && grep -q 'data-darkmode="true"\] #homeproxy_status_panel' \
+      "$PKG/htdocs/luci-static/resources/view/homeproxy/client.js"; then
+	ok "the dark token selector also matches the fanchmwrt theme's :root[data-darkmode=true]"
+else
+	bad "dark tokens only match html[class*=dark]: under fanchmwrt's dark mode the log box stays white"
+fi
+
 
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'

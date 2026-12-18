@@ -171,7 +171,8 @@ const statusCss = `
 	transition: color .2s ease;
 }
 html[class*="dark"] #homeproxy_status_panel .hp-status-readout,
-.dark #homeproxy_status_panel .hp-status-readout {
+.dark #homeproxy_status_panel .hp-status-readout,
+:root[data-darkmode="true"] #homeproxy_status_panel .hp-status-readout {
 	border-color: var(--hp-line, #3a4149);
 	background: var(--hp-surface, #242930);
 }
