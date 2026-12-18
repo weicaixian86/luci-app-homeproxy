@@ -43,21 +43,30 @@ index e2c7713..168d4c7 100644
  func providerInfo(server *Server, p adapter.Provider) *badjson.JSONObject {
  	var info badjson.JSONObject
  	proxies := make([]*badjson.JSONObject, 0)
-@@ -58,15 +70,48 @@ func providerInfo(server *Server, p adapter.Provider) *badjson.JSONObject {
+@@ -58,15 +70,57 @@ func providerInfo(server *Server, p adapter.Provider) *badjson.JSONObject {
  	info.Put("vehicleType", C.ProviderDisplayName(p.Type())) // HTTP, File, Compatible
  	info.Put("name", p.Tag())
  	info.Put("proxies", proxies)
 -	info.Put("updatedAt", p.UpdatedAt())
-+	/* Report the plugin's own "last updated" when it owns a seed file: the
-+	   kernel only fills lastUpdated on a real fetch, so a panel "update this
-+	   airport" click (which rewrites the seed, then relies on cache/seed at the
-+	   next start) would otherwise leave updatedAt stuck at zero/old — the panel
-+	   shows "updated 7 hours ago" forever. The seed mtime is exactly when the
-+	   plugin refreshed this subscription. */
++	/* Report the plugin's own "last updated" when it owns a seed file.
++	   ── 为什么**无条件**用种子 mtime，而不是「比内核新才用」──
++	   （2026-12-18 现场，238：LX 面板显示「更新于 1 分钟前」，而它其实
++	   12-13 就再没成功过。实验证明：把种子 mtime 改成 2027-01-01 后
++	   面板立刻显示 2027-01-01，说明取值链路是通的，卡的是判据。）
++	   p.UpdatedAt() 是内核自己的 lastUpdated，只在**内核 fetch 成功**时写入。
++	   而「机场对已过期订阅仍返回 HTTP 200」时，内核会把这次失败当成成功，
++	   把 lastUpdated 写成「现在」——于是种子 mtime（真正的上次成功时刻）
++	   永远比它旧，After() 恒为 false，面板永远显示「刚刚」。
++	   反过来，PKM/LY 这类 fetch 直接失败（404/400/空响应）的机场，
++	   lastUpdated 不被覆盖，mtime 才恰好生效 —— 同一份代码出现两种表现，
++	   正是「不该依赖两个时间谁更新」的证据。
++	   语义上，面板这一栏问的是「**插件上次成功拉取这个订阅**是什么时候」，
++	   那个事实只有插件知道（写在种子 mtime 里），内核的 lastUpdated 记的是
++	   「内核上次尝试 fetch」，两者不是一回事。所以只要种子存在就用它的 mtime。 */
 +	updatedAt := p.UpdatedAt()
 +	if seedProvider, ok := p.(homeProxySeedPathProvider); ok {
 +		if seedPath := seedProvider.HomeProxyInitialPath(); seedPath != "" {
-+			if stat, err := os.Stat(seedPath); err == nil && stat.ModTime().After(updatedAt) {
++			if stat, err := os.Stat(seedPath); err == nil {
 +				updatedAt = stat.ModTime()
 +			}
 +		}

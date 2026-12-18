@@ -2499,11 +2499,26 @@ fi
 # 修法：补丁 004 的 providerInfo 用种子文件 mtime 覆盖 updatedAt。
 if grep -q 'func (s \*ProviderRemote) HomeProxyInitialPath' "$PATCH4" \
    && grep -q 'homeProxySeedPathProvider' "$PATCH4" \
-   && grep -q 'os.Stat(seedPath)' "$PATCH4" \
-   && grep -q 'stat.ModTime().After(updatedAt)' "$PATCH4"; then
+   && grep -q 'os.Stat(seedPath)' "$PATCH4"; then
 	ok "patch 004 reports the seed mtime as provider updatedAt (panel 'updated X ago' moves)"
 else
 	bad "patch 004 does not use the seed mtime: the panel's provider 'updatedAt' stays stale"
+fi
+
+# 种子 mtime 必须**无条件**优先，不能写成「比内核 lastUpdated 新才用」。
+# 2026-12-18 现场（238）：机场对已过期订阅仍返回 HTTP 200 时，内核把这次 fetch
+# 当成成功、把 lastUpdated 写成「现在」；于是种子 mtime（真正的上次成功时刻）
+# 永远比它旧，After() 恒为 false，面板永远显示「刚刚」——LX 就是这样显示成
+# 「更新于 1 分钟前」，而它其实 12-13 就再没成功过。
+# 对照：PKM/LY 的 fetch 直接失败（400/空响应），lastUpdated 不被覆盖，mtime
+# 才恰好生效 —— 同一份代码两种表现，正说明不该依赖「谁更新」。
+# 实验证据：把种子 mtime 改成 2027-01-01 后面板立刻显示 2027-01-01（链路通），
+# 改回 12-13 又变回「刚刚」（判据挡住）；去掉 After() 后 6 个机场的面板时间
+# 与种子 mtime 逐一精确对应。
+if grep -q 'ModTime().After(updatedAt)' "$PATCH4"; then
+	bad "patch 004 only uses the seed mtime when it is newer than the kernel's lastUpdated: a 200-with-expired-body hides the real last-success time"
+else
+	ok "patch 004 prefers the seed mtime unconditionally (the panel shows the plugin's last success, not the kernel's last fetch attempt)"
 fi
 
 # 面板「更新于 X 前」= 种子 mtime（上一条）。因此**任何在「拉取失败」时重写种子
@@ -6108,12 +6123,15 @@ fi
 # route）。这种正文里的节点带 "domain_resolver":"local"，而本机 DNS 里没有叫
 # 'local' 的服务器 —— 新内核(0.4.57)启动即 FATAL `domain resolver not found:
 # local`，服务起不来、综合评分拿不到 /proxies（表现为「一直不评分」）。
+# 判据从「同时有 outbounds 和 dns」放宽为「有 outbounds 数组」（2026-12-18）：
+# 纯节点列表 {outbounds:[...]}（NB 就是）原来会被排除在外，落到「一行一个链接」
+# 分支后关键词永远匹配不上 —— 黑名单对这类订阅完全失效。
 # filter_sub.uc 必须识别这种输入、只取 outbounds 真节点、剥掉 domain_resolver。
 FILTER_SUB="$PKG/root/etc/homeproxy/scripts/filter_sub.uc"
 if grep -q '完整 sing-box 配置的规范化' "$FILTER_SUB" \
    && grep -q 'delete ob.domain_resolver' "$FILTER_SUB" \
    && grep -q "STRATEGY" "$FILTER_SUB" \
-   && grep -q "type(j) == 'object' && type(j.outbounds) == 'array' && ('dns' in j)" "$FILTER_SUB"; then
+   && grep -q "type(j) == 'object' && type(j.outbounds) == 'array')" "$FILTER_SUB"; then
 	ok "filter_sub normalizes full sing-box configs (strips domain_resolver, keeps only node outbounds)"
 else
 	bad "filter_sub passes full sing-box configs through unchanged: nodes keep domain_resolver:local and the core crashes with 'domain resolver not found: local'"
