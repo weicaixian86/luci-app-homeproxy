@@ -770,17 +770,24 @@ function subscription_info_option(url) {
 	return 'subinfo_' + substr(md5(url), 0, 16);
 }
 
+/* 显示名缓存：subscription_display_name 原来是「拿一条 URL 就全列表线性
+   扫一遍」，主循环、per_sub_result 汇总、孤儿统计里反复调用，机场一多
+   就是 O(n²)。URL 列表在单次运行里不变，算一次缓存即可。 */
+let _sub_display_cache = null;
 function subscription_display_name(url) {
-	const names = normalize_list(uci.get(uciconfig, ucisubscription, 'subscription_name')) || [];
-	let index = 0;
-	for (let configured_url in all_subscription_urls) {
-		if (replace(configured_url, /#.*$/, '') === replace(url, /#.*$/, '')) {
+	if (_sub_display_cache === null) {
+		_sub_display_cache = {};
+		const names = normalize_list(uci.get(uciconfig, ucisubscription, 'subscription_name')) || [];
+		let index = 0;
+		for (let configured_url in all_subscription_urls) {
+			const clean = replace(configured_url, /#.*$/, '');
 			const name = trim(names[index] || '');
-			return name || substr(md5(replace(url, /#.*$/, '')), 0, 8);
+			_sub_display_cache[clean] = name || substr(md5(clean), 0, 8);
+			index++;
 		}
-		index++;
 	}
-	return substr(md5(replace(url, /#.*$/, '')), 0, 8);
+	const clean = replace(url, /#.*$/, '');
+	return _sub_display_cache[clean] ?? substr(md5(clean), 0, 8);
 }
 
 function previous_subscription_info(info_option) {
@@ -3358,6 +3365,8 @@ function main() {
 	 * 见本函数开头 `url = replace(url, /#.*$/, ''); groupHash = md5(url);`。
 	 * 两处一旦不一致，这里算出的“合法集合”就和节点上存的 grouphash 对不上，
 	 * 会把好节点全当孤儿删光。 */
+	/* valid_group_hashes 与 live_hashes 是同一个集合（当前所有订阅 URL 的
+	   md5），合并算一次，不再扫两遍。 */
 	const valid_group_hashes = {};
 	for (let u in all_subscription_urls)
 		valid_group_hashes[md5(replace(u, /#.*$/, ''))] = true;
@@ -3384,11 +3393,9 @@ function main() {
 		/* 清掉「订阅 URL 已不存在」的 UA 记忆项（ua_<hash>）。
 		   用户换过 URL（换 token / 换域名）后，旧 hash 的 ua_ 记录会一直留在
 		   uci 里；改几次 URL 就攒几条，越积越多且永远不会再被用到。
-		   只保留当前 subscription_url 列表算出来的 hash 对应的记录。 */
-		const live_hashes = {};
-
-		for (let u in all_subscription_urls)
-			live_hashes[md5(replace(u, /#.*$/, ''))] = true;
+		   只保留当前 subscription_url 列表算出来的 hash 对应的记录。
+		   复用上面已算好的 valid_group_hashes，不再重算。 */
+		const live_hashes = valid_group_hashes;
 
 		const stale_ua = [];
 		const subcfg = uci.get_all(uciconfig, ucisubscription) || {};
@@ -3738,18 +3745,14 @@ function main() {
 	 * subscription_urls 过滤成 1 个再进 main()，所以天然共用同一段汇总。
 	 * 只有一个机场时换个标题措辞，免得「各机场结果（共 1）」读起来别扭。 */
 	let ok_lines = [], bad_lines = [];
+	/* 现有节点数从 uci 里取。先一次性建「显示名 → grouphash」表，
+	   避免每个结果都重新扫一遍 subscription_urls（原来是 O(n²)）。 */
+	const gh_by_name = {};
+	for (let url in subscription_urls)
+		gh_by_name[subscription_display_name(url)] = md5(replace(url, /#.*$/, ''));
+
 	for (let r in per_sub_result) {
-		/* 现有节点数从 uci 里取（失败时是沿用的旧节点，成功时是刚写入的）。
-		   用机场显示名反查 URL 拿 grouphash —— per_sub_result 里的 name 就是
-		   subscription_display_name(url)，同一份配置下两者一一对应。 */
-		let have = 0;
-		for (let url in subscription_urls) {
-			if (subscription_display_name(url) !== r.name)
-				continue;
-			const gh = md5(replace(url, /#.*$/, ''));
-			have = nodes_per_group[gh] ?? 0;
-			break;
-		}
+		const have = nodes_per_group[gh_by_name[r.name]] ?? 0;
 
 		if (r.result === 'failed')
 			push(bad_lines, sprintf('  ✗ %s（%s）：失败 — %s；现有 %d 个节点是上一轮留下的',

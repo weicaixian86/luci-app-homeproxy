@@ -6536,6 +6536,16 @@ else
 	bad "v2rayN base64 variants (URL-safe / BOM / double-encoded) would be rejected as unknown format"
 fi
 
+# 性能：display name / 结果汇总 / 孤儿 hash 集合原来都是 O(n²)（每条记录
+# 全列表重扫），机场一多就是无谓 CPU。改为算一次缓存/查表。
+if grep -q '_sub_display_cache' "$USUB" \
+   && grep -q 'gh_by_name' "$USUB" \
+   && grep -q 'const live_hashes = valid_group_hashes;' "$USUB"; then
+	ok "subscription lookups are cached (display name, group hash map, live hashes) instead of O(n²) rescans"
+else
+	bad "subscription lookups still rescan the URL list per record: O(n²) on airports with many subscriptions"
+fi
+
 # ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿）──────────────────────────────
 # 不同机场挑剔的 UA 不同：237 实测 LY 对 v2rayN 系 UA 返回 403，而 sing-box /
 # mihomo / Clash 都放行。旧的「主 UA + 备 UA」两段式覆盖不到（备 UA 也是 v2rayN
