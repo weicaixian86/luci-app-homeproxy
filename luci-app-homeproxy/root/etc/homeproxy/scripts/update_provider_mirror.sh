@@ -98,6 +98,45 @@ config_get UA subscription user_agent "$UA"
 config_get MIXED_PORT infra mixed_port 5330
 config_get UPDATE_VIA_PROXY subscription update_via_proxy 0
 
+# ── UA 列表：与 update_subscriptions.uc 同一口径 ────────────────────────────
+# `subscription.user_agent` 是**分号分隔的列表**（界面说明：从左到右顺序
+# 探测，第一个成功即用），不是单个 UA。本脚本原来直接把它整个当 UA 发出去，
+# 于是请求头变成
+#   User-Agent: sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31
+# 机场不认识这种拼接值 —— 238 实测：LY 返回 403，镜像永远刷新不了
+# （日志只写「订阅拉取失败，保留旧镜像」，看不出是 UA 的问题；而同一个
+# 地址用 sing-box/1.14.4 单个 UA 就是 200）。结果 uci 与种子已过滤干净，
+# 镜像却停在旧内容，内核 provider 继续显示本该被过滤的节点。
+#
+# 修法：拆成列表，逐个试到「拿到正文」为止；该机场上次成功的 UA
+# （ua_<hash>，由 update_subscriptions.uc 记忆）排第一，与主流程一致。
+UA_LIST=""
+handle_ua() {
+	# 去掉首尾空白；空项跳过。
+	local v
+	v="$(printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+	[ -n "$v" ] || return 0
+	UA_LIST="${UA_LIST:+$UA_LIST|}$v"
+}
+config_list_foreach subscription user_agent handle_ua
+# user_agent 是 option（分号串），config_list_foreach 只对 list 生效，
+# 所以还要显式按 ; 拆一次。
+if [ -z "$UA_LIST" ] && [ -n "$UA" ]; then
+	_old_ifs="$IFS"
+	IFS=';'
+	for _u in $UA; do
+		IFS="$_old_ifs"
+		handle_ua "$_u"
+		IFS=';'
+	done
+	IFS="$_old_ifs"
+	unset _old_ifs _u
+fi
+[ -n "$UA_LIST" ] || UA_LIST="Wget/1.21 (HomeProxy, like v2rayN)"
+
+# 浏览器 UA 兜底（与 update_subscriptions.uc 的候选表末尾一致）。
+UA_LIST="$UA_LIST|Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 # 直连抓取用的 su（BusyBox 常见 /bin/su 或 /usr/bin/su）。有它才能以 nobody
 # 运行 curl、命中 eBPF exclude_uid 真正直连；没有就退化为原 UID。
 SU_BIN=""
@@ -123,6 +162,31 @@ config_list_foreach subscription subscription_url handle_url
 fetch_sub() {
 	local u="$1" FETCH_BODY="$2" FETCH_UI="$3" hdr="$4"
 	rm -f "$FETCH_BODY" "$FETCH_UI" "$hdr"
+	LAST_UA=""
+	# 按 UA 列表逐个试（该机场上次成功的 UA 由调用方排到最前），
+	# 拿到正文即停。与 update_subscriptions.uc 的探测顺序同一口径。
+	# 为什么必须逐个试而不是整串发：整串会被机场判为未知客户端 → 403
+	# （238 实测 LY：整串 403，单个 sing-box/1.14.4 是 200）。
+	local ua_try
+	local _old_ifs="$IFS"
+	IFS='|'
+	for ua_try in $UA_LIST; do
+		IFS="$_old_ifs"
+		[ -n "$ua_try" ] || { IFS='|'; continue; }
+		_fetch_once "$u" "$FETCH_BODY" "$FETCH_UI" "$hdr" "$ua_try"
+		if [ -s "$FETCH_BODY" ]; then
+			LAST_UA="$ua_try"
+			break
+		fi
+		IFS='|'
+	done
+	IFS="$_old_ifs"
+}
+
+# 用单个 UA 抓一次。
+_fetch_once() {
+	local u="$1" FETCH_BODY="$2" FETCH_UI="$3" hdr="$4" ua_try="$5"
+	rm -f "$hdr" 2>/dev/null
 	# 直连时以 nobody 运行 curl：generate_client.uc 把该 UID 写进 eBPF
 	# local.exclude_uid，从而在内核层绕过 eBPF、真正直连（否则 eBPF 把本机
 	# 所有进程劫持进代理出站，出口变成代理节点 IP，被风控拉黑的机场 403）。
@@ -130,7 +194,7 @@ fetch_sub() {
 	#    否则 `su -s /bin/sh <路径>` 会把路径当用户名报 No passwd entry。
 	# 只有「通过代理更新」走 mixed 端口时才用原身份。
 	if [ "$UPDATE_VIA_PROXY" = "1" ]; then
-		curl -fsSL -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+		curl -fsSL -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$ua_try" "$u" -o "$FETCH_BODY" 2>/dev/null
 	else
 		if [ -n "$SU_BIN" ]; then
 			# URL/UA 不能插值进 su 的 shell 程序：单引号会截断命令，&、$() 等
@@ -138,9 +202,9 @@ fetch_sub() {
 			# 含空格、单引号、& 的三种值均不拆分、不执行。
 			HOME=/tmp "$SU_BIN" nobody -s /bin/sh -c \
 				'curl -fsSL -m 15 --compressed -D "$1" -A "$2" "$3" -o "$4" 2>/dev/null' \
-				sh "$hdr" "$UA" "$u" "$FETCH_BODY" 2>/dev/null
+				sh "$hdr" "$ua_try" "$u" "$FETCH_BODY" 2>/dev/null
 		else
-			curl -fsSL -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
+			curl -fsSL -m 15 --compressed -D "$hdr" -A "$ua_try" "$u" -o "$FETCH_BODY" 2>/dev/null
 		fi
 	fi
 	if [ -s "$FETCH_BODY" ]; then
@@ -235,13 +299,24 @@ handle_airport() {
 		return 0
 	fi
 
+	# 该机场上次成功的 UA（update_subscriptions.uc 记在 ua_<hash>）排到最前，
+	# 与主流程的探测顺序一致：命中率最高，也避免每轮都从列表头重试。
+	local remembered_ua
+	remembered_ua="$(uci -q get "homeproxy.subscription.ua_$(printf '%s' "$hash" | cut -c1-16)" 2>/dev/null)"
+	if [ -n "$remembered_ua" ]; then
+		UA_LIST="$remembered_ua|$UA_LIST"
+	fi
+
 	fetch_sub "$url_clean" "$FETCH_BODY" "$FETCH_UI" "$HDR"
 	local body
 	body="$(cat "$FETCH_BODY" 2>/dev/null)"
 	if [ -z "$body" ]; then
-		log "$hash: 订阅拉取失败，保留旧镜像（provider 继续用上次的过滤内容）。"
+		# 把「试过哪些 UA」写进日志：否则只看到「拉取失败」，
+		# 无法判断是网络问题还是 UA 被机场拒（238 现场就是后者）。
+		log "$hash: 订阅拉取失败（已按 UA 列表逐个尝试，未取到正文），保留旧镜像（provider 继续用上次的过滤内容）。"
 		return 1
 	fi
+	[ -n "$LAST_UA" ] && log "$hash: 用 UA「$LAST_UA」取到正文。"
 
 	# 流量/到期（userinfo）优先用 fetch_sub 从订阅 HTTP 响应头抓到的
 	# subscription-userinfo（init.d 启动前会删旧缓存，不能依赖缓存文件）。

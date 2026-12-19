@@ -3965,11 +3965,33 @@ fi
 
 # URL/UA 作为 su 子 shell 的位置参数传递；旧实现把它们插值到单引号命令里，
 # 含 ' 的 URL 直接坏掉，& / $() 还会改变命令语义。
-if grep -q 'sh "\$hdr" "\$UA" "\$u" "\$FETCH_BODY"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+if grep -q 'sh "\$hdr" "\$ua_try" "\$u" "\$FETCH_BODY"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && ! grep -q -- "-c \"curl .*'\$u'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
 	ok "mirror fetch passes URL and UA as positional arguments (no su shell interpolation)"
 else
 	bad "mirror fetch interpolates URL/UA into su shell code: quotes break fetches and shell metacharacters execute"
+fi
+
+# ── 镜像刷新必须按 UA 列表逐个试（2026-12-19 238 现场）─────────────────────
+# `subscription.user_agent` 是分号分隔的**列表**（界面：从左到右顺序探测）。
+# 镜像脚本原来把整串当一个 UA 发出去，请求头变成
+#   User-Agent: sing-box/1.14.4;mihomo/1.18.0;Clash/1.18.0;v2rayN/6.31
+# 机场不认识 → LY 返回 403 → 镜像永远刷新不了。表现极具迷惑性：uci 和种子
+# 都已过滤干净，镜像却停在旧内容，内核 provider 继续显示本该被过滤的节点
+# （用户看到的正是那个 `Expire: 2027-01-04`）。
+# 238 实测同一地址：整串 403；sing-box/1.14.4、mihomo/1.18.0、Clash/1.18.0
+# 均 200；v2rayN/6.31 403。修好后镜像一次刷新成功（14441 → 263600 字节，
+# Expire 消失）。
+if grep -q 'handle_ua' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'UA_LIST=' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q "IFS=';'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q "IFS='|'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -Fq 'subscription.ua_$(printf' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q '_fetch_once' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -Fq '用 UA「$LAST_UA」取到正文' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "mirror refresh walks the semicolon-separated UA list (remembered UA first) instead of sending it as one header"
+else
+	bad "mirror refresh sends the whole UA list as a single User-Agent: airports answer 403 and the mirror never refreshes"
 fi
 
 # 237 现场（0.4.66）：镜像刷新以 nobody 抓取，却把 -D 响应头和 -o 正文写到
