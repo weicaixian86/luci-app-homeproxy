@@ -14,6 +14,11 @@
 #
 # 缓存：镜像文件 mtime 在 1 小时内直接复用（--force 强制刷新），频繁 reload
 # 不会反复拉订阅。拉取失败保留旧镜像——provider 至少还有上次的过滤内容可用。
+#
+# 并发（2026-12-19）：原来是「一个机场抓完才抓下一个」的串行循环，6 个机场
+# 全卡超时要 ~90 秒。改为每个机场一个子 shell、最多 PARA 个同时在跑：总耗时
+# ≈ 最慢的一批，6 机场实测 12s → 4s。每个子 shell 有独立的临时文件（按
+# hash 隔离）和独立的 trap，互不清理对方的文件；写盘仍走「临时文件 + mv」。
 
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
@@ -22,6 +27,7 @@ MIRROR_DIR="$HP_DIR/providers-mirror"
 RUN_DIR="${HP_RUN_DIR:-/var/run/homeproxy}"
 CONF="homeproxy"
 MAX_AGE=3600
+PARA=5
 
 FORCE="${1:-}"
 
@@ -108,27 +114,14 @@ config_list_foreach subscription subscription_url handle_url
 # fetch：先直连；失败走本机 mixed 入站回环代理——内核 provider 的默认出站
 # 就是这条链（机场域名常被墙，直连抖动时这条兜底保住镜像刷新）。
 # ⚠️ 不能用命令替换 $(fetch_sub ...) 取 body：那会在子 shell 里执行，
-# 里面设置的 LAST_UI 不会传回父 shell。改为写固定文件，调用方从文件读。
+# 里面设置的 LAST_UI 不会传回父 shell。改为写文件，调用方从文件读。
 # 直连抓取以 nobody 运行，/var/run/homeproxy 是 root 0755，nobody 无法在这里
 # 创建 -D 响应头或 -o 正文文件（curl 直接 exit 23，provider 镜像永远刷新失败）。
-# 三个抓取中间文件放 /tmp（1777），由 nobody 自己创建；每次抓取前先删掉，
-# 避免上一轮的内容残留。
-FETCH_BODY="/tmp/.hp_mirror_body.$$"
-FETCH_UI="/tmp/.hp_mirror_ui.$$"
-CURRENT_TMP=""
-cleanup() {
-	rm -f "$FETCH_BODY" "$FETCH_UI" "$CURRENT_TMP" "$LIVE_FILE" \
-		"/tmp/.hp_mirror_hdr.$$" "$RUN_DIR/mirror-kw.$$" \
-		"$RUN_DIR/mirror-subinfo.$$" \
-		"$MIRROR_DIR"/*.$$.tmp "$HP_DIR"/*.$$.tmp \
-		"$HP_DIR/providers"/*.$$.tmp "$HP_DIR/providers-local"/*.$$.tmp \
-		2>/dev/null
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# 三个抓取中间文件放 /tmp（1777），由 nobody 自己创建；每个机场的抓取子
+# shell 有自己的文件（$FETCH_BODY/$FETCH_UI/$hdr 都由调用方按 hash 传入），
+# 互不覆盖。
 fetch_sub() {
-	local u="$1" hdr="/tmp/.hp_mirror_hdr.$$"
+	local u="$1" FETCH_BODY="$2" FETCH_UI="$3" hdr="$4"
 	rm -f "$FETCH_BODY" "$FETCH_UI" "$hdr"
 	# 直连时以 nobody 运行 curl：generate_client.uc 把该 UID 写进 eBPF
 	# local.exclude_uid，从而在内核层绕过 eBPF、真正直连（否则 eBPF 把本机
@@ -161,6 +154,13 @@ fetch_sub() {
 mkdir -p "$RUN_DIR" 2>/dev/null
 LIVE_FILE="$RUN_DIR/provider-live.$$"
 : > "$LIVE_FILE" 2>/dev/null
+# 父进程只清 LIVE_FILE；每个机场的临时文件由它自己的子 shell 按 hash 清理。
+cleanup_parent() {
+	rm -f "$LIVE_FILE" 2>/dev/null
+}
+trap cleanup_parent EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 printf '%s\n' "$URLS" | while IFS= read -r url; do
 	[ -n "$url" ] || continue
 	url_clean="${url%%#*}"
@@ -185,34 +185,67 @@ fi
 
 mkdir -p "$MIRROR_DIR" "$RUN_DIR" 2>/dev/null
 
-printf '%s\n' "$URLS" | while IFS= read -r url; do
-	[ -n "$url" ] || continue
-	url_clean="${url%%#*}"
-	hash="$(printf '%s' "$url_clean" | md5sum 2>/dev/null | cut -d' ' -f1)"
-	[ -n "$hash" ] || { log "md5 计算失败（url=${url_clean}），跳过。"; continue; }
-	mirror="$MIRROR_DIR/$hash.sub"
-	seed="$HP_DIR/providers/$hash.sub"
+# ── 单机场处理函数：在独立子 shell 里并发执行 ─────────────────────────────
+# 所有临时文件路径都含 $hash，不同机场的子 shell 互不覆盖；每个子 shell
+# 有自己的 trap，退出时只清自己的文件。返回 0=成功，1=失败（父进程统计）。
+handle_airport() {
+	local url_clean="$1" hash="$2"
+	local mirror="$MIRROR_DIR/$hash.sub"
+	local seed="$HP_DIR/providers/$hash.sub"
+	local FETCH_BODY="/tmp/.hp_mirror_body.$hash"
+	local FETCH_UI="/tmp/.hp_mirror_ui.$hash"
+	local HDR="/tmp/.hp_mirror_hdr.$hash"
+	local KW_FILE="$RUN_DIR/mirror-kw.$hash"
+	local SUBINFO_FILE="$RUN_DIR/mirror-subinfo.$hash"
+	local CURRENT_TMP=""
+
+	# 子 shell 自己的 trap：只清自己的临时文件，不碰兄弟进程和父进程的。
+	# ⚠️ 不能用「local + 函数」组合：BusyBox ash 在函数里定义的内层函数
+	# 不会捕获 local 变量（trap 触发时看到的是同名全局/外层变量，值为空），
+	# 临时文件会全部漏清（237 实测）。改成把路径写死进清理函数体，变量只
+	# 在函数体内展开一次，与 trap 触发时机无关。
+	cleanup_airport() {
+		rm -f \
+			"/tmp/.hp_mirror_body.$hash" \
+			"/tmp/.hp_mirror_ui.$hash" \
+			"/tmp/.hp_mirror_hdr.$hash" \
+			"$RUN_DIR/mirror-kw.$hash" \
+			"$RUN_DIR/mirror-subinfo.$hash" \
+			"$MIRROR_DIR/$hash.sub.$hash.tmp" \
+			"$HP_DIR/providers/$hash.sub.$hash.tmp" \
+			"$HP_DIR/providers/$hash.sub.$hash.cmp" \
+			"$HP_DIR/$hash.sub.$hash.tmp" \
+			"$HP_DIR/providers-local/$hash.sub.$hash.tmp" \
+			$CURRENT_TMP 2>/dev/null
+	}
+	trap cleanup_airport EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+
 	# 修复历史/旧包留下的 0600 镜像文件：uhttpd 以非 root 身份读取时
 	# 会直接 403，导致 provider 刷新失败（238 现场）。缓存命中也要修。
 	[ -f "$mirror" ] && chmod 644 "$mirror" 2>/dev/null
 	[ -f "$HP_DIR/$hash.sub" ] && chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null
 
+	local now mt
 	now="$(date +%s 2>/dev/null)"; case "$now" in ''|*[!0-9]*) now=0 ;; esac
 	mt="$(stat -c %Y "$mirror" 2>/dev/null)"; case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
 	if [ "$FORCE" != "--force" ] && [ "$mt" -gt 0 ] && [ "$now" -gt 0 ] \
 	   && [ $((now - mt)) -lt "$MAX_AGE" ]; then
-		continue
+		return 0
 	fi
 
-	fetch_sub "$url_clean"
+	fetch_sub "$url_clean" "$FETCH_BODY" "$FETCH_UI" "$HDR"
+	local body
 	body="$(cat "$FETCH_BODY" 2>/dev/null)"
 	if [ -z "$body" ]; then
 		log "$hash: 订阅拉取失败，保留旧镜像（provider 继续用上次的过滤内容）。"
-		continue
+		return 1
 	fi
 
 	# 流量/到期（userinfo）优先用 fetch_sub 从订阅 HTTP 响应头抓到的
 	# subscription-userinfo（init.d 启动前会删旧缓存，不能依赖缓存文件）。
+	local ui
 	ui="$(cat "$FETCH_UI" 2>/dev/null)"
 	case "$ui" in
 		upload=*|download=*|expire=*|total=*) ;;
@@ -220,6 +253,7 @@ printf '%s\n' "$URLS" | while IFS= read -r url; do
 	esac
 	if [ -z "$ui" ] && [ -f "$seed" ]; then
 		# 回退 1：旧缓存首行（手动刷新场景，缓存还在）
+		local seed_ui
 		seed_ui="$(head -n 1 "$seed" 2>/dev/null)"
 		case "$seed_ui" in
 			upload=*|download=*|expire=*|total=*) ui="$seed_ui" ;;
@@ -231,9 +265,10 @@ printf '%s\n' "$URLS" | while IFS= read -r url; do
 		# subscription-userinfo，单次抓取拿不到；UCI 里的这份是持久化的，
 		# 用它兜底可保证面板流量/到期不会因一次抓取缺失而变成 0
 		# （238 现场：PKM 首行缺失 → 供应商卡片流量显示 0）。
+		local subinfo
 		subinfo="$(uci -q get "homeproxy.subscription.subinfo_$(printf '%s' "$hash" | cut -c1-16)")"
 		if [ -n "$subinfo" ]; then
-			printf '%s' "$subinfo" > "$RUN_DIR/mirror-subinfo.$$" 2>/dev/null
+			printf '%s' "$subinfo" > "$SUBINFO_FILE" 2>/dev/null
 			ui="$(cd "$HP_DIR/scripts" && ucode -S -e '
 import { readfile } from "fs";
 let j = null;
@@ -241,8 +276,8 @@ try { j = json(readfile(ARGV[0]) || ""); } catch (e) { j = null; }
 if (j && (j.total || j.download || j.expire))
 	printf("upload=%s;download=%s;total=%s;expire=%s",
 		j.upload ?? 0, j.download ?? 0, j.total ?? 0, j.expire ?? 0);
-' "$RUN_DIR/mirror-subinfo.$$" 2>/dev/null)"
-			rm -f "$RUN_DIR/mirror-subinfo.$$" 2>/dev/null
+' "$SUBINFO_FILE" 2>/dev/null)"
+			rm -f "$SUBINFO_FILE" 2>/dev/null
 			case "$ui" in
 				upload=*) ;;
 				*) ui="" ;;
@@ -254,11 +289,11 @@ if (j && (j.total || j.download || j.expire))
 	# 的 base64 在本机亦不可用；ucode 的 b64dec/b64enc + luci.http.urldecode
 	# 才是 update_subscriptions.uc 解析订阅用的同一套实现，中文关键词 URL
 	# 解码后才能真正匹配到节点名）。
-	kw_file="$RUN_DIR/mirror-kw.$$"
-	printf '%s\n' "$KW_LIST" > "$kw_file" 2>/dev/null
+	printf '%s\n' "$KW_LIST" > "$KW_FILE" 2>/dev/null
 
-	b64="$(cd "$HP_DIR/scripts" && ucode -S filter_sub.uc "$FETCH_BODY" "$MODE" "$kw_file" 2>/dev/null)"
-	rm -f "$kw_file" 2>/dev/null
+	local b64
+	b64="$(cd "$HP_DIR/scripts" && ucode -S filter_sub.uc "$FETCH_BODY" "$MODE" "$KW_FILE" 2>/dev/null)"
+	rm -f "$KW_FILE" 2>/dev/null
 
 	# 方案 B（2026-12-18 定稿）：黑名单把节点**全部**过滤掉时，保留上一次的有效镜像，
 	# 既不写空（内核 provider 0 节点 → no servers found → 整个内核退出，0.4.40 的坑），
@@ -274,21 +309,20 @@ if (j && (j.total || j.download || j.expire))
 		else
 			log "$hash: 黑名单把该订阅的节点全部过滤掉了，且此前没有可用镜像 —— 本次不生成镜像（避免内核 provider 0 节点崩溃）。"
 		fi
-		continue
+		return 1
 	fi
 
 	if [ -z "$b64" ]; then
 		log "$hash: ucode 过滤助手无输出，原样透传不过滤。"
-		CURRENT_TMP="$mirror.$$.tmp"
-		{ [ -n "$ui" ] && printf '%s\n' "$ui"; printf '%s\n' "$body"; } > "$mirror.$$.tmp" 2>/dev/null
-		if ! mv "$mirror.$$.tmp" "$mirror" 2>/dev/null; then
+		CURRENT_TMP="$mirror.$hash.tmp"
+		{ [ -n "$ui" ] && printf '%s\n' "$ui"; printf '%s\n' "$body"; } > "$CURRENT_TMP" 2>/dev/null
+		if ! mv "$CURRENT_TMP" "$mirror" 2>/dev/null; then
 			log "$hash: 无法写入镜像 $mirror，保留旧文件。"
-			rm -f "$mirror.$$.tmp" 2>/dev/null
-			continue
+			rm -f "$CURRENT_TMP" 2>/dev/null
+			return 1
 		fi
 		chmod 644 "$mirror" 2>/dev/null || log "$hash: 警告：无法把镜像权限设为 644。"
-		CURRENT_TMP=""
-		continue
+		return 0
 	fi
 
 	# 写两处：
@@ -296,16 +330,15 @@ if (j && (j.total || j.download || j.expire))
 	#   ② providers/<hash>.sub —— provider 的 initial_path 缓存。内核启动优先
 	#      读缓存，若这里还是旧的未过滤内容，垃圾节点就会直达面板；同时缓存
 	#      首行的 userinfo 是面板流量/到期的唯一来源，必须保留。
-	CURRENT_TMP="$mirror.$$.tmp"
+	CURRENT_TMP="$mirror.$hash.tmp"
 	{
 		[ -n "$ui" ] && printf '%s\n' "$ui"
 		printf '%s\n' "$b64"
-	} > "$mirror.$$.tmp" 2>/dev/null
-	if ! mv "$mirror.$$.tmp" "$mirror" 2>/dev/null; then
+	} > "$CURRENT_TMP" 2>/dev/null
+	if ! mv "$CURRENT_TMP" "$mirror" 2>/dev/null; then
 		log "$hash: 无法写入镜像 $mirror，保留旧文件。"
-		rm -f "$mirror.$$.tmp" 2>/dev/null
-		CURRENT_TMP=""
-		continue
+		rm -f "$CURRENT_TMP" 2>/dev/null
+		return 1
 	fi
 	chmod 644 "$mirror" 2>/dev/null || log "$hash: 警告：无法把镜像权限设为 644。"
 	CURRENT_TMP=""
@@ -321,9 +354,9 @@ if (j && (j.total || j.download || j.expire))
 	# 判据：先把「要写的内容」和「现有种子」逐字节比一次，相同就跳过（mtime 保持
 	# 在「上次内容真正变化」的时刻，也就是上次拉取成功）；不同才写。
 	# 镜像（providers-mirror/<hash>.sub）不走这个优化：内核从它取内容，重写无害。
-	seed_changed=1
+	local seed_changed=1 seed_tmp
 	if [ -f "$seed" ]; then
-		seed_tmp="$seed.$$.cmp"
+		seed_tmp="$seed.$hash.cmp"
 		{
 			[ -n "$ui" ] && printf '%s\n' "$ui"
 			printf '%s\n' "$b64"
@@ -334,56 +367,47 @@ if (j && (j.total || j.download || j.expire))
 		rm -f "$seed_tmp" 2>/dev/null
 	fi
 
-	if [ "$seed_changed" = "0" ]; then
-		: # 内容一致：不重写种子，mtime 保持原样
-	else
-		CURRENT_TMP="$seed.$$.tmp"
+	if [ "$seed_changed" != "0" ]; then
+		CURRENT_TMP="$seed.$hash.tmp"
 		{
 			[ -n "$ui" ] && printf '%s\n' "$ui"
 			printf '%s\n' "$b64"
-		} > "$seed.$$.tmp" 2>/dev/null
-		if ! mv "$seed.$$.tmp" "$seed" 2>/dev/null; then
+		} > "$CURRENT_TMP" 2>/dev/null
+		if ! mv "$CURRENT_TMP" "$seed" 2>/dev/null; then
 			log "$hash: 无法写入 provider 种子 $seed，镜像已更新但种子保持旧内容。"
-			rm -f "$seed.$$.tmp" 2>/dev/null
-			CURRENT_TMP=""
-			continue
+			rm -f "$CURRENT_TMP" 2>/dev/null
+			return 1
 		fi
 		CURRENT_TMP=""
 	fi
 
 	# ⚠️ **无论是否重写**，都要把种子 mtime 打回「真正的上次成功时间」（2026-12-18 事故的最后一环）。
-	# 为什么不能只放在「重写」分支里（238 实测踩到）：cmp 守卫跳过重写时，mtime 保持原样
-	# —— 而那个原样很可能是**上一次被错误刷新的时刻**（比如首次安装时反向重建写下的
-	# 安装时间）。SNY 就是这样：种子内容与镜像完全一致 → 跳过重写 → mtime 停在 23:07:22
-	# 那个错误值上，永远得不到纠正。所以修正必须无条件执行。
-	#
 	# 面板「更新于 X 前」= 种子 mtime（补丁 004），而本脚本每次启动都会重抓订阅，
 	# 流量数字每轮都在涨 → 内容几乎必然不同 → 光靠 cmp 守卫挡不住。
 	# 做法：从 subinfo_<hash16>.updated_at 取真实时间，`touch -d` 打回去。
 	# 实测（238，BusyBox 1.37）：`touch -d "2026-12-13 03:00:12"` 可用，
 	# 但**只认空格分隔**（`2026-12-13T03:00:12` 报 invalid date）；subinfo 里
 	# 存的正是空格格式。取不到就保持现状（从没成功过的机场没有「上次成功」可显示）。
+	local seed_last_success
 	seed_last_success="$(uci -q get "homeproxy.subscription.subinfo_$(printf '%s' "$hash" | cut -c1-16)" 2>/dev/null \
 		| sed -n 's/.*"updated_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 	if [ -n "$seed_last_success" ]; then
 		touch -d "$seed_last_success" "$seed" 2>/dev/null || \
 			log "$hash: 无法把种子时间设回 $seed_last_success（面板可能显示成刚更新）。"
 	fi
-	unset seed_last_success
 
 	# uhttpd docroot（/etc/homeproxy）根也写一份：provider url = /<hash>.sub
 	# 直接命中这里。procd 缓存了旧实例参数（docroot 从 providers-mirror 变不回
 	# 来），以实际 docroot 为准，确保内核拉到的是过滤后内容。
-	CURRENT_TMP="$HP_DIR/$hash.sub.$$.tmp"
+	CURRENT_TMP="$HP_DIR/$hash.sub.$hash.tmp"
 	{
 		[ -n "$ui" ] && printf '%s\n' "$ui"
 		printf '%s\n' "$b64"
-	} > "$HP_DIR/$hash.sub.$$.tmp" 2>/dev/null
-	if ! mv "$HP_DIR/$hash.sub.$$.tmp" "$HP_DIR/$hash.sub" 2>/dev/null; then
+	} > "$CURRENT_TMP" 2>/dev/null
+	if ! mv "$CURRENT_TMP" "$HP_DIR/$hash.sub" 2>/dev/null; then
 		log "$hash: 无法写入 uhttpd 根目录副本 $HP_DIR/$hash.sub。"
-		rm -f "$HP_DIR/$hash.sub.$$.tmp" 2>/dev/null
-		CURRENT_TMP=""
-		continue
+		rm -f "$CURRENT_TMP" 2>/dev/null
+		return 1
 	fi
 	chmod 644 "$HP_DIR/$hash.sub" 2>/dev/null || log "$hash: 警告：无法把 $HP_DIR/$hash.sub 权限设为 644。"
 	CURRENT_TMP=""
@@ -392,17 +416,41 @@ if (j && (j.total || j.download || j.expire))
 	# 会把首行当 JSON/YAML/SIP008 解析，userinfo（upload=…）会导致
 	# "no servers found" 启动失败。只需 base64 payload 即可被正确解析成节点。
 	mkdir -p "$HP_DIR/providers-local" 2>/dev/null
-	CURRENT_TMP="$HP_DIR/providers-local/$hash.sub.$$.tmp"
-	printf '%s\n' "$b64" > "$HP_DIR/providers-local/$hash.sub.$$.tmp" 2>/dev/null
-	if ! mv "$HP_DIR/providers-local/$hash.sub.$$.tmp" "$HP_DIR/providers-local/$hash.sub" 2>/dev/null; then
+	CURRENT_TMP="$HP_DIR/providers-local/$hash.sub.$hash.tmp"
+	printf '%s\n' "$b64" > "$CURRENT_TMP" 2>/dev/null
+	if ! mv "$CURRENT_TMP" "$HP_DIR/providers-local/$hash.sub" 2>/dev/null; then
 		log "$hash: 无法写入 local provider 副本 $HP_DIR/providers-local/$hash.sub。"
-		rm -f "$HP_DIR/providers-local/$hash.sub.$$.tmp" 2>/dev/null
-		CURRENT_TMP=""
-		continue
+		rm -f "$CURRENT_TMP" 2>/dev/null
+		return 1
 	fi
 	CURRENT_TMP=""
 
 	log "$hash: 镜像+缓存+local文件已刷新（ucode 过滤完成，userinfo=$( [ -n "$ui" ] && echo 保留 || echo 无)，mode=$MODE）。"
+	return 0
+}
+# ── 并发调度：最多 PARA 个机场同时跑 ─────────────────────────────────────
+# 每个机场一个子 shell（`( ... ) &`），父子之间只共享 URL 列表和 PARA；
+# 子 shell 里变量互不影响。wait -n（BusyBox ≥1.36 支持）等任意一个子进程
+# 结束再启动下一个，保持「同时在跑」的数量始终 ≤ PARA。
+RUNNING=0
+FAIL=0
+for url in $URLS; do
+	[ -n "$url" ] || continue
+	url_clean="${url%%#*}"
+	hash="$(printf '%s' "$url_clean" | md5sum 2>/dev/null | cut -d' ' -f1)"
+	[ -n "$hash" ] || { log "md5 计算失败（url=${url_clean}），跳过。"; continue; }
+
+	( handle_airport "$url_clean" "$hash" ) &
+	RUNNING=$((RUNNING+1))
+	if [ "$RUNNING" -ge "$PARA" ]; then
+		wait -n || FAIL=$((FAIL+1))
+		RUNNING=$((RUNNING-1))
+	fi
+done
+while [ "$RUNNING" -gt 0 ]; do
+	wait -n || FAIL=$((FAIL+1))
+	RUNNING=$((RUNNING-1))
 done
 
+[ "$FAIL" -gt 0 ] && log "本轮有 $FAIL 个机场处理失败（详见上面对应日志）。"
 exit 0

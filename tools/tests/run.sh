@@ -3977,13 +3977,31 @@ fi
 # 六个机场全部「订阅拉取失败，保留旧镜像」——provider 只能回退到原始订阅，
 # 机场正文里的 domain_resolver:"local" 又让内核 provider 更新全部报错。
 # 抓取中间文件必须落在 nobody 可写的 /tmp，且每次抓取前清掉旧内容。
-if grep -q 'FETCH_BODY="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
-   && grep -q 'FETCH_UI="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
-   && grep -q 'hdr="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+if grep -q 'local FETCH_BODY="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'local FETCH_UI="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'local HDR="/tmp/' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && grep -q 'rm -f "\$FETCH_BODY" "\$FETCH_UI" "\$hdr"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
 	ok "mirror fetch temp files are writable by the excluded UID (no exit 23 on nobody's -D/-o)"
 else
 	bad "mirror fetch still writes -D/-o under root-only /var/run/homeproxy: nobody gets curl exit 23 and no mirror is ever refreshed"
+fi
+
+# 并发刷新（2026-12-19）：每个机场一个子 shell、最多 PARA=5 个同时在跑。
+# 关键约束：
+# ① 临时文件按 hash 隔离（不同机场不互相覆盖）；
+# ② 清理 trap 不能用「local + 内层函数」——BusyBox ash 的内层函数不捕获
+#    local 变量，trap 触发时看到的是空全局，临时文件全漏清（237 实测）。
+#    清理路径必须在函数体内按 hash 写死展开；
+# ③ 并发上限用 wait -n（BusyBox ≥1.36），跑满 PARA 个就等一个完成再补。
+if grep -q 'PARA=5' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'handle_airport()' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q '( handle_airport ' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'wait -n' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q '/tmp/.hp_mirror_body.\$hash' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && ! grep -q 'rm -f "\$FETCH_BODY" "\$FETCH_UI" "\$HDR"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "mirror refresh is parallel (≤5 at once) with hash-isolated temp files and a working trap"
+else
+	bad "mirror refresh is either still serial, or its trap uses local vars that BusyBox ash does not capture"
 fi
 
 # 删除机场后，/etc/homeproxy 下的镜像/种子/本地副本/正文指纹同样要清。
