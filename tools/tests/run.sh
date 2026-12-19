@@ -3460,6 +3460,21 @@ else
 	bad "scorer backoff is not adaptive: fixed thresholds misfire on small devices / short node counts"
 fi
 
+# 2026-12-19 237 现场：所有评分组的当前节点都指向已过期的 LX，quick 把
+# 6/7 判成系统性故障并退避；旧代码只在 recheck 为真时才试排行候选，退避
+# 反而挡住了唯一能恢复的切换（候选 iKuuu 实测 177ms 可用），形成死锁。
+# 退避判定为 false 时也必须用 quick_failures 试候选：全部切走就提前解除
+# 退避；仍有未解决才维持退避且不触发全量评分。
+if grep -q 'const fallback = length(quick_failures)' "$SN" \
+   && grep -q '维持系统性故障退避，不触发全量评分' "$SN" \
+   && grep -q '排行候选已切换成功，提前解除系统性故障退避' "$SN" \
+   && grep -q '已有排行候选切换成功，出站可用' "$SN" \
+   && grep -q '触发全量评分处理剩余' "$SN"; then
+	ok "quick failover still tries ranked candidates during backoff (one dead airport cannot deadlock the switch)"
+else
+	bad "quick failover skips candidates during backoff: a single dead airport keeps every group pinned and blocks recovery"
+fi
+
 CG="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
 if grep -q 'oom_score_adj' "$CG" \
    && grep -q 'protect_core_from_oom' "$CG" \

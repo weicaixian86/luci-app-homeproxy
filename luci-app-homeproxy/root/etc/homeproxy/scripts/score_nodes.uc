@@ -1854,8 +1854,21 @@ function quick_apply_fallbacks() {
 			log(sprintf('[flap-warn] %s 近 %d 小时回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整',
 				tag, int(FLAP_WINDOW_SECS / 3600), fg.flap_window));
 	}
-	if (switched > 0)
+	if (switched > 0) {
+		/* 退避期间也可能走到这里：当前节点全指向同一家已死机场（如 LX），
+		   但排行候选来自其它机场且实测可用。只要切成功至少一组，就证明
+		   出站链本身是通的：解除退避，剩余没有候选的组交给全量评分去
+		   探测（否则退避会一直挡住全量评分，剩余组永远卡在死节点上）。
+		   若一组都没切成功，才维持退避，避免真断网时全量评分自激。 */
+		if ((state.backoff_until ?? 0) > 0) {
+			state.backoff_until = 0;
+			if (unresolved == 0)
+				log('[backoff] 排行候选已切换成功，提前解除系统性故障退避。');
+			else
+				log('[backoff] 已有排行候选切换成功，出站可用；解除退避，剩余组交给全量评分。');
+		}
 		save_state(state);
+	}
 	return { switched: switched, unresolved: unresolved, summary: summary };
 }
 
@@ -1899,16 +1912,32 @@ if (quick_mode && !speed_only) {
 			const recheck = quick_check();
 			if (recheck || quick_backoff_until > 0 || quick_backoff_clear) {
 				apply_quick_updates();
-				if (recheck) {
-					const fallback = quick_apply_fallbacks();
-					if (fallback.unresolved > 0) {
+				/* quick_check() 判定系统性故障时返回 false，但 quick_failures
+				   已经填好；旧代码只在 recheck 为真时才试排行候选，于是
+				   「全组当前节点都指向同一家已死机场」会一直退避，候选
+				   （其它机场）永远得不到实测机会。这里改为只要本轮有故障
+				   节点就先试候选：全部解决就解除退避；仍有未解决才维持
+				   退避、不触发全量评分。 */
+				const fallback = length(quick_failures)
+					? quick_apply_fallbacks()
+					: { switched: 0, unresolved: 0, summary: [] };
+				if (fallback.unresolved > 0) {
+					if (quick_backoff_until > 0 && fallback.switched == 0) {
+						log(sprintf('==== 即时切换仍有 %d 组未解决，维持系统性故障退避，不触发全量评分 ====',
+							fallback.unresolved));
+						lock_release();
+						result = { result: true, backoff: true, changes: fallback.switched, summary: fallback.summary };
+					} else {
+						if (fallback.switched > 0)
+							log(sprintf('==== 已切换 %d 组候选，触发全量评分处理剩余 %d 组 ====',
+								fallback.switched, fallback.unresolved));
 						result = run(true);
 						log(sprintf('==== 即时评分（故障触发）完成：变更 %d 项 ====', length(result.summary ?? [])));
-					} else {
-						lock_release();
-						result = { result: true, changes: fallback.switched, summary: fallback.summary };
-						log(sprintf('==== 即时切换（排行候选）完成：切换 %d 组，未触发全量评分 ====', fallback.switched));
 					}
+				} else if (length(quick_failures)) {
+					lock_release();
+					result = { result: true, changes: fallback.switched, summary: fallback.summary };
+					log(sprintf('==== 即时切换（排行候选）完成：切换 %d 组，未触发全量评分 ====', fallback.switched));
 				} else {
 					lock_release();
 					result = { result: true, backoff: true, changes: 0, summary: [] };
