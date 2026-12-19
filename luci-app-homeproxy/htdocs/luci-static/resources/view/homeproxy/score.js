@@ -512,7 +512,7 @@ function renderScoreCards() {
 			};
 			/* 基础评分必做：不传 0（关闭），选项里也没有它。 */
 			const baseSel = E('select', {}, intervalValues(s.score_update_interval,
-				[15, 20, 30, 40, 50, 60], false));
+				[10, 15, 20, 30, 40, 50, 60], false));
 			/* 基础评分探测参数（2026-12-08 用户需求）：批大小 / 失败重试 /
 			   单节点超时。后端超时落库为毫秒，这里按秒显示。批大小越小，
 			   1 vCPU 设备的瞬时压力越低，但一轮全量耗时越长。 */
