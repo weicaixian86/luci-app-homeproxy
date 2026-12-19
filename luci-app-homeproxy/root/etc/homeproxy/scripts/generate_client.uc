@@ -1068,22 +1068,9 @@ function provider_mirror_path(group_hash) {
 	return sprintf('%s/providers-mirror/%s.sub', HP_DIR, group_hash);
 }
 
-function provider_mirror_exists(group_hash) {
-	let fp = null;
-	try {
-		fp = open(provider_mirror_path(group_hash), 'r');
-	} catch (e) {
-		return false;
-	}
-	if (!fp)
-		return false;
-	try { fp.close(); } catch (e) {}
-	return true;
-}
-
 /* 方案 B：内核 provider 无节点过滤能力，让 provider 改从本机回环镜像
    （init.d 起的 uhttpd 实例，仅 127.0.0.1 可达）拉取「已按导入同一套关键词
-   过滤」的订阅内容；镜像缺失时退回原始 URL（行为同旧版）。
+   过滤」的订阅内容。
    路径用根级 /<hash>.sub：镜像脚本会把过滤内容写到 uhttpd docroot 根
    （/etc/homeproxy/<hash>.sub），与 procd 实际使用的 docroot 匹配。 */
 function provider_mirror_url(group_hash) {
@@ -1293,6 +1280,41 @@ function rebuild_provider_seed_from_uci(group_hash) {
 	return true;
 }
 
+/* 镜像丢失/损坏但旧种子仍有效时，直接把种子复制成回环镜像。
+   不能把 url 退回原始订阅：内核后台刷新会绕过 filter_sub.uc，机场一旦只返回
+   「订阅已过期/请续费」提示，原种子里的几十个旧节点就会被这两个提示节点替换
+   （237 LX 实测：种子 41 个，内核只剩 2 个）。种子本来就是上次成功时过滤后的
+   内容，原样复用既能保住旧节点，也不会刷新种子 mtime、伪造「更新于刚刚」。 */
+function provider_mirror_from_seed(group_hash) {
+	const seed_path = provider_seed_path(group_hash),
+	      mirror_path = provider_mirror_path(group_hash),
+	      tmp_path = sprintf('%s.generate.%d.tmp', mirror_path, time());
+	let body = null;
+	try { body = readfile(seed_path); } catch (e) { return false; }
+	if (isEmpty(body))
+		return false;
+
+	if (system(sprintf('mkdir -p %s', shellQuote(HP_DIR + '/providers-mirror'))) !== 0)
+		return false;
+	try {
+		writefile(tmp_path, body);
+	} catch (e) {
+		system(sprintf('rm -f %s 2>/dev/null', shellQuote(tmp_path)));
+		return false;
+	}
+	/* 写盘不完整时不能把半截文件 mv 成正式镜像。 */
+	if (!provider_content_has_nodes(tmp_path) ||
+	    system(sprintf('chmod 600 %s && mv %s %s && chmod 644 %s',
+		shellQuote(tmp_path), shellQuote(tmp_path), shellQuote(mirror_path),
+		shellQuote(mirror_path))) !== 0) {
+		system(sprintf('rm -f %s 2>/dev/null', shellQuote(tmp_path)));
+		return false;
+	}
+	_hp_log(sprintf('订阅 %s 的镜像缺失/无效，已复用上次成功的 provider 种子，不回退原始订阅。',
+		substr(group_hash, 0, 8)));
+	return true;
+}
+
 /* 原生 `providers`（reF1nd 1.14.4 的顶层字段）——恢复面板「代理供应商」页。
    与已归档的 002 补丁（`clash_api.proxy_providers`，tags-only）不同，
    原生 provider 的 outbounds 由内核自己解析订阅正文生成，因此：
@@ -1337,20 +1359,11 @@ function build_native_providers() {
 
 		/* 方案 D：remote provider + 本机回环镜像 url（含过滤后节点 + userinfo 首行）。 */
 
-		/* 兜底（2026-12-06）：订阅抓取**持续失败**的机场（如 LY 长期被 Cloudflare
-		   按出口 IP 403），update_provider_mirror.sh 永远拿不到正文、也就永远
-		   生成不了镜像。若这里照旧 `if (!provider_mirror_exists) continue`，
-		   该机场的 provider 会被整个跳过 → 内核 /providers/proxies 里没有它 →
-		   **面板看不到这个机场、策略组里它的节点也不参与选择**，尽管 uci 里
-		   旧节点还在（`keep 旧节点` 只保住了 uci，保不住 provider）。
-		   所以镜像不存在时不能直接放弃：只要旧种子 providers/<hash>.sub 里
-		   **还有可解析节点**（provider_content_has_nodes 已能识别），就仍然下发
-		   provider —— url 退回原始订阅（此时不会用到，因为初始加载先读
-		   initial_path 的旧种子；下次刷新若仍 403 也只是保留旧内容，不会崩），
-		   initial_path 用旧种子，让面板继续显示这批旧节点。
-		   ⚠️ 放宽的只是「镜像缺失」这一种情况；镜像/种子都拿不到节点时仍跳过
-		   （否则内核 provider 0 节点 → 启动即 FATAL，见 0.4.40）。 */
-		const mirror_ready = provider_mirror_exists(group_hash);
+		/* 镜像和种子都按内容校验，不能只判断文件是否存在。抓取持续失败时，
+		   旧种子仍有效但镜像可能从未生成：从种子补一份本机镜像，provider 始终
+		   只访问过滤后的回环内容。这样保留旧节点，又不会让内核后台刷新把过期
+		   提示写进面板。镜像和种子都无效时才跳过（避免 0 节点使内核退出）。 */
+		let mirror_ready = provider_content_has_nodes(provider_mirror_path(group_hash));
 		let seed_ready = provider_content_has_nodes(provider_seed_path(group_hash));
 
 		/* 2026-12-06 再加一层：若镜像和种子**都没有**，但 uci 里该机场仍有节点
@@ -1358,23 +1371,14 @@ function build_native_providers() {
 		   则现场从 uci 节点反向合成一份最小 sing-box JSON 种子写到
 		   providers/<hash>.sub，让 provider 至少能加载出这批旧节点、面板能看见。
 		   合成失败（uci 无节点）才放弃。 */
-		if (!mirror_ready && !seed_ready) {
+		if (!seed_ready)
 			seed_ready = rebuild_provider_seed_from_uci(group_hash);
-		}
 
-		if (!mirror_ready) {
-			/* 没有镜像，就只能靠旧种子兜底。旧种子也没节点 → 放弃（避免内核崩）。 */
-			if (!seed_ready)
-				continue;
-		}
+		if (!mirror_ready && seed_ready)
+			mirror_ready = provider_mirror_from_seed(group_hash);
 
-		/* 0.4.40：下发前必须校验「镜像/种子文件里真有可解析节点」。否则
-		   订阅抓取失败 kept 旧节点、但文件已被写坏/清空时，内核 provider
-		   加载失败会**整个退出**（238：PKM 404 → no servers found → 内核崩
-		   → core_guard 停服务 → 整夜宕机）。镜像优先校验镜像，镜像缺失
-		   退回原始 URL 时校验种子（initial_path）。任一含节点才下发。 */
-		if (!provider_content_has_nodes(provider_mirror_path(group_hash)) &&
-		    !seed_ready)
+		/* 回环镜像写入失败时不下发，而不是把原始订阅交给内核绕过过滤。 */
+		if (!mirror_ready || !seed_ready)
 			continue;
 
 		push(providers, {
@@ -1393,12 +1397,10 @@ function build_native_providers() {
 			   url 指向 init.d 起的回环 uhttpd（127.0.0.1:8595，仅本机可达），
 			   内容是插件 filter_sub.uc 过滤后的订阅（含 userinfo 首行）：
 			   内核拿到的是过滤后节点 + 完整流量信息，垃圾节点从源头进不来。
-			   镜像缺失时退回原始 URL（行为同旧版，不影响可用性）。 */
+			   镜像缺失时由旧种子补齐，任何情况下都不回退原始订阅。 */
 			type: 'remote',
 			tag: unique_provider_name(subscription_provider_name(subscription_name), used_names),
-			/* 镜像就绪 → 走回环镜像；镜像缺失（该机场持续抓取失败）→ 退回原订阅，
-			   此时初始加载先读 initial_path 的旧种子，面板仍显示旧节点。 */
-			url: mirror_ready ? provider_mirror_url(group_hash) : url,
+			url: provider_mirror_url(group_hash),
 			initial_path: provider_seed_path(group_hash),
 			/* provider 更新时要自己解析机场域名；sing-box 1.14 不让 provider
 			   继承 route.default_domain_resolver（实测 237：已设 dnspod 仍报

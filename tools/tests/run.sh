@@ -3466,13 +3466,28 @@ fi
 # 退避判定为 false 时也必须用 quick_failures 试候选：全部切走就提前解除
 # 退避；仍有未解决才维持退避且不触发全量评分。
 if grep -q 'const fallback = length(quick_failures)' "$SN" \
-   && grep -q '维持系统性故障退避，不触发全量评分' "$SN" \
+   && grep -q '维持系统性故障退避' "$SN" \
    && grep -q '排行候选已切换成功，提前解除系统性故障退避' "$SN" \
    && grep -q '已有排行候选切换成功，出站可用' "$SN" \
    && grep -q '触发全量评分处理剩余' "$SN"; then
 	ok "quick failover still tries ranked candidates during backoff (one dead airport cannot deadlock the switch)"
 else
 	bad "quick failover skips candidates during backoff: a single dead airport keeps every group pinned and blocks recovery"
+fi
+
+# ① 退避连续未解决轮数封顶：没有历史候选的组若永远切不走，退避每 3 分钟
+#    重设一次就把全量评分永久挡住，第 4 名以后/未采样节点永远没有实测机会。
+# ② 年轻内核的「提前解除」与「重新进入」判据必须互斥：早期实现只排除
+#    all_down/massive，漏掉 _young_hit，导致同一轮先清后退、持久化与日志相反。
+if grep -q 'QUICK_BACKOFF_MAX_ROUNDS' "$SN" \
+   && grep -q 'backoff_stuck_rounds' "$SN" \
+   && grep -q 'stuck_rounds' "$SN" \
+   && grep -q '放行一次全量评分给未采样节点实测机会' "$SN" \
+   && grep -q '_young_hit0' "$SN" \
+   && grep -q '!_all_down0 && !_massive0 && !_young_hit0' "$SN"; then
+	ok "backoff releases after repeated unresolvable rounds and its early-release test excludes the young-core trigger"
+else
+	bad "backoff can persist forever on groups with no candidates, or the young-core early-release test contradicts the re-entry test"
 fi
 
 CG="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
@@ -3517,27 +3532,28 @@ else
 fi
 
 if grep -q "type: 'remote'" "$GC" \
-   && grep -q 'url: mirror_ready ? provider_mirror_url(group_hash) : url' "$GC" \
+   && grep -q 'url: provider_mirror_url(group_hash)' "$GC" \
+   && ! grep -q 'url: mirror_ready ? provider_mirror_url(group_hash) : url' "$GC" \
    && grep -q 'initial_path: provider_seed_path(group_hash)' "$GC"; then
 	ok "native providers are remote, pointed at the loopback filtered mirror (traffic info survives)"
 else
 	bad "native providers are not mirror-backed remote (either unfiltered nodes or no traffic info)"
 fi
 
-# 0.4.60（237 现场）：抓取**持续失败**的机场（LY 长期被 Cloudflare 403）永远
-# 拿不到正文 → 永远没有镜像 → 旧代码 `if (!provider_mirror_exists) continue`
-# 把 provider 整个跳过 → 面板看不到该机场，尽管 uci 里旧节点还在。
-# 修法：镜像缺失时，只要**旧种子**里还有可解析节点，就仍下发 provider
-# （url 退回原始订阅、initial_path 用旧种子），面板继续显示旧节点。
-if grep -q 'const mirror_ready = provider_mirror_exists(group_hash)' "$GC" \
+# 抓取持续失败的机场仍要显示旧节点，但镜像缺失时绝不能回退原始订阅：
+# 237 LX 种子有 41 个旧节点，原始地址只返回 2 个「过期/续费」提示，内核后台
+# 刷新后旧节点全被替换。改为校验镜像内容，无效就从过滤后的旧种子补镜像。
+if grep -q 'let mirror_ready = provider_content_has_nodes(provider_mirror_path(group_hash))' "$GC" \
    && grep -q 'let seed_ready = provider_content_has_nodes(provider_seed_path(group_hash))' "$GC" \
    && grep -q 'function rebuild_provider_seed_from_uci' "$GC" \
+   && grep -q 'function provider_mirror_from_seed' "$GC" \
+   && grep -q 'mirror_ready = provider_mirror_from_seed(group_hash)' "$GC" \
    && grep -q 'seed_ready = rebuild_provider_seed_from_uci(group_hash)' "$GC" \
-   && grep -q 'if (!mirror_ready) {' "$GC" \
-   && grep -q 'if (!seed_ready)' "$GC"; then
-	ok "a fetch-failing airport with kept nodes still gets a provider (mirror missing, seed rebuilt from uci)"
+   && grep -q 'provider_content_has_nodes(tmp_path)' "$GC" \
+   && grep -q 'if (!mirror_ready || !seed_ready)' "$GC"; then
+	ok "a fetch-failing airport reuses its filtered seed as a loopback mirror instead of exposing the original URL"
 else
-	bad "an airport whose fetch keeps failing vanishes from the panel even though uci still holds its nodes"
+	bad "a missing provider mirror either hides kept nodes or falls back to the unfiltered original subscription"
 fi
 
 # 三重护栏：cache_file 关 / 机场无节点 —— 任一情况都不下发。
@@ -3947,6 +3963,15 @@ else
 	bad "the mirror refresher still fetches as root: its direct fetch is hijacked by eBPF"
 fi
 
+# URL/UA 作为 su 子 shell 的位置参数传递；旧实现把它们插值到单引号命令里，
+# 含 ' 的 URL 直接坏掉，& / $() 还会改变命令语义。
+if grep -q 'sh "\$hdr" "\$UA" "\$u" "\$FETCH_BODY"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && ! grep -q -- "-c \"curl .*'\$u'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "mirror fetch passes URL and UA as positional arguments (no su shell interpolation)"
+else
+	bad "mirror fetch interpolates URL/UA into su shell code: quotes break fetches and shell metacharacters execute"
+fi
+
 # 237 现场（0.4.66）：镜像刷新以 nobody 抓取，却把 -D 响应头和 -o 正文写到
 # /var/run/homeproxy（root 0755）。nobody 建不了文件，curl 直接 exit 23，
 # 六个机场全部「订阅拉取失败，保留旧镜像」——provider 只能回退到原始订阅，
@@ -4212,6 +4237,17 @@ if grep -q "method: 'subscription_update'" "$NODE_JS" \
 	ok "the update button starts the job and polls its progress instead of blocking"
 else
 	bad "the update button still blocks on fs.exec_direct, or no longer polls the background job"
+fi
+
+# 清空全部订阅节点不能只写 UCI：旧 provider 仍活在内核里，按钮却已显示
+# 「已删除」。保存后必须 apply + reload，与上面的订阅保存按钮同一生命周期。
+REMOVE_ALL=$(sed -n "/form.Button, '_remove_subscriptions'/,/Subscriptions settings end/p" "$NODE_JS")
+if printf '%s\n' "$REMOVE_ALL" | grep -q 'return this.map.save(null, true).then' \
+   && printf '%s\n' "$REMOVE_ALL" | grep -q 'ui.changes.apply(true)' \
+   && printf '%s\n' "$REMOVE_ALL" | grep -q "callRCInit('homeproxy', 'reload')"; then
+	ok "remove-all applies and reloads so deleted subscription nodes disappear from the running core"
+else
+	bad "remove-all only saves UCI: the UI says removed while the running core keeps every provider node"
 fi
 
 if grep -q 'subscription_update:' "$PKG/root/usr/share/rpcd/ucode/luci.homeproxy" \

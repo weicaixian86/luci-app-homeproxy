@@ -67,6 +67,14 @@ const PROBE_TIMEOUT_MS = 2500;
    2s 后最坏仅 5 秒（快 44%）。 */
 const QUICK_PROBE_TIMEOUT_MS = 2000;
 const QUICK_FALLBACK_RANKS = 3;
+/* quick 的退避**连续未解决轮数**上限：每轮退避都探了当前节点 + 前三候选
+   却一组都没切走，说明这组既没历史候选、也大概率不是「出站链整体崩」
+   （真断网时其它机场的候选同样不可用，但那时 quick_switch 永远 0，这里的
+   计数会一直涨；而真恢复后第一轮就能切走、计数清零）。达到上限就放行
+   一次全量评分：给第 4 名以后、从未采样过的节点一次实测机会，否则这组会
+   被「退避每 3 分钟重设一次」永久钉死在死节点上（237 现场：5 个组 6 小时
+   没有任何全量评分机会）。 */
+const QUICK_BACKOFF_MAX_ROUNDS = 5;
 /* 单轮评分总时限（秒）。2026-12-06 二次定稿：全量探测所有成员，一轮要做
    150+ 次串行探测；通节点 ~0.2~0.5s、少数慢/坏节点 ~2.5s，实测一轮约
    60~120s。放到 240s 留足余量，仍远小于 cron 间隔（30 分钟）与 quick 锁等待，
@@ -1685,11 +1693,18 @@ function quick_check() {
 		const _enough = (_checked_n >= 2);
 		/* 退避早解除：若当前正处于退避窗，而本轮 quick 检出比例已回落到判定阈值以下
 		   （说明出站已恢复），立即清 backoff_until，把误退避代价从最长 10 分钟压到
-		   约一轮（3 分钟），不必干等窗口到期。全崩未解除时不早解除。 */
+		   约一轮（3 分钟），不必干等窗口到期。
+		   ⚠️ 条件必须与下方「进入退避」的完整判据互斥：年轻内核放宽判据
+		   （_young_hit，≥50%）不在 _massive0 里——不一起排除的话，刚重启的
+		   设备会在同一轮里先「提前解除」又立刻「重新进入」，apply_quick_updates
+		   先设后清，持久化结果与日志相反（评分子代理复核发现）。 */
 		if ((state.backoff_until ?? 0) > now_ts) {
+			const _age0 = core_age_secs();
+			const _young0 = (_age0 >= 0 && _age0 < BACKOFF_YOUNG_CORE_SECS);
 			const _all_down0 = (_enough && _bad_n == _checked_n);
 			const _massive0 = (_enough && _checked_n >= BACKOFF_MIN_NODES && _ratio >= BACKOFF_FAIL_RATIO);
-			if (!_enough || (!_all_down0 && !_massive0 && _ratio < BACKOFF_FAIL_RATIO)) {
+			const _young_hit0 = (_enough && _young0 && _ratio >= BACKOFF_YOUNG_RATIO);
+			if (!_all_down0 && !_massive0 && !_young_hit0) {
 				quick_backoff_clear = true;
 				log(sprintf('[backoff] 检测到故障比例已回落（%d/%d = %d%%），出站已恢复，提前解除退避。',
 					_bad_n, _checked_n, int(_ratio * 100)));
@@ -1854,7 +1869,14 @@ function quick_apply_fallbacks() {
 			log(sprintf('[flap-warn] %s 近 %d 小时回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整',
 				tag, int(FLAP_WINDOW_SECS / 3600), fg.flap_window));
 	}
-	if (switched > 0) {
+	/* 连续「退避中且一组都没切走」轮数：到上限后放一次全量评分（调用方
+	   依 stuck_rounds >= QUICK_BACKOFF_MAX_ROUNDS 决定），否则「当前节点
+	   全坏 + 没有任何历史候选」的组会被退避永久钉死。一旦有任何组切成功
+	   即清零（真恢复），真断网时才持续累计。 */
+	if (unresolved > 0 && switched == 0) {
+		state.backoff_stuck_rounds = (state.backoff_stuck_rounds ?? 0) + 1;
+	} else if (switched > 0) {
+		state.backoff_stuck_rounds = 0;
 		/* 退避期间也可能走到这里：当前节点全指向同一家已死机场（如 LX），
 		   但排行候选来自其它机场且实测可用。只要切成功至少一组，就证明
 		   出站链本身是通的：解除退避，剩余没有候选的组交给全量评分去
@@ -1867,9 +1889,12 @@ function quick_apply_fallbacks() {
 			else
 				log('[backoff] 已有排行候选切换成功，出站可用；解除退避，剩余组交给全量评分。');
 		}
-		save_state(state);
 	}
-	return { switched: switched, unresolved: unresolved, summary: summary };
+	const stuck_rounds = state.backoff_stuck_rounds ?? 0;
+	if (switched > 0 || unresolved > 0)
+		save_state(state);
+	return { switched: switched, unresolved: unresolved, summary: summary,
+		stuck_rounds: stuck_rounds };
 }
 
 /* 参数解析：--quick 只做快速检测，发现异常才跑完整评分；--speed-only 只
@@ -1922,13 +1947,21 @@ if (quick_mode && !speed_only) {
 					? quick_apply_fallbacks()
 					: { switched: 0, unresolved: 0, summary: [] };
 				if (fallback.unresolved > 0) {
-					if (quick_backoff_until > 0 && fallback.switched == 0) {
-						log(sprintf('==== 即时切换仍有 %d 组未解决，维持系统性故障退避，不触发全量评分 ====',
-							fallback.unresolved));
+					/* 退避连续 N 轮都解决不了（没有候选/候选全坏）时，放行一次
+					   全量评分：只有全量才会实测第 4 名以后和从未采样的节点，
+					   这是这类组唯一的逃生通道。真断网时全量的失败样本会重新
+					   触发退避，防自激语义不变。 */
+					const _stuck = fallback.stuck_rounds ?? 0;
+					if (quick_backoff_until > 0 && fallback.switched == 0 &&
+					    _stuck < QUICK_BACKOFF_MAX_ROUNDS) {
+						log(sprintf('==== 即时切换仍有 %d 组未解决，维持系统性故障退避（连续 %d/%d 轮），不触发全量评分 ====',
+							fallback.unresolved, _stuck, QUICK_BACKOFF_MAX_ROUNDS));
 						lock_release();
 						result = { result: true, backoff: true, changes: fallback.switched, summary: fallback.summary };
 					} else {
-						if (fallback.switched > 0)
+						if (quick_backoff_until > 0 && fallback.switched == 0)
+							log(sprintf('[backoff] 已连续 %d 轮无法切换，放行一次全量评分给未采样节点实测机会。', _stuck));
+						else if (fallback.switched > 0)
 							log(sprintf('==== 已切换 %d 组候选，触发全量评分处理剩余 %d 组 ====',
 								fallback.switched, fallback.unresolved));
 						result = run(true);

@@ -140,7 +140,12 @@ fetch_sub() {
 		curl -fsSL -m 20 --compressed -D "$hdr" -x "http://127.0.0.1:${MIXED_PORT:-5330}" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
 	else
 		if [ -n "$SU_BIN" ]; then
-			HOME=/tmp "$SU_BIN" nobody -s /bin/sh -c "curl -fsSL -m 15 --compressed -D '$hdr' -A '$UA' '$u' -o '$FETCH_BODY' 2>/dev/null" 2>/dev/null
+			# URL/UA 不能插值进 su 的 shell 程序：单引号会截断命令，&、$() 等
+			# 还会改变语义。位置参数由 su 原样传给子 shell，已在 237 实测
+			# 含空格、单引号、& 的三种值均不拆分、不执行。
+			HOME=/tmp "$SU_BIN" nobody -s /bin/sh -c \
+				'curl -fsSL -m 15 --compressed -D "$1" -A "$2" "$3" -o "$4" 2>/dev/null' \
+				sh "$hdr" "$UA" "$u" "$FETCH_BODY" 2>/dev/null
 		else
 			curl -fsSL -m 15 --compressed -D "$hdr" -A "$UA" "$u" -o "$FETCH_BODY" 2>/dev/null
 		fi

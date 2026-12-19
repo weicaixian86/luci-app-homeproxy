@@ -2646,7 +2646,14 @@ return view.extend({
 			this.inputtitle = _('%s nodes removed').format(subnodes.length);
 			this.readonly = true;
 
-			return this.map.save(null, true);
+			/* 仅 save 会写 UCI，但运行中的内核仍保留旧 provider/节点；按钮却
+			   已显示「已删除」，造成界面与运行状态不一致。与订阅保存按钮一致，
+			   提交变更并重载服务，让清空立即反映到 Clash API。 */
+			return this.map.save(null, true).then(() => {
+				return ui.changes.apply(true);
+			}).then(() => {
+				return callRCInit('homeproxy', 'reload');
+			});
 		}
 		/* Subscriptions settings end */
 
