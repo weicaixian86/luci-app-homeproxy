@@ -606,7 +606,7 @@ function parse_mihomo_proxy(proxy) {
 		break;
 	}
 	case 'ssr':
-		log(sprintf('Skipping unsupported ssr node: %s.', proxy.name || proxy.server));
+		log(sprintf('跳过不支持的 ssr 节点：%s。', proxy.name || proxy.server));
 		return null;
 	case 'shadowtls':
 		config = {
@@ -1306,7 +1306,7 @@ function parse_uri(uri) {
 
 			/* Unsupported protocol */
 			if (params.type === 'kcp') {
-				log(sprintf('Skipping sunsupported %s node: %s.', uri[0], urldecode(url.hash) || url.hostname));
+				log(sprintf('跳过不支持的 %s 节点：%s。', uri[0], urldecode(url.hash) || url.hostname));
 				return null;
 			} else if (params.type === 'quic' && ((params.quicSecurity && params.quicSecurity !== 'none') || !sing_features.with_quic)) {
 				if (!sing_features.with_quic)
@@ -1370,7 +1370,7 @@ function parse_uri(uri) {
 		case 'vmess':
 			/* "Lovely" shadowrocket format */
 			if (match(uri, /&/)) {
-				log(sprintf('Skipping unsupported %s format.', uri[0]));
+				log(sprintf('跳过不支持的 %s 格式。', uri[0]));
 				return null;
 			}
 
@@ -1378,16 +1378,16 @@ function parse_uri(uri) {
 			try {
 				uri = json(decodeBase64Str(uri[1])) || {};
 			} catch(e) {
-				log(sprintf('Skipping unsupported %s format.', uri[0]));
+				log(sprintf('跳过不支持的 %s 格式。', uri[0]));
 				return null;
 			}
 
 			if (uri.v != '2') {
-				log(sprintf('Skipping unsupported %s format.', uri[0]));
+				log(sprintf('跳过不支持的 %s 格式。', uri[0]));
 				return null;
 			/* Unsupported protocol */
 			} else if (uri.net === 'kcp') {
-				log(sprintf('Skipping unsupported %s node: %s.', uri[0], uri.ps || uri.add));
+				log(sprintf('跳过不支持的 %s 节点：%s。', uri[0], uri.ps || uri.add));
 				return null;
 			} else if (uri.net === 'quic' && ((uri.type && uri.type !== 'none') || uri.path || !sing_features.with_quic)) {
 				if (!sing_features.with_quic)
@@ -1399,7 +1399,7 @@ function parse_uri(uri) {
 			/*
 			 * https://www.v2fly.org/config/protocols/vmess.html#vmess-md5-%E8%AE%A4%E8%AF%81%E4%BF%A1%E6%81%AF-%E6%B7%98%E6%B1%B0%E6%9C%BA%E5%88%B6
 			 * else if (uri.aid && int(uri.aid) !== 0) {
-			 * 	log(sprintf('Skipping unsupported %s node: %s.', uri[0], uri.ps || uri.add));
+			 * 	log(sprintf('跳过不支持的 %s 节点：%s。', uri[0], uri.ps || uri.add));
 			 * 	return null;
 			 * }
 			 */
@@ -1458,7 +1458,7 @@ function parse_uri(uri) {
 			config.address = replace(config.address, /\[|\]/g, '');
 
 		if (!validation('host', config.address) || !validation('port', config.port)) {
-			log(sprintf('Skipping invalid %s node: %s.', config.type, config.label || 'NULL'));
+			log(sprintf('跳过无效的 %s 节点：%s。', config.type, config.label || 'NULL'));
 			return null;
 		} else if (!config.label)
 			config.label = (validation('ip6addr', config.address) ?
@@ -1947,7 +1947,7 @@ function fetch_with_dns_retry(url, ua, proxy) {
 	if (reason == null)
 		return response;
 
-	log(sprintf('Transient failure for %s (%s: %s), retrying once in 1s.',
+	log(sprintf('%s 遇到临时性失败（%s: %s），1 秒后重试一次。',
 		url_log_label(url), reason, describe_fetch_failure(response)));
 
 	system('sleep 1');
@@ -1955,10 +1955,10 @@ function fetch_with_dns_retry(url, ua, proxy) {
 	const retried = wGETResponse(url, ua, proxy);
 
 	if (isEmpty(retried?.body))
-		log(sprintf('Retry after transient failure failed for %s (%s).',
+		log(sprintf('%s 重试后仍失败（%s）。',
 			url_log_label(url), describe_fetch_failure(retried)));
 	else
-		log(sprintf('Retry after transient failure succeeded for %s.', url_log_label(url)));
+		log(sprintf('%s 重试成功。', url_log_label(url)));
 
 	return retried;
 }
@@ -1972,7 +1972,7 @@ function fetch_with_ua(url, ua) {
 		/* 端口没有监听者（内核没起/未就绪）时这一跳必然失败。不退回直连，
 		   否则就违背了「只走代理」的语义；明确记一行并返回失败（保留旧节点）。 */
 		if (!local_proxy_listening(proxy_url)) {
-			log(sprintf('Proxy-only mode: local proxy %s is not listening; skipped (kept previous nodes).', proxy_url));
+			log(sprintf('仅代理模式：本地代理 %s 未在监听，跳过（保留上一轮节点）。', proxy_url));
 
 			return null;
 		}
@@ -1983,9 +1983,9 @@ function fetch_with_ua(url, ua) {
 			proxied.via_proxy = true;
 
 		if (isEmpty(proxied?.body))
-			log(sprintf('Proxy fetch failed for %s (%s).', url_log_label(url), describe_fetch_failure(proxied)));
+			log(sprintf('%s 经代理抓取失败（%s）。', url_log_label(url), describe_fetch_failure(proxied)));
 		else
-			log(sprintf('Fetched %s via %s.', url_log_label(url), proxy_url));
+			log(sprintf('%s 已通过 %s 抓取。', url_log_label(url), proxy_url));
 
 		return proxied;
 	}
@@ -2422,7 +2422,7 @@ function fetch_subscription_with_ua_probe(url, group_hash) {
 		push(attempts, ua);
 
 		if (isEmpty(body)) {
-			log(sprintf('UA probe %d/%d failed (no body) for %s: %s',
+			log(sprintf('UA 探测 %d/%d 失败（未取到正文）%s: %s',
 				i + 1, length(candidates), url_log_label(url), ua));
 			continue;
 		}
@@ -2430,7 +2430,7 @@ function fetch_subscription_with_ua_probe(url, group_hash) {
 		const detected = detect_subscription_format(body);
 
 		if (!detected.ok) {
-			log(sprintf('UA probe %d/%d got %s (unusable) for %s: %s',
+			log(sprintf('UA 探测 %d/%d 拿到了 %s，但内容不可用 %s: %s',
 				i + 1, length(candidates), detected.format, url_log_label(url), ua));
 			continue;
 		}
@@ -2442,16 +2442,16 @@ function fetch_subscription_with_ua_probe(url, group_hash) {
 			remember_subscription_ua(group_hash, ua);
 
 			if (isEmpty(previous))
-				log(sprintf('Subscription %s works with UA "%s" (remembered for next time).',
+				log(sprintf('订阅 %s 的 UA 「%s」可用（已记住，下次优先使用）。',
 					url_log_label(url), ua));
 			else
-				log(sprintf('Subscription %s switched UA from "%s" to "%s" (remembered).',
+				log(sprintf('订阅 %s 的 UA 从「%s」切换为「%s」（已记住）。',
 					url_log_label(url), previous, ua));
 		}
 
 		if (i > 0)
-			log(sprintf('Subscription %s succeeded with UA "%s" after %d failed attempt(s).',
-				url_log_label(url), ua, i));
+			log(sprintf('订阅 %s 在尝试 %d 次失败后，用 UA「%s」成功。',
+				url_log_label(url), i, ua));
 
 		return { response: response, ua: ua, format: detected.format,
 			nodes: detected.nodes, attempts: attempts };
@@ -2724,7 +2724,7 @@ function sync_group_hashes(old_map, new_map) {
 				push(next, replaced);
 			dirty = true;
 			changed++;
-			log(sprintf('Subscription URL changed: group %s now uses %s instead of %s.',
+			log(sprintf('订阅地址变了：分组 %s 现在用 %s（原来是 %s）。',
 				cfg.label || cfg['.name'], substr(replaced, 0, 8), substr(h, 0, 8)));
 		}
 
@@ -2750,7 +2750,7 @@ function write_provider_seed(group_hash, body, info) {
 	try {
 		writefile(path, payload);
 	} catch (e) {
-		log(sprintf('Failed to write provider seed %s: %s', path, trim(sprintf('%s', e))));
+		log(sprintf('写入 provider 种子 %s 失败：%s', path, trim(sprintf('%s', e))));
 		return;
 	}
 
@@ -2758,7 +2758,7 @@ function write_provider_seed(group_hash, body, info) {
 	   表现为 provider 0 节点 → 「no servers found」→ 服务起不来。 */
 	const check = readfile(path);
 	if (isEmpty(check) || length(check) !== length(payload))
-		log(sprintf('Provider seed %s looks truncated (%d/%d bytes); the kernel may fall back to fetching on start.',
+		log(sprintf('provider 种子 %s 疑似被截断（%d/%d 字节）；内核启动时可能回退为自行抓取。',
 			path, length(check ?? ''), length(payload)));
 }
 
@@ -2810,7 +2810,7 @@ function main() {
 	/* 抓取方式必须在日志开头就能对上：这个开关在 0.2.4 之前是死的，
 	   日志里骂「到底走没走代理」根本无从判断。
 	   现语义：勾选=只走代理（默认出站/漏网之鱼），不勾=只走直连，二者互斥。 */
-	log(sprintf('Fetch mode: %s.', proxy_url
+	log(sprintf('抓取方式：%s。', proxy_url
 		? sprintf('proxy only (%s, default outbound)', proxy_url)
 		: 'direct only'));
 
@@ -2820,7 +2820,7 @@ function main() {
 	 * 「绕过自身代理」），失败再 start 回来——更新不成功也会把当前服务断
 	 * 一次流，面板上就是「点了更新、代理闪断一下、节点却没变」。 */
 	if (proxy_url && !local_proxy_listening(proxy_url)) {
-		log(sprintf('Proxy-only mode: local proxy %s is not listening; waiting up to 15 seconds for the service to start.', proxy_url));
+		log(sprintf('仅代理模式：本地代理 %s 未在监听，最多等 15 秒等服务启动。', proxy_url));
 
 		for (let i = 0; i < 15; i++) {
 			system('sleep 1');
@@ -2830,7 +2830,7 @@ function main() {
 		}
 
 		if (local_proxy_listening(proxy_url))
-			log('Proxy-only mode: local proxy is ready; continuing.');
+			log('仅代理模式：本地代理已就绪，继续。');
 	}
 
 	let succeeded = 0, failed = 0, failed_groups = {}, unchanged = 0;
@@ -2889,7 +2889,7 @@ function main() {
 					? (proxy_url ? 'throttled by airport (429)' : 'direct-only, throttled by airport (429)')
 					: (proxy_url ? 'proxy-only mode' : 'direct-only mode'));
 
-			log(sprintf('Failed to fetch resources from %s (%s%s).', url_log_label(url),
+			log(sprintf('从 %s 抓取失败（%s%s）。', url_log_label(url),
 				length(hops) ? hops + ': ' : '', why));
 			failed_groups[groupHash] = true;
 			failed++;
@@ -2907,7 +2907,7 @@ function main() {
 		/* 正文超过采集上限（16 MiB）时会被截断：必须显式告警，否则用户只
 		   看到「节点少了」，却不知道是响应太大而不是订阅本身的问题。 */
 		if (response.truncated)
-			log(sprintf('Warning: the response from %s exceeded the 16 MiB limit and was truncated; the node list may be incomplete.', url_log_label(url)));
+			log(sprintf('警告：%s 的响应超过 16 MiB 被截断，节点列表可能不完整。', url_log_label(url)));
 
 		/* 非手动触发且正文 md5 与上次相同：跳过解析与写 uci，沿用现有节点。
 		   - 指纹只比「机场返回的正文」，不含 userinfo 首行（流量/到期每轮都可能变）。
@@ -2964,7 +2964,7 @@ function main() {
 				try {
 					config = parse_uri(node);
 				} catch (e) {
-					log(sprintf('Skipping unparsable node entry in %s: %s', url_log_label(url), trim(sprintf('%s', e))));
+					log(sprintf('%s 中有无法解析的节点条目：%s', url_log_label(url), trim(sprintf('%s', e))));
 					config = null;
 				}
 			}
@@ -2985,7 +2985,7 @@ function main() {
 				push(skipped_blacklist_names, config.label);
 			}
 			else if (node_cache[groupHash][confHash] || node_cache[groupHash][nameHash])
-				log(sprintf('Skipping duplicate node: %s.', config.label));
+				log(sprintf('跳过重复节点：%s。', config.label));
 			else {
 				if (config.tls === '1' && allow_insecure === '1')
 					config.tls_insecure = '1';
@@ -3014,7 +3014,7 @@ function main() {
 		   掉了」。为排查服务，不要删。 */
 		let type_parts = [];
 		map(keys(type_tally), (t) => push(type_parts, sprintf('%s=%d', t, type_tally[t])));
-		log(sprintf('Node types from %s: %s.', url_log_label(url), length(type_parts) ? join(' ', type_parts) : 'none'));
+		log(sprintf('%s 的节点类型：%s。', url_log_label(url), length(type_parts) ? join(' ', type_parts) : 'none'));
 
 		/* P6b：黑名单汇总一行。前 5 个名字进正文，其余以计数收尾；
 		   logview 的错误判定按「error/fail」等关键字，本行不沾这些词，
@@ -3025,14 +3025,14 @@ function main() {
 			   `Type error: left-hand side is not a function`，整轮订阅更新中断。
 			   ucode 的正确写法是全局函数 slice(arr, start, len)。 */
 			const preview = join('、', slice(skipped_blacklist_names, 0, 5));
-			log(sprintf('Blacklist filter skipped %d node(s) from %s: %s%s.',
-				skipped_blacklist, url_log_label(url), preview,
+			log(sprintf('%s 黑名单过滤跳过 %d 个节点：%s%s。',
+				url_log_label(url), skipped_blacklist, preview,
 				skipped_blacklist > 5 ? sprintf(' (+%d more)', skipped_blacklist - 5) : ''));
 		}
 
 		/* 安全降级必须留痕：这些节点的证书 sing-box 验不了（旧式 CN），只能不验。 */
 		if (pinned_node_count > 0)
-			log(sprintf('%d node(s) in %s carry pinSHA256: their certificate cannot be checked by sing-box (legacy CN), certificate verification is disabled for them.', pinned_node_count, url_log_label(url)));
+			log(sprintf('%s 里有 %d 个节点带 pinSHA256：sing-box 无法校验证书（旧版 CN 校验），已对这些节点关闭证书校验。', url_log_label(url), pinned_node_count));
 
 		/* 需要 QUIC 的节点被跳过的原因只有一个：内核不支持，或者内核根本没装
 		   （features 读不到任何 tag）。这里一次说清，不再每个节点写两行 ——
@@ -3049,7 +3049,7 @@ function main() {
 		}
 
 		if (count == 0) {
-			log(sprintf('No valid node found in %s.', url_log_label(url)));
+			log(sprintf('%s 中没有可用节点。', url_log_label(url)));
 			failed_groups[groupHash] = true;
 			failed++;
 
@@ -3120,9 +3120,9 @@ function main() {
 				const fallback_info = parse_subscription_userinfo(fallback_headers);
 				if (fallback_info) {
 					if (subscription_info)
-						log(sprintf('Supplemented subscription user info for %s with Clash Meta user agent.', display_name));
+						log(sprintf('已用 Clash Meta UA 为 %s 补取到订阅流量信息。', display_name));
 					else
-						log(sprintf('Fetched subscription user info for %s with Clash Meta user agent.', display_name));
+						log(sprintf('已用 Clash Meta UA 为 %s 取到订阅流量信息。', display_name));
 					subscription_info = merge_subscription_info(subscription_info, fallback_info);
 				}
 			}
@@ -3130,15 +3130,15 @@ function main() {
 			if (!subscription_info) {
 				subscription_info = previous_info || {};
 				if (length(subscription_info))
-					log(sprintf('Subscription %s did not return user info; keeping the previous values.', display_name));
+					log(sprintf('订阅 %s 没返回流量信息，沿用上次的值。', display_name));
 				else
-					log(sprintf('Subscription %s did not return Subscription-Userinfo.', display_name));
+					log(sprintf('订阅 %s 没返回 Subscription-Userinfo 头。', display_name));
 			} else {
 				if (!('expire' in subscription_info))
-					log(sprintf('Subscription %s returned traffic data without an expire value%s.', display_name,
+					log(sprintf('订阅 %s 返回了流量数据但没有到期时间%s。', display_name,
 						previous_info && ('expire' in previous_info) ? '; keeping the previous value' : ''));
 				if (!('total' in subscription_info))
-					log(sprintf('Subscription %s returned user info without a total value%s.', display_name,
+					log(sprintf('订阅 %s 返回的流量信息没有总量%s。', display_name,
 						previous_info && ('total' in previous_info) ? '; keeping the previous value' : ''));
 				subscription_info = merge_subscription_info(subscription_info, previous_info);
 			}
@@ -3164,10 +3164,10 @@ function main() {
 				write_provider_seed(groupHash, res, subscription_info);
 				/* 每轮都记一行「认成了什么格式、几个节点」：用户贴的链接五花八门，
 				   出问题时这一行能立刻区分「机场换了格式」和「我们没认出来」。 */
-				log(sprintf('Subscription %s body detected as %s (%d node(s)) — accepted by the kernel as-is.',
+				log(sprintf('订阅 %s 正文被识别为 %s（%d 个节点）—— 原样交给内核使用。',
 					url_log_label(url), body_format.format, body_format.nodes));
 			} else {
-				log(sprintf('Subscription %s body is %s and cannot be used by the kernel; keeping the previous provider seed untouched.',
+				log(sprintf('订阅 %s 的正文是 %s，内核无法使用；保持上一份 provider 种子不变。',
 					url_log_label(url), body_format.format));
 			}
 			uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', subscription_info));
@@ -3175,7 +3175,7 @@ function main() {
 			   放在这里而非抓取后立刻写——解析失败时不落指纹，下一轮该重试。 */
 			write_body_md5(groupHash, res);
 
-			log(sprintf('Successfully fetched %s nodes of total %s from %s.', count, length(nodes), url_log_label(url)));
+			log(sprintf('成功从 %s 拉取 %s / %s 个节点。', url_log_label(url), count, length(nodes)));
 			succeeded++;
 			push(per_sub_result, {
 				name: subscription_display_name(url),
@@ -3197,7 +3197,7 @@ function main() {
 	if (isEmpty(node_result)) {
 		if (unchanged > 0 && failed === 0) {
 			log(sprintf('全部 %d 个订阅正文均未变化，保持现有配置（无需重启内核）。', unchanged));
-			log('Nodes per subscription: ' + join(' ', map(all_subscription_urls, (u) => {
+			log('各机场节点数：' + join(' ', map(all_subscription_urls, (u) => {
 				const gh = md5(replace(u, /#.*$/, ''));
 				let c = 0;
 				uci.foreach(uciconfig, ucinode, (cfg) => {
@@ -3216,7 +3216,7 @@ function main() {
 			return true;
 		}
 
-		log('Failed to update subscriptions: no valid node found.');
+		log('订阅更新失败：没有可用节点。');
 
 		/* 收尾一行必须能指向「下一步该查什么」。以前无论什么原因都只写
 		   「no valid node found」——233 现场（2026-12-18）代理模式下节点服务器
@@ -3246,7 +3246,7 @@ function main() {
 	 * 返回 false 让上层给非零退出码：界面据此提示失败，cron 也会在日志里
 	 * 留下 rc≠0，而不是被一句 Successfully 糊过去。 */
 	if (succeeded === 0) {
-		log(sprintf('All %d subscriptions failed, keeping the running configuration (the core is not restarted).', failed));
+		log(sprintf('%d 个订阅全部失败，保持当前配置不变（不重启内核）。', failed));
 		return false;
 	}
 
@@ -3282,7 +3282,7 @@ function main() {
 		const synced = sync_group_hashes(old_subscription_hashes, new_subscription_hashes);
 
 		if (synced > 0)
-			log(sprintf('Synced %d policy-group reference(s) to the new subscription hash(es).', synced));
+			log(sprintf('已把 %d 个策略组的订阅引用同步到新的订阅哈希。', synced));
 
 		/* 把本轮结果存成下一轮的「旧值」。只有本轮真的拿到过订阅信息才写，
 		   避免一次全失败把映射冲成空、下次改 URL 时无从比对。 */
@@ -3316,7 +3316,7 @@ function main() {
 		}
 
 		if (length(stale_ua))
-			log(sprintf('Found %d stale User-Agent memor(ies) to drop: %s',
+			log(sprintf('发现 %d 条失效的 UA 记忆待清理：%s',
 				length(stale_ua), join(' ', map(stale_ua, (k) => substr(k, 3, 8)))));
 
 		for (let key in stale_ua) {
@@ -3325,11 +3325,11 @@ function main() {
 			   整段清理被外层 catch 吞掉、只留下一条 Failed to sync
 			   （2026-12-06 现场：Found 1 stale 打出来了，但记录没删掉）。 */
 			uci.delete(uciconfig, ucisubscription, key);
-			log(sprintf('Dropped stale User-Agent memory for a subscription URL that no longer exists (%s).',
+			log(sprintf('已清理指向不存在订阅的失效 UA 记忆（%s）。',
 				substr(key, 3, 8)));
 		}
 	} catch (e) {
-		log(sprintf('Failed to sync policy-group subscription hashes: %s', trim(sprintf('%s', e))));
+		log(sprintf('同步策略组订阅哈希失败：%s', trim(sprintf('%s', e))));
 	}
 
 	let added = 0, removed = 0;
@@ -3356,7 +3356,7 @@ function main() {
 				}
 				uci.delete(uciconfig, cfg['.name']);
 				removed++;
-				log(sprintf('Removing orphan node: %s.', cfg.label || cfg['.name']));
+				log(sprintf('移除孤儿节点：%s。', cfg.label || cfg['.name']));
 			}
 			return null;
 		}
@@ -3369,7 +3369,7 @@ function main() {
 			uci.delete(uciconfig, cfg['.name']);
 			removed++;
 
-			log(sprintf('Removing node: %s.', cfg.label || cfg['name']));
+			log(sprintf('移除节点：%s。', cfg.label || cfg['name']));
 		} else {
 			map(keys(cfg), (v) => {
 				if (v in node_cache[cfg.grouphash][cfg['.name']])
@@ -3390,7 +3390,7 @@ function main() {
 			map(keys(node), (v) => uci.set(uciconfig, nameHash, v, node[v]));
 
 			added++;
-			log(sprintf('Adding node: %s.', node.label));
+			log(sprintf('添加节点：%s。', node.label));
 		});
 
 	/* 清掉所有 routing_node 分组里指向“已失效订阅”的 grouphash 引用。
@@ -3411,7 +3411,7 @@ function main() {
 
 		for (let h in groups)
 			if (!(h in valid_group_hashes))
-				log(sprintf('Removing stale airport hash %s from group %s.', substr(h, 0, 8), cfg.label || cfg['.name']));
+				log(sprintf('从分组 %s 移除过期的机场哈希 %s。', cfg.label || cfg['.name'], substr(h, 0, 8)));
 
 		if (length(kept))
 			uci.set(uciconfig, cfg['.name'], 'subscription_groups', kept);
@@ -3464,8 +3464,8 @@ function main() {
 			main_node = auto_first;
 
 			log(main_node_missing
-				? sprintf('No main node was set, selecting %s.', auto_first)
-				: sprintf('First subscription imported, selecting %s as the main node.', auto_first));
+				? sprintf('未设置主节点，自动选择 %s。', auto_first)
+				: sprintf('首次导入订阅，自动把 %s 选为主节点。', auto_first));
 		}
 	}
 
@@ -3487,7 +3487,7 @@ function main() {
 			if (main_node === 'urltest') {
 				main_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_urltest_nodes'), (v) => {
 					if (!uci.get(uciconfig, v)) {
-						log(sprintf('Node %s is gone, removing from urltest list.', v));
+						log(sprintf('节点 %s 已不存在，从 urltest 列表移除。', v));
 						return false;
 					}
 					return true;
@@ -3499,7 +3499,7 @@ function main() {
 				uci.commit(uciconfig);
 				need_restart = true;
 
-				log('Main node is gone, switching to the first node.');
+				log('主节点不存在，切换到第一个节点。');
 			}
 
 			if (!isEmpty(main_udp_node) && main_udp_node !== 'same') {
@@ -3507,7 +3507,7 @@ function main() {
 				if (main_udp_node === 'urltest') {
 					main_udp_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_udp_urltest_nodes'), (v) => {
 						if (!uci.get(uciconfig, v)) {
-							log(sprintf('Node %s is gone, removing from urltest list.', v));
+							log(sprintf('节点 %s 已不存在，从 urltest 列表移除。', v));
 							return false;
 						}
 						return true;
@@ -3519,7 +3519,7 @@ function main() {
 					uci.commit(uciconfig);
 					need_restart = true;
 
-					log('Main UDP node is gone, switching to the first node.');
+					log('主 UDP 节点不存在，切换到第一个节点。');
 				}
 			}
 		} else {
@@ -3528,7 +3528,7 @@ function main() {
 			uci.commit(uciconfig);
 			need_restart = true;
 
-			log('No available node, disable tproxy.');
+			log('没有可用节点，关闭 tproxy。');
 		}
 	}
 
@@ -3547,12 +3547,12 @@ function main() {
 		if (lstat(cache_path)) {
 			system('rm -f ' + shellQuote(cache_path));
 			if (lstat(cache_path))
-				log(sprintf('Warning: failed to remove the kernel cache %s; the panel may still show the previous provider content.', cache_path));
+				log(sprintf('警告：删除内核缓存 %s 失败，面板可能仍显示上一轮的 provider 内容。', cache_path));
 			else
-				log(sprintf('Cleared the kernel cache (%s) so the panel reloads the provider from the freshly written seed.', cache_path));
+				log(sprintf('已清除内核缓存（%s），面板将重新读取刚写入的 provider 种子。', cache_path));
 		}
 
-		log('Restarting service...');
+		log('正在重启服务…');
 		/* ⚠️ 必须用 restart，不能写成 stop 紧跟 start。每次 init_action 都是
 		   一次独立的 /etc/init.d/homeproxy 调用，各自去抢 rc.common 的
 		   procd 锁（lock -w，**没有超时**）：只要 procd 触发器、面板或另一个
@@ -3607,9 +3607,9 @@ function main() {
 		push(per_subscription, sprintf('%s=%d%s', subscription_display_name(url), count, kept_note));
 	}
 
-	log(sprintf('%s nodes added, %s removed, %d nodes in total.',
+	log(sprintf('新增 %s 个节点、删除 %s 个，共 %d 个节点。',
 		added, removed, total_nodes));
-	log(sprintf('Nodes per subscription: %s.', join(' ', per_subscription)));
+	log(sprintf('各机场节点数：%s。', join(' ', per_subscription)));
 
 	/* 分母必须用「订阅总数」而不是 succeeded+failed：
 	   正文未变化而跳过的机场既不在 succeeded 也不在 failed，用两者之
@@ -3620,14 +3620,14 @@ function main() {
 	   用户却少了一整个机场的节点。失败数直接写进结论行和完成横幅。
 	   「正文未变化跳过」也算正常成功，只是不重复解析，单独点出条数。 */
 	if (failed > 0)
-		log(sprintf('Updated %s of %s subscriptions, %s failed (their previous nodes were kept)%s.',
+		log(sprintf('已更新 %s 个订阅（共 %s 个），%s 个失败（已保留上一轮节点）%s。',
 			succeeded, total_subs, failed,
-			unchanged > 0 ? sprintf(', %s unchanged', unchanged) : ''));
+			unchanged > 0 ? sprintf('，另有 %s 个未变化', unchanged) : ''));
 	else if (unchanged > 0)
-		log(sprintf('Successfully updated subscriptions: %s changed, %s unchanged (skipped re-parse).',
+		log(sprintf('订阅更新成功：%s 个有变化，%s 个未变化（跳过重新解析）。',
 			succeeded, unchanged));
 	else
-		log('Successfully updated subscriptions.');
+		log('订阅更新成功。');
 
 	log(sprintf('==== 订阅更新完成：新增 %s 个、删除 %s 个，现有 %d 个订阅节点，共 %d 个订阅%s ====',
 		added, removed, total_nodes, total_subs,
@@ -3713,7 +3713,7 @@ function main() {
 }
 
 if (provider_update_id && isEmpty(subscription_urls)) {
-	log(sprintf('Provider %s does not match any subscription.', provider_update_id));
+	log(sprintf('provider %s 不匹配任何订阅。', provider_update_id));
 	exit(1);
 }
 
@@ -3722,7 +3722,7 @@ if (!isEmpty(subscription_urls))
 		if (call(main) === false)
 			exit(1);
 	} catch(e) {
-		log('[FATAL ERROR] An error occurred during updating subscriptions:');
+		log('[致命错误] 更新订阅时出错：');
 		log(sprintf('%s: %s', e.type, e.message));
 		log(e.stacktrace[0].context);
 

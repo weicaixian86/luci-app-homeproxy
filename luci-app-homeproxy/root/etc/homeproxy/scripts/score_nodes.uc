@@ -1449,12 +1449,12 @@ function run(already_locked, reuse_fresh, speed_only) {
 		const cooldown_active = prev_fg && prev_fg.last_ts && (now_ts - prev_fg.last_ts) < SWITCH_COOLDOWN;
 
 		if (best_tag === incumbent) {
-			log(sprintf('[keep] %s: incumbent %s score=%.2f', tag, incumbent, best_score));
+			log(sprintf('[保持] %s：当前节点 %s 仍最优（分数 %.2f）', tag, incumbent, best_score));
 		} else if (incumbent_score < 9999 && score_gain < required_gain) {
-			log(sprintf('[hold] %s: challenger %s score=%.2f vs incumbent %s score=%.2f (gain %.2f < %.2f)',
+			log(sprintf('[暂缓] %s：挑战者 %s 分数 %.2f，当前节点 %s 分数 %.2f（提升 %.2f < 门槛 %.2f），不切换',
 				tag, best_tag, best_score, incumbent, incumbent_score, score_gain, required_gain));
 		} else if (incumbent_score < 9999 && cooldown_active && incumbent_score <= SWITCH_OVERRIDE_SCORE) {
-			log(sprintf('[hold] %s: challenger %s score=%.2f vs incumbent %s score=%.2f (cooldown %ds)',
+			log(sprintf('[暂缓] %s：挑战者 %s 分数 %.2f，当前节点 %s 分数 %.2f（距上次切换 %d 秒，冷却中）',
 				tag, best_tag, best_score, incumbent, incumbent_score, now_ts - prev_fg.last_ts));
 		} else {
 			const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: best_tag });
@@ -1483,7 +1483,7 @@ function run(already_locked, reuse_fresh, speed_only) {
 			fg.flap_events = _flap_events;
 			fg.flap_window = length(_flap_events);
 			state.flap[tag] = fg;
-			log(sprintf('[switch] %s: %s -> %s score=%.2f incumbent_score=%.2f rc=%d (switches=%d flap=%d flap_window=%d)',
+			log(sprintf('[切换] %s：%s -> %s 分数 %.2f（原节点 %.2f）rc=%d（累计切换 %d 次，回切 %d 次，窗口内 %d 次）',
 				tag, incumbent, best_tag, best_score, incumbent_score, rc, fg.switches, fg.flap, fg.flap_window));
 			if (fg.flap_window >= 2)
 				log(sprintf('[flap-warn] %s 近 %d 小时回切 %d 次（A→B→A 往返），切换阈值或权重可能需调整',

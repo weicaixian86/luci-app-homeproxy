@@ -431,7 +431,7 @@ else
 	bad "a URI branch still reads params.insecure directly: pinSHA256 nodes stay unreachable"
 fi
 
-if grep -q 'carry pinSHA256' "$SUB_UC"; then
+if grep -q '个节点带 pinSHA256' "$SUB_UC"; then
 	ok "nodes that had to skip certificate verification are named in the log"
 else
 	bad "certificate verification is disabled silently: no way to audit the downgrade"
@@ -2543,7 +2543,7 @@ fi
 # 不符，比手动选择要重选一次严重得多）。
 SUBUC_CACHE="$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc"
 if grep -q "uci.get(uciconfig, 'cache', 'path')" "$SUBUC_CACHE" \
-   && grep -q 'Cleared the kernel cache' "$SUBUC_CACHE" \
+   && grep -q '已清除内核缓存' "$SUBUC_CACHE" \
    && grep -q "import { open, readfile, writefile, lstat } from 'fs'" "$SUBUC_CACHE"; then
 	ok "a subscription update clears the kernel cache before restarting (the panel stops showing the previous provider)"
 else
@@ -3813,7 +3813,7 @@ fi
 # 每个订阅必须留下「按协议的解析明细」（Node types from <url>: vless=N ...）。
 # 0.2.03 现场：「某个协议整批拉不到」时，日志只有「拿到 M 行、解析出 N 个」，
 # 谁都看不出是没解析出来还是被过滤了，最后只能一轮一轮装机数 uci 反推。
-if grep -q "Node types from %s" "$SUB_UC" && grep -q 'type_tally' "$SUB_UC"; then
+if grep -q "的节点类型：%s" "$SUB_UC" && grep -q 'type_tally' "$SUB_UC"; then
 	ok "update_subscriptions.uc logs a per-protocol parse breakdown for every subscription"
 else
 	bad "no per-protocol parse breakdown: a whole protocol can vanish without a trace"
@@ -3855,7 +3855,7 @@ if grep -q 'function httpFetch(url, ua, timeout, proxy)' "$HP_LIB" \
    && grep -q -e "--proxy', proxy" "$HP_LIB" \
    && grep -q "proxy_url = (via_proxy === '1')" "$SUB_UC" \
    && grep -q "uci.get(uciconfig, 'infra', 'mixed_port')" "$SUB_UC" \
-   && grep -q 'Proxy-only mode: local proxy %s is not listening' "$SUB_UC" \
+   && grep -q '仅代理模式：本地代理 %s 未在监听' "$SUB_UC" \
    && grep -q 'const direct = fetch_with_dns_retry(url, ua);' "$SUB_UC" \
    && grep -q 'const proxied = fetch_with_dns_retry(url, ua, proxy_url);' "$SUB_UC"; then
 	ok "update_via_proxy is wired to the local mixed inbound (proxy-only when on, direct-only when off)"
@@ -3865,10 +3865,10 @@ fi
 
 # 勾选=只走代理、不勾=只走直连：两条分支必须按 proxy_url 分流，且**不允许**
 # 出现「直连失败再回退代理」的旧串（Direct fetch failed … Retrying via …）。
-if grep -q 'Fetched %s via %s.' "$SUB_UC" \
-   && grep -q 'Proxy fetch failed for %s (%s).' "$SUB_UC" \
+if grep -q '%s 已通过 %s 抓取。' "$SUB_UC" \
+   && grep -q '%s 经代理抓取失败（%s）。' "$SUB_UC" \
    && grep -q 'response.via_proxy === true ? proxy_url : null' "$SUB_UC" \
-   && grep -q 'Fetch mode: %s.' "$SUB_UC" \
+   && grep -q '抓取方式：%s。' "$SUB_UC" \
    && ! grep -q 'Direct fetch failed for %s' "$SUB_UC" \
    && ! grep -q 'Retrying %s via %s.' "$SUB_UC"; then
 	ok "the two fetch modes are mutually exclusive (checked=proxy-only, unchecked=direct-only)"
@@ -3945,8 +3945,8 @@ if grep -q 'function transient_failure' "$SUB_UC" \
    && grep -q 'exitcode === 22 && match' "$SUB_UC" \
    && grep -q 'error: 50\[0-4\]' "$SUB_UC" \
    && grep -q "system('sleep 1')" "$SUB_UC" \
-   && grep -q 'Transient failure for %s (%s: %s), retrying once in 1s.' "$SUB_UC" \
-   && grep -q 'Retry after transient failure succeeded for %s.' "$SUB_UC"; then
+   && grep -q '%s 遇到临时性失败（%s: %s），1 秒后重试一次。' "$SUB_UC" \
+   && grep -q '%s 重试成功。' "$SUB_UC"; then
 	ok "a DNS hiccup or a CDN 5xx is retried once instead of failing the airport"
 else
 	bad "transient failures (DNS / 5xx) still fail the whole airport, or the retry would also fire on 429"
@@ -4078,8 +4078,8 @@ fi
 FAIL_LINE=$(grep -n 'if (succeeded === 0)' "$SUB_UC" | cut -d: -f1)
 RESTART_LINE=$(grep -n "init_action('homeproxy', 'restart')" "$SUB_UC" | cut -d: -f1)
 if [ -n "$FAIL_LINE" ] && [ -n "$RESTART_LINE" ] && [ "$FAIL_LINE" -lt "$RESTART_LINE" ] \
-   && grep -q 'All %d subscriptions failed, keeping the running configuration' "$SUB_UC" \
-   && grep -q 'Updated %s of %s subscriptions, %s failed' "$SUB_UC" \
+   && grep -q '个订阅全部失败，保持当前配置不变' "$SUB_UC" \
+   && grep -q '已更新 %s 个订阅（共 %s 个），%s 个失败' "$SUB_UC" \
    && grep -q 'succeeded++' "$SUB_UC"; then
 	ok "a run where every subscription failed leaves the core alone and says so"
 else
@@ -4090,7 +4090,7 @@ fi
 # 读 /proc/net/tcp(6) 的 LISTEN 项（不起子进程、不发包），跳过时留一行原因。
 # ⚠️ 同时挡住另一种退化：`--max-time` 必须是整条请求的上限，不是 300 秒。
 if grep -q 'function local_proxy_listening' "$SUB_UC" \
-   && grep -q 'Proxy-only mode: local proxy %s is not listening' "$SUB_UC" \
+   && grep -q '仅代理模式：本地代理 %s 未在监听' "$SUB_UC" \
    && grep -q '/proc/net/tcp6' "$SUB_UC" \
    && grep -q 'fields\[3\] !== .0A.' "$SUB_UC"; then
 	ok "a dead local proxy port is detected and the request is skipped"
@@ -4101,9 +4101,9 @@ fi
 # 现场 2026-12-04 19:12：服务 reload 尚未监听 5330 时点了「更新全部订阅」，
 # 6 条订阅在同一秒全被判为“local proxy not listening”，而内核 2 秒后才起。
 # Proxy-only 必须短暂等待端口，而不是把“正在启动”当成“代理坏了”。
-if grep -q 'waiting up to 15 seconds for the service to start' "$SUB_UC" \
+if grep -q '最多等 15 秒等服务启动' "$SUB_UC" \
    && grep -q 'for (let i = 0; i < 15; i++)' "$SUB_UC" \
-   && grep -q 'local proxy is ready; continuing' "$SUB_UC"; then
+   && grep -q '本地代理已就绪，继续' "$SUB_UC"; then
 	ok "proxy-only updates wait for a restarting core instead of failing every subscription instantly"
 else
 	bad "clicking update while the core is restarting still fails every subscription instantly"
@@ -5686,7 +5686,7 @@ fi
 # 配置里没有代理出站，流量还是直连。
 # 判据必须看 uci 原始值；显式 'nil' 只在「更新前一个节点都没有」时才接管
 # —— 那时用户没节点可选，不可能是主动禁用。
-SUB_AUTO_LINE=$(grep -n 'No main node was set, selecting' "$SUB" | head -1 | cut -d: -f1)
+SUB_AUTO_LINE=$(grep -n '未设置主节点，自动选择' "$SUB" | head -1 | cut -d: -f1)
 SUB_RAW_LINE=$(grep -n 'const declared_main_node' "$SUB" | head -1 | cut -d: -f1)
 SUB_GUARD_LINE=$(grep -n 'if (!isEmpty(main_node))' "$SUB" | head -1 | cut -d: -f1)
 SUB_BEFORE_LINE=$(grep -n 'let nodes_before = 0' "$SUB" | head -1 | cut -d: -f1)
@@ -6398,7 +6398,7 @@ fi
 # 半截正文 —— 写进 provider 种子会让内核启动即 FATAL。
 if grep -q 'function detect_subscription_format' "$USUB" \
    && grep -q 'detect_subscription_format(res)' "$USUB" \
-   && grep -q 'cannot be used by the kernel' "$USUB"; then
+   && grep -q '内核无法使用' "$USUB"; then
 	ok "subscription bodies are format-checked; HTML/empty/garbage bodies never overwrite a good provider seed"
 else
 	bad "subscription bodies are written to the provider seed without a format check"
@@ -6470,7 +6470,7 @@ else
 fi
 
 # 换过订阅 URL 后，旧 hash 的 ua_<hash> 记忆项应被清掉，否则 uci 里越攒越多。
-if grep -q 'Dropped stale User-Agent memory' "$USUB" \
+if grep -q '已清理指向不存在订阅的失效 UA 记忆' "$USUB" \
    && grep -q 'live_hashes' "$USUB"; then
 	ok "User-Agent memory for subscription URLs that no longer exist is dropped"
 else
