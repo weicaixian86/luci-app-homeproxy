@@ -155,6 +155,41 @@ if (routing_mode !== 'custom') {
 /* UCI config end */
 
 /* String helper start */
+/* 编译一条关键词：优先按**大小写不敏感**正则解释（与 filter_sub.uc 的
+   compile_keyword() 同一口径，两处必须保持一致，否则「导入时过滤掉的节点」
+   与「provider 镜像里过滤掉的节点」会对不上）。
+   regexp() 的 flags 参数并非所有 ucode 版本都支持，故逐级降级。 */
+function compile_keyword(kw) {
+	try { return regexp(kw, 'i'); } catch (e) {}
+	try { return regexp(kw); } catch (e) {}
+	return null;
+}
+
+/* 关键词转义成字面量正则源码（坏正则时的子串兜底用，见 filter_sub.uc 同名
+   函数的说明：不能用 lc()，那是项目 lint 禁用的全局）。 */
+function escape_regex_literal(s) {
+	let out = '';
+	for (let i = 0; i < length(s); i++) {
+		const c = substr(s, i, 1);
+		if (index('\\^$.|?*+()[]{}', c) >= 0)
+			out += '\\';
+		out += c;
+	}
+	return out;
+}
+
+/* 不区分大小写的子串匹配。 */
+function substr_matches(hay, needle) {
+	if (!length(needle) || !length(hay))
+		return false;
+	const re = compile_keyword(escape_regex_literal(needle));
+	if (re == null)
+		return index(hay, needle) >= 0;
+	let m = null;
+	try { m = match(hay, re); } catch (e) { m = null; }
+	return m != null && length(m) > 0;
+}
+
 function filter_check(name) {
 	if (isEmpty(name) || filter_mode === 'disabled' || isEmpty(filter_keywords))
 		return false;
@@ -163,7 +198,8 @@ function filter_check(name) {
 	   %E5%A6%82%E6%9E%9C），直接拿中文关键词 regexp 匹配永远对不上——
 	   机场的「❗如果只显示此节点|0.1x」等提示节点因此漏过过滤器。
 	   先 urldecode 再匹配，中文关键词才能真正生效。 */
-	let decoded = urldecode(name);
+	let decoded = urldecode(name) ?? sprintf('%s', name);
+	const raw = sprintf('%s', name);
 
 	/* UCI 的 subscription.filter_keywords 历史上是 option（管道串），
 	   而分组规则里是 list。for...in 对字符串不迭代，必须先按 | 拆开，
@@ -177,9 +213,25 @@ function filter_check(name) {
 		i = trim(i);
 		if (isEmpty(i))
 			continue;
-		const patten = regexp(i);
-		if (match(decoded, patten) || match(name, patten))
-			ret = true;
+		const patten = compile_keyword(i);
+		if (patten != null) {
+			/* 坏正则/坏节点名都可能让 match() 抛异常：这里必须吞掉单条失败，
+			   否则一条坏关键词会把整轮订阅更新炸掉（filter_sub.uc 早已如此，
+			   本函数此前没有保护，两处口径不一致）。 */
+			let hit = false;
+			try { hit = (length(match(decoded, patten)) > 0) || (length(match(raw, patten)) > 0); }
+			catch (e) { hit = false; }
+			if (hit) {
+				ret = true;
+				break;
+			}
+		} else {
+			/* 坏正则：退回子串（不敏感），保证这条关键词仍然起作用 */
+			if (substr_matches(decoded, i) || substr_matches(raw, i)) {
+				ret = true;
+				break;
+			}
+		}
 	}
 	if (filter_mode === 'whitelist')
 		ret = !ret;

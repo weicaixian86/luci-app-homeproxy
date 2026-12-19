@@ -74,32 +74,75 @@ let keywords = [];
 	}
 }
 
+/* 编译一条关键词：优先按**大小写不敏感**正则解释。
+   为什么需要不敏感（2026-12-19 238 现场）：用户关键词里有 `EXPIRE`，而机场
+   的公告节点叫 `Expire: 2027-01-04` —— 区分大小写的正则匹配不到，这个到期
+   提示节点就一路漏到面板上（实测：`EXPIRE` 不命中、裸 `Expire` 才命中）。
+   用户不该为了过滤同一个词去猜大小写。
+   兼容性：ucode 的 regexp() 第二个参数（flags）并非所有版本都支持，所以
+   先用 `regexp(kw, 'i')`，抛异常就退回 `regexp(kw)`（老版本按原样编译），
+   再失败才交给调用方走子串兜底。 */
+function compile_keyword(kw) {
+	try { return regexp(kw, 'i'); } catch (e) {}
+	try { return regexp(kw); } catch (e) {}
+	return null;
+}
+
+/* 把关键词转义成「字面量」正则源码（用于坏正则时的子串兜底）。
+   不能直接用 lc() 把两边转小写再比：项目 lint（tools/tests/run.sh 的
+   ucode 方言检查）把 lc/uc 列为禁用全局，虽然本机 ucode 支持，但不该
+   为了一处兜底去破坏统一约束。转义后配合 'i' 标志即可实现不敏感子串。 */
+function escape_regex_literal(s) {
+	let out = '';
+	for (let i = 0; i < length(s); i++) {
+		const c = substr(s, i, 1);
+		if (index('\\^$.|?*+()[]{}', c) >= 0)
+			out += '\\';
+		out += c;
+	}
+	return out;
+}
+
+/* 不区分大小写的子串匹配（关键词本身不是合法正则时用）。 */
+function substr_matches(hay, needle) {
+	if (!length(needle) || !length(hay))
+		return false;
+	const re = compile_keyword(escape_regex_literal(needle));
+	if (re == null)
+		return index(hay, needle) >= 0;
+	let m = null;
+	try { m = match(hay, re); } catch (e) { m = null; }
+	return m != null && length(m) > 0;
+}
+
 /* 判断一个节点名是否命中关键词（blacklist 语义：命中=该丢弃）。
    与 update_subscriptions.uc 的 filter_check() 保持同一口径：
-     · 关键词按「正则」解释（历史行为，用户可能写 Expire\.Date 之类）；
-     · 正则编译失败就退回子串匹配，绝不因为一条坏关键词让整轮过滤失效；
+     · 关键词按「正则」解释（历史行为，用户可能写 Expire\.Date 之类），
+       且**大小写不敏感**；
+     · 正则编译失败就退回子串匹配（同样不敏感），绝不因为一条坏关键词让
+       整轮过滤失效；
      · 节点名先 urldecode 再比（订阅里的中文名常是百分号编码）。 */
 function name_matches(name) {
 	if (name == null)
 		return false;
 
 	const decoded = urldecode(sprintf('%s', name)) ?? sprintf('%s', name);
+	const raw = sprintf('%s', name);
 
 	for (let kw in keywords) {
-		let re = null;
-		try { re = regexp(kw); } catch (e) { re = null; }
+		const re = compile_keyword(kw);
 
 		if (re != null) {
 			let m = null;
 			try { m = match(decoded, re); } catch (e) { m = null; }
 			if (length(m) > 0)
 				return true;
-			try { m = match(sprintf('%s', name), re); } catch (e) { m = null; }
+			try { m = match(raw, re); } catch (e) { m = null; }
 			if (length(m) > 0)
 				return true;
 		} else {
-			/* 坏正则：退回子串，保证「这条关键词」仍然起作用 */
-			if (index(decoded, kw) >= 0 || index(sprintf('%s', name), kw) >= 0)
+			/* 坏正则：退回子串（同样不敏感），保证「这条关键词」仍然起作用 */
+			if (substr_matches(decoded, kw) || substr_matches(raw, kw))
 				return true;
 		}
 	}
@@ -438,16 +481,17 @@ for (let raw in split(replace(text, /\r/g, ''), '\n')) {
 		}
 	}
 
+	/* 三条来源统一走 name_matches()，与 JSON / YAML 两个分支**同一口径**。
+	   ⚠️ 这里原来是自己写的子串比较（2026-12-19 修）：
+	   于是「大小写不敏感」只在 JSON/YAML 分支生效，URI 列表分支仍然区分
+	   大小写 —— 238 现场同一个 `EXPIRE` 关键词，JSON 订阅能过滤、URI 订阅
+	   漏掉，表现成「同一个词有时管用有时不管用」，极难排查。 */
 	let hit = false;
-	for (let kw in keywords) {
-		for (let nm in names) {
-			if (index(nm, kw) >= 0) {
-				hit = true;
-				break;
-			}
-		}
-		if (hit)
+	for (let nm in names) {
+		if (name_matches(nm)) {
+			hit = true;
 			break;
+		}
 	}
 
 	if (mode === 'whitelist') {

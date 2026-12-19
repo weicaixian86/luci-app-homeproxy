@@ -6277,6 +6277,36 @@ else
 	bad "Clash YAML is still passed through unfiltered: blacklisted nodes reappear in the provider and zashboard"
 fi
 
+# ── 关键词匹配必须大小写不敏感，且三个分支同一口径（2026-12-19 238 现场）──────
+# 用户问「238 红框这个节点是正常的吗」：红框是 LY 的公告节点 `Expire: 2027-01-04`
+# （机场把订阅到期日做成一个真能连的 trojan 节点）。用户关键词里明明有 `EXPIRE`
+# 却没过滤掉 —— 因为 regexp() 默认区分大小写，`EXPIRE` 匹配不到 `Expire`。
+# 实测（238）：裸 `Expire` 能过滤、`expire`/`EXPIRE`/`eXpIrE` 全部漏过。
+# 另一个更隐蔽的坑：URI 列表分支原来自己写 `index(nm, kw) >= 0` 子串比较，
+# 根本没走 name_matches()，于是同一个关键词在 JSON/YAML 订阅里生效、在 URI
+# 订阅里失效。现在三条分支统一走 name_matches()，并统一用 compile_keyword()。
+if grep -q 'function compile_keyword' "$FILTER_SUB" \
+   && grep -q "regexp(kw, 'i')" "$FILTER_SUB" \
+   && grep -q 'function substr_matches' "$FILTER_SUB" \
+   && grep -q 'function escape_regex_literal' "$FILTER_SUB" \
+   && ! grep -q 'index(nm, kw) >= 0' "$FILTER_SUB" \
+   && grep -q 'name_matches(nm)' "$FILTER_SUB" \
+   && grep -q 'function compile_keyword' "$SUB_UC" \
+   && grep -q "regexp(kw, 'i')" "$SUB_UC" \
+   && grep -q 'function substr_matches' "$SUB_UC"; then
+	ok "keyword filtering is case-insensitive and shared by the JSON, YAML and URI branches"
+else
+	bad "keyword filtering is case-sensitive, or the URI branch bypasses name_matches(): one keyword works for some airports but not others"
+fi
+
+# filter_check() 必须吞掉单条关键词的异常：一条坏正则不能炸掉整轮订阅更新。
+# filter_sub.uc 一直有 try/catch，update_subscriptions.uc 此前没有，两处口径不一致。
+if awk '/^function filter_check\(/,/^}/' "$SUB_UC" | grep -q 'catch (e) { hit = false; }'; then
+	ok "filter_check survives a broken keyword (one bad regex cannot abort the whole subscription update)"
+else
+	bad "filter_check lets a broken keyword throw: the entire subscription update dies on one bad regex"
+fi
+
 # ── 订阅抓取：单栏 UA 列表 + 记忆优先（2026-12-06 用户二次定稿）─────────────
 # 旧的「主 UA / 备 UA」两栏已取消，合并成一个可编辑的 UA 列表（`;` 分隔），
 # 从左到右顺序探测；该机场上次成功的 UA（ua_<hash>）排第一优先。
