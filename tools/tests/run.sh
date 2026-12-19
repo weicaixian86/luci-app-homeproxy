@@ -3986,12 +3986,26 @@ if grep -q 'handle_ua' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.s
    && grep -q 'UA_LIST=' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && grep -q "IFS=';'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && grep -q "IFS='|'" "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
-   && grep -Fq 'subscription.ua_$(printf' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -Fq 'subscription.ua_$hash' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && grep -q '_fetch_once' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
    && grep -Fq '用 UA「$LAST_UA」取到正文' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
 	ok "mirror refresh walks the semicolon-separated UA list (remembered UA first) instead of sending it as one header"
 else
 	bad "mirror refresh sends the whole UA list as a single User-Agent: airports answer 403 and the mirror never refreshes"
+fi
+
+# ── UA 记忆的键名必须是完整 32 位 hash（2026-12-20 复查发现）────────────────
+# update_subscriptions.uc 的 subscription_ua_option() 返回 'ua_' + group_hash
+# （完整 md5）。镜像脚本第一版写成 ua_$(... | cut -c1-16)，永远查不到，
+# 记忆 UA 形同虚设（238 实测：ua_d2a7847e1521f37d NOT_FOUND，
+# ua_d2a7847e1521f37d05ee6b3cb4fe0053 = sing-box/1.14.4）。
+# subinfo_ 才是前 16 位（subscription_info_option 用 substr(md5,0,16)），
+# 两者别搞混。
+if grep -Fq 'subscription.ua_$hash' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && ! grep -q 'ua_.*cut -c1-16' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "the remembered-UA lookup uses the full 32-char hash (same key update_subscriptions writes)"
+else
+	bad "the remembered-UA lookup truncates the hash to 16 chars: it can never match the key update_subscriptions writes"
 fi
 
 # 237 现场（0.4.66）：镜像刷新以 nobody 抓取，却把 -D 响应头和 -o 正文写到

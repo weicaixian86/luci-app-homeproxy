@@ -299,10 +299,13 @@ handle_airport() {
 		return 0
 	fi
 
-	# 该机场上次成功的 UA（update_subscriptions.uc 记在 ua_<hash>）排到最前，
-	# 与主流程的探测顺序一致：命中率最高，也避免每轮都从列表头重试。
+	# 该机场上次成功的 UA（update_subscriptions.uc 记在 ua_<完整32位hash>）
+	# 排到最前，与主流程的探测顺序一致：命中率最高，也避免每轮都从列表头重试。
+	# ⚠️ 键名必须是完整 32 位 hash：update_subscriptions.uc 的
+	#    subscription_ua_option() 返回 'ua_' + group_hash（完整 md5），
+	#    这里若截成 16 位会永远查不到（2026-12-20 复查发现）。
 	local remembered_ua
-	remembered_ua="$(uci -q get "homeproxy.subscription.ua_$(printf '%s' "$hash" | cut -c1-16)" 2>/dev/null)"
+	remembered_ua="$(uci -q get "homeproxy.subscription.ua_$hash" 2>/dev/null)"
 	if [ -n "$remembered_ua" ]; then
 		UA_LIST="$remembered_ua|$UA_LIST"
 	fi
