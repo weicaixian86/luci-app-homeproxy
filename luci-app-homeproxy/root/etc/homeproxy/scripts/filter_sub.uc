@@ -193,9 +193,184 @@ try {
 if (!text || index(text, '://') < 0)
 	text = body;
 
-/* Clash YAML 不是「一行一个链接」：按行删关键词会拆坏 proxies 结构。
-   这里原样输出（只重新 base64），宁可不对 YAML 做关键词过滤，也不能把
-   订阅改成内核解析不了的坏 YAML。 */
+/* ── Clash/mihomo YAML：按「proxy 条目块」过滤（2026-12-19 237 现场） ───────
+ * 以前这里原样输出（只重新 base64），理由是「按行删关键词会拆坏 YAML」。
+ * 但面板 provider 读的就是这份镜像/种子：uci 节点已经过滤干净（39 个），
+ * provider 却仍是 46 个，被拉黑的「免费-日本1..7」照样出现在 zashboard 上。
+ * 现在按条目块处理：proxies 下每个 `- {...}` / `- name: ...` 整块保留或删除
+ * （多行条目如 ws-opts 必须整块处理，不能只删一行）；再删掉 proxy-groups
+ * 里对这些节点的引用，避免留下悬空名字导致内核解析失败。
+ * 认不出的结构（找不到 proxies 段 / 行内 flow 列表）原样透传 —— 宁可不过滤，
+ * 也不能把订阅改成内核解析不了的坏 YAML。 */
+function yaml_indent(line) {
+	let n = 0;
+	while (n < length(line) && substr(line, n, 1) == ' ')
+		n++;
+	return n;
+}
+
+function yaml_unquote(s) {
+	s = trim(s);
+	const l = length(s);
+	if (l >= 2) {
+		const a = substr(s, 0, 1), b = substr(s, l - 1, 1);
+		if ((a == '"' && b == '"') || (a == "'" && b == "'"))
+			s = substr(s, 1, l - 2);
+	}
+	return s;
+}
+
+/* 取 `name:` 之后的值：带引号时读到配对的引号，未加引号时截到 , 或 } */
+function yaml_name_value(s) {
+	s = trim(s);
+	const first = substr(s, 0, 1);
+	if (first == '"' || first == "'") {
+		let v = '';
+		for (let i = 1; i < length(s); i++) {
+			const c = substr(s, i, 1);
+			if (first == '"' && c == '\\') {
+				v += substr(s, i + 1, 1);
+				i++;
+				continue;
+			}
+			if (c == first)
+				return v;
+			v += c;
+		}
+		return v;
+	}
+	let e = length(s);
+	for (let i = 0; i < length(s); i++) {
+		const c = substr(s, i, 1);
+		if (c == ',' || c == '}') {
+			e = i;
+			break;
+		}
+	}
+	return trim(substr(s, 0, e));
+}
+
+/* 从一个条目的若干行里找 name：只在条目行（entry_indent）或它的直接子行
+   （entry_indent + 2）上找，更深的 name: 是 headers 之类的字段，不能当节点名。 */
+function yaml_entry_name(block, entry_indent) {
+	for (let line in block) {
+		const ind = yaml_indent(line);
+		if (ind != entry_indent && ind != entry_indent + 2)
+			continue;
+		const t = trim(line);
+		let pos = -1;
+		for (let i = 0; i < length(t); i++) {
+			if (substr(t, i, 5) != 'name:')
+				continue;
+			const prev = i > 0 ? substr(t, i - 1, 1) : '';
+			if (i == 0 || prev == '{' || prev == ',' || prev == ' ' || prev == '\t') {
+				pos = i;
+				break;
+			}
+		}
+		if (pos < 0)
+			continue;
+		const v = yaml_name_value(substr(t, pos + 5));
+		if (v != '')
+			return v;
+	}
+	return null;
+}
+
+/* 列表项 `- 名字` 的名字（去掉引号与行尾注释），不是列表项返回 null。 */
+function yaml_list_item_value(line) {
+	const t = trim(line);
+	if (!match(t, /^-\s/))
+		return null;
+	let v = replace(t, /^-\s+/, '');
+	const first = substr(v, 0, 1);
+	if (first == '"' || first == "'")
+		return yaml_unquote(v);
+	const ci = index(v, ' #');
+	if (ci >= 0)
+		v = substr(v, 0, ci);
+	return trim(v);
+}
+
+function filter_yaml_proxies(text) {
+	if (mode == 'disabled')
+		return { text: text, kept: -1, dropped: 0 };
+
+	const lines = split(replace(text, /\r/g, ''), '\n');
+	let start = -1;
+	for (let i = 0; i < length(lines); i++) {
+		if (match(lines[i], /^proxies\s*:/)) {
+			start = i;
+			break;
+		}
+	}
+	if (start < 0)
+		return { text: text, kept: -1, dropped: 0 };
+
+	let out = [];
+	for (let i = 0; i <= start; i++)
+		push(out, lines[i]);
+
+	/* 收集 proxies 段里的条目：以同缩进的 `- ` 开头，直到下一个顶层键。 */
+	let entries = [], entry = null, entry_indent = -1, i = start + 1;
+	for (; i < length(lines); i++) {
+		const line = lines[i], ind = yaml_indent(line);
+		if (ind == 0 && match(line, /^[A-Za-z0-9_-]+\s*:/))
+			break;
+		if (match(line, /^\s*-\s/) && (entry_indent < 0 || ind == entry_indent)) {
+			if (entry_indent < 0)
+				entry_indent = ind;
+			if (entry)
+				push(entries, entry);
+			entry = [ line ];
+			continue;
+		}
+		if (entry)
+			push(entry, line);
+		else
+			push(out, line);
+	}
+	if (entry)
+		push(entries, entry);
+
+	let dropped_names = {}, dropped = 0, kept = 0;
+	for (let e in entries) {
+		const name = yaml_entry_name(e, entry_indent);
+		const hit = name != null && name_matches(name);
+		let keep = true;
+		if (mode == 'whitelist')
+			keep = hit;
+		else if (mode == 'blacklist')
+			keep = !hit;
+		if (keep) {
+			for (let l in e)
+				push(out, l);
+			kept++;
+		} else {
+			dropped++;
+			if (name != null)
+				dropped_names[name] = true;
+		}
+	}
+
+	for (; i < length(lines); i++)
+		push(out, lines[i]);
+
+	/* 删掉 proxy-groups（以及其它位置）对已删节点的引用，避免悬空名字。 */
+	if (dropped > 0) {
+		let cleaned = [];
+		for (let line in out) {
+			const ref = yaml_list_item_value(line);
+			if (ref != null && dropped_names[ref] === true)
+				continue;
+			push(cleaned, line);
+		}
+		out = cleaned;
+	}
+
+	return { text: join('\n', out), kept: kept, dropped: dropped };
+}
+
 let is_yaml = false;
 for (let line in split(replace(text, /\r/g, ''), '\n')) {
 	const t = trim(line);
@@ -205,7 +380,12 @@ for (let line in split(replace(text, /\r/g, ''), '\n')) {
 	}
 }
 if (is_yaml) {
-	print(b64enc(replace(text, /\r/g, '')));
+	const filtered = filter_yaml_proxies(text);
+	if (filtered.dropped > 0 && filtered.kept == 0) {
+		print('__HP_FILTER_EMPTY__');
+		exit(0);
+	}
+	print(b64enc(filtered.text));
 	exit(0);
 }
 

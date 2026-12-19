@@ -162,6 +162,7 @@ fi
 	"$PKG/root/etc/homeproxy/scripts/update_subscriptions.uc" \
 	"$PKG/root/etc/homeproxy/scripts/generate_client.uc" \
 	"$PKG/root/etc/homeproxy/scripts/migrate_config.uc" \
+	"$PKG/root/etc/homeproxy/scripts/filter_sub.uc" \
 	"$PKG/root/usr/share/rpcd/ucode/luci.homeproxy" \
 	>"$WORK/uc.raw" 2>"$WORK/uc.err"
 uc_rc=$?
@@ -3712,6 +3713,35 @@ else
 	bad "the updater never writes the provider seed, so providers can never appear"
 fi
 
+# 种子必须写「过滤后的正文」（与镜像同一条 filter_sub.uc 命令）：此前写原始
+# 正文，uci 39 个、种子 46 个，provider 面板照常显示被拉黑的「免费-日本」。
+if grep -q 'function filtered_seed_body' "$UPD" \
+   && grep -q 'ucode -S filter_sub.uc' "$UPD" \
+   && grep -q 'filtered.empty' "$UPD" \
+   && grep -q 'body = filtered.body' "$UPD" \
+   && ! grep -q '原样交给内核使用' "$UPD"; then
+	ok "provider seeds are written from the keyword-filtered body (same helper as the mirror)"
+else
+	bad "provider seeds still store raw subscription bodies: the provider panel ignores the blacklist"
+fi
+
+# 关键词/模式改了必须让「正文未变化」指纹失效，否则非手动触发永远沿用旧过滤结果。
+if grep -q 'function subscription_body_fingerprint' "$UPD" \
+   && grep -q '#hp-filter=' "$UPD" \
+   && grep -q 'const body_md5 = subscription_body_fingerprint(res)' "$UPD"; then
+	ok "the unchanged-body fingerprint includes the filter config (keyword edits take effect next run)"
+else
+	bad "body fingerprint ignores filter keywords: editing the blacklist does nothing until the body changes"
+fi
+
+# 日志里的「%d 个节点」只数 proxies 段：proxy-groups 也是 `- {name: …}`，
+# iKuuu 46+11 曾被报成 57，看起来像「多出一批节点没过滤」。
+if awk '/Clash \/ mihomo YAML/,/return \{ format: .clash-yaml./' "$UPD" | grep -q 'in_proxies'; then
+	ok "clash-yaml node count stops at the proxies section (proxy-groups are not nodes)"
+else
+	bad "clash-yaml node count scans the whole file: proxy-groups inflate the reported node total"
+fi
+
 # 种子首行必须是 `upload=..;download=..;total=..;expire=..`：
 # 内核 provider/remote.go 的 decodeContent → parseInfo 只从「内容首行」还原
 # 流量/到期（bbolt 的 SavedBinary 并不存 subscriptionInfo）。不写首行 →
@@ -6161,6 +6191,21 @@ if grep -q '完整 sing-box 配置的规范化' "$FILTER_SUB" \
 	ok "filter_sub normalizes full sing-box configs (strips domain_resolver, keeps only node outbounds)"
 else
 	bad "filter_sub passes full sing-box configs through unchanged: nodes keep domain_resolver:local and the core crashes with 'domain resolver not found: local'"
+fi
+
+# ── filter_sub.uc：Clash YAML 必须按条目过滤（2026-12-19 237 现场）─────────────
+# 用户追问「更新完成为何不显示节点数/过滤关键词是否真正生效」：YAML 分支原样
+# 透传，uci 已过滤 39 个而种子里仍是 46 个（7 个「免费-日本1..7」照常出现在
+# zashboard）。现按 proxy 条目块整块删除，并清掉 proxy-groups 的悬空引用。
+if grep -q 'function filter_yaml_proxies' "$FILTER_SUB" \
+   && grep -q 'function yaml_entry_name' "$FILTER_SUB" \
+   && grep -q 'dropped_names\[ref\] === true' "$FILTER_SUB" \
+   && grep -q 'filtered.dropped > 0 && filtered.kept == 0' "$FILTER_SUB" \
+   && grep -q 'print(b64enc(filtered.text))' "$FILTER_SUB" \
+   && ! grep -q 'b64enc(replace(text' "$FILTER_SUB"; then
+	ok "Clash YAML is filtered block-wise (dropped proxies and their group refs never reach providers)"
+else
+	bad "Clash YAML is still passed through unfiltered: blacklisted nodes reappear in the provider and zashboard"
 fi
 
 # ── 订阅抓取：单栏 UA 列表 + 记忆优先（2026-12-06 用户二次定稿）─────────────

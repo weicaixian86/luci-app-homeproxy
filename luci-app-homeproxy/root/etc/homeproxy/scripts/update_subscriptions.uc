@@ -2339,10 +2339,21 @@ function detect_subscription_format(body) {
 
 		/* Clash / mihomo YAML */
 		if (match(s, /(^|\n)\s*proxies\s*:/) || match(s, /(^|\n)\s*proxy-groups\s*:/)) {
-			let n = 0;
-			for (let line in split(s, '\n'))
-				if (match(trim(line), /^-\s*\{?\s*(name|type)\s*:/))
+			/* 只数 `proxies:` 段里的条目。以前数整篇所有 `- {name: …}`：
+			   proxy-groups 也是这个形状，于是 iKuuu（46 节点 + 11 组）在
+			   日志里被报成「57 个节点」，用户以为多出一批节点没过滤
+			   （2026-12-19 237 现场）。 */
+			let n = 0, in_proxies = false;
+			for (let line in split(s, '\n')) {
+				if (match(line, /^proxies\s*:/)) {
+					in_proxies = true;
+					continue;
+				}
+				if (in_proxies && match(line, /^[A-Za-z0-9_-]+\s*:/))
+					break;
+				if (in_proxies && match(trim(line), /^-\s*\{?\s*(name|type)\s*:/))
 					n++;
+			}
 			return { format: 'clash-yaml', nodes: n };
 		}
 
@@ -2736,9 +2747,70 @@ function sync_group_hashes(old_map, new_map) {
 
 	return changed;
 }
+/* 把 provider 种子正文按「订阅页同一套」关键词过滤（2026-12-19 237 现场）。
+ *
+ * 为什么必须在这里做：uci 节点在解析阶段已经按 filter_check() 过滤（iKuuu
+ * 46 个里丢掉 7 个「免费-日本」），但种子/镜像此前写的是机场**原始正文**；
+ * Clash YAML 在 filter_sub.uc 里又是原样透传，于是面板 provider 仍是 46 个，
+ * zashboard 照样显示被拉黑的节点 —— uci、种子、镜像三处口径不一致。
+ * 这里直接复用 filter_sub.uc（与 update_provider_mirror.sh 完全同一条命令），
+ * 保证三处过滤结果一致，且格式（base64 包装）与内核从镜像取到的内容相同。
+ *
+ * 返回 { body, empty, failed }：
+ *   empty  = 过滤后一条不剩 → 调用方保留旧种子（不能写 0 节点，内核会
+ *            `no servers found` 后整个退出）
+ *   failed = 助手无输出（脚本坏了/参数错）→ 调用方按旧行为写原始正文兜底
+ */
+function filtered_seed_body(body) {
+	if (isEmpty(body) || filter_mode === 'disabled' || isEmpty(filter_keywords))
+		return { body: body, empty: false, failed: false };
+
+	const stamp = sprintf('%d', time()),
+	      body_tmp = sprintf('%s/.seed-body.%s', RUN_DIR, stamp),
+	      kw_tmp = sprintf('%s/.seed-kw.%s', RUN_DIR, stamp),
+	      out_tmp = sprintf('%s/.seed-out.%s', RUN_DIR, stamp),
+	      kw_text = type(filter_keywords) === 'array'
+	              ? join('\n', filter_keywords)
+	              : sprintf('%s', filter_keywords);
+
+	try {
+		writefile(body_tmp, body);
+		writefile(kw_tmp, kw_text + '\n');
+	} catch (e) {
+		system('rm -f ' + shellQuote(body_tmp) + ' ' + shellQuote(kw_tmp));
+		return { body: body, empty: false, failed: true };
+	}
+
+	system(sprintf('cd %s && ucode -S filter_sub.uc %s %s %s > %s 2>/dev/null',
+		shellQuote(HP_DIR + '/scripts'), shellQuote(body_tmp),
+		shellQuote(filter_mode === 'whitelist' ? 'whitelist' : 'blacklist'),
+		shellQuote(kw_tmp), shellQuote(out_tmp)));
+
+	let out = readfile(out_tmp);
+	system('rm -f ' + shellQuote(body_tmp) + ' ' + shellQuote(kw_tmp) + ' ' + shellQuote(out_tmp));
+
+	out = trim(out || '');
+	if (out == '__HP_FILTER_EMPTY__')
+		return { body: '', empty: true, failed: false };
+	if (out == '')
+		return { body: body, empty: false, failed: true };
+	return { body: out, empty: false, failed: false };
+}
+
 function write_provider_seed(group_hash, body, info) {
 	if (isEmpty(group_hash) || isEmpty(body))
 		return;
+
+	const filtered = filtered_seed_body(body);
+	if (filtered.empty) {
+		log(sprintf('订阅 %s 的节点全部被关键词过滤掉，provider 种子保留上一份不覆盖。',
+			substr(group_hash, 0, 8)));
+		return;
+	}
+	if (filtered.failed)
+		log(sprintf('订阅 %s 的关键词过滤助手无输出，provider 种子按原始正文写入（本轮未过滤）。',
+			substr(group_hash, 0, 8)));
+	body = filtered.body;
 
 	const dir = HP_DIR + '/providers',
 	      path = sprintf('%s/%s.sub', dir, group_hash),
@@ -2783,9 +2855,22 @@ function read_body_md5(group_hash) {
 	return trim(readfile(subscription_body_md5_path(group_hash)) || '');
 }
 
+/* 指纹 = 正文 + 过滤配置（模式/关键词）。
+   以前只对正文取 md5：用户改了黑名单关键词、机场正文又恰好没变时，
+   非手动触发会一直走「正文未变化，跳过解析」—— 新关键词对 uci 与种子
+   都不生效，看起来就像「过滤关键词没起作用」（2026-12-19 用户追问）。
+   把过滤配置并进指纹，改关键词后第一轮就会重新解析、重写种子。 */
+function subscription_body_fingerprint(body) {
+	const kw = type(filter_keywords) === 'array'
+	         ? join('|', filter_keywords)
+	         : sprintf('%s', filter_keywords ?? '');
+	return md5(sprintf('%s\n#hp-filter=%s:%s', body, filter_mode ?? '', kw));
+}
+
 function write_body_md5(group_hash, body) {
 	try {
-		writefile(subscription_body_md5_path(group_hash), md5(body) + '\n');
+		writefile(subscription_body_md5_path(group_hash),
+			subscription_body_fingerprint(body) + '\n');
 	} catch (e) {}
 }
 
@@ -2916,7 +3001,7 @@ function main() {
 		     `length(...)===0 → return null` 分支保留旧节点，不会误删。
 		   - 但要刷新一次 userinfo（流量/到期），并写回 seed 首行 —— 否则重启后
 		     流量显示会停留在上一轮。这里只更新 subinfo，不碰节点。 */
-		const body_md5 = md5(res);
+		const body_md5 = subscription_body_fingerprint(res);
 		if (!manual_trigger && read_body_md5(groupHash) === body_md5) {
 			const info_option = subscription_info_option(url),
 			      previous_info = previous_subscription_info(info_option),
@@ -2945,6 +3030,10 @@ function main() {
 		   开关打开时按需补抓一次带 ?flag=singbox 的正文，只有**解析出的节点
 		   数确实更多**才换用（见 choose_subscription_body）；关掉开关即完全
 		   回到旧行为，连这次探测请求都不会发出。 */
+		/* 指纹记录的是「默认抓取正文」：choose 可能换用 ?flag=singbox 的正文，
+		   若把换用后的正文写进指纹，下一轮拿默认正文来比永远对不上，非手动
+		   触发会退化成每轮都重解析。 */
+		const fetched_body = res;
 		const chosen = choose_subscription_body(url, res);
 		res = chosen.body;
 
@@ -3164,8 +3253,10 @@ function main() {
 				write_provider_seed(groupHash, res, subscription_info);
 				/* 每轮都记一行「认成了什么格式、几个节点」：用户贴的链接五花八门，
 				   出问题时这一行能立刻区分「机场换了格式」和「我们没认出来」。 */
-				log(sprintf('订阅 %s 正文被识别为 %s（%d 个节点）—— 原样交给内核使用。',
-					url_log_label(url), body_format.format, body_format.nodes));
+				const filtering = filter_mode !== 'disabled' && !isEmpty(filter_keywords);
+				log(sprintf('订阅 %s 正文被识别为 %s（%d 个节点）—— %s交给内核使用。',
+					url_log_label(url), body_format.format, body_format.nodes,
+					filtering ? '已按关键词过滤，过滤后' : '原样'));
 			} else {
 				log(sprintf('订阅 %s 的正文是 %s，内核无法使用；保持上一份 provider 种子不变。',
 					url_log_label(url), body_format.format));
@@ -3173,7 +3264,7 @@ function main() {
 			uci.set(uciconfig, ucisubscription, info_option, sprintf('%.J', subscription_info));
 			/* 正文指纹只在成功解析后写：这样下次同内容的非手动触发才能跳过。
 			   放在这里而非抓取后立刻写——解析失败时不落指纹，下一轮该重试。 */
-			write_body_md5(groupHash, res);
+			write_body_md5(groupHash, fetched_body);
 
 			log(sprintf('成功从 %s 拉取 %s / %s 个节点。', url_log_label(url), count, length(nodes)));
 			succeeded++;
