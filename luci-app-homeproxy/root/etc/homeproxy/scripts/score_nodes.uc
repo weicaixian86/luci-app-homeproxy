@@ -168,7 +168,21 @@ const QUICK_MIN_BAD_DELAY = 500;
      urltest 出站（generate_client.uc 的 provider_probe_url）的默认值也应与之同口径
      —— 见 generate_client.uc 里对 google/gstatic 的说明；两边都在 0.4.61+ 统一到
      cloudflare。若用户在某分组显式配了 urltest_url，仍以用户配置为准。 */
-const PROBE_URL_ENC = 'https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204';
+const PROBE_URL_DEFAULT = 'https://cp.cloudflare.com/generate_204';
+
+function score_probe_url() {
+	const uci = cursor();
+	uci.load('homeproxy');
+	let url = null;
+	uci.foreach('homeproxy', 'routing_node', (cfg) => {
+		if (url !== null)
+			return;
+		const candidate = trim(cfg.urltest_url ?? '');
+		if (!isEmpty(candidate))
+			url = candidate;
+	});
+	return url ?? PROBE_URL_DEFAULT;
+}
 
 /* ===== 系统性故障退避（0.4.41，238 现场教训）=====
    238 现场（2026-11-28 20:03）：sing-box 被 OOM 杀掉 → procd 重启后出站尚未就绪
@@ -666,7 +680,7 @@ function compute_speed_ref_for(members, speeds) {
 function probe_member(tag, timeout_ms) {
 	const enc = uri_escape(tag);
 	const resp = api_get(sprintf('/proxies/%s/delay?timeout=%d&url=%s',
-		enc, timeout_ms ?? PROBE_TIMEOUT_MS, PROBE_URL_ENC));
+		enc, timeout_ms ?? PROBE_TIMEOUT_MS, uri_escape(score_probe_url())));
 	if (isEmpty(resp))
 		return null;
 	const d = json(resp);
@@ -697,6 +711,7 @@ function batch_probe_map(nodes, timeout_ms) {
 	}
 
 	const tm = timeout_ms ?? PROBE_TIMEOUT_MS;
+	const probe_url_enc = uri_escape(score_probe_url());
 	/* 目录名必须带进程号：quick 在拿评分锁之前就会探测，可能与全量评分
 	   在同一秒并发；只用 time() 会让两边共用同一目录、互相 rm/覆盖结果。 */
 	let pid = 0;
@@ -709,7 +724,7 @@ function batch_probe_map(nodes, timeout_ms) {
 	for (let i = 0; i < length(nodes); i++) {
 		const enc = uri_escape(nodes[i]);
 		const url = sprintf('http://127.0.0.1:9095/proxies/%s/delay?timeout=%d&url=%s',
-			enc, tm, PROBE_URL_ENC);
+			enc, tm, probe_url_enc);
 		script += sprintf("curl -s -m %d --config %s %s -o %s/%d.out 2>/dev/null &\n",
 			int(tm / 1000) + 4, shellQuote(cfg), shellQuote(url), shellQuote(dir), i);
 	}
@@ -1433,8 +1448,12 @@ function run(already_locked, reuse_fresh, speed_only) {
 			const fb_tag = score_fallback_outbound(tag);
 			if (!isEmpty(fb_tag)) {
 				const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: fb_tag });
-				log(sprintf('[fallback] %s 无可用成员，切到兜底出站 %s rc=%d', tag, fb_tag, rc));
-				push(summary, sprintf('%s: (no alive) -> %s', tag, fb_tag));
+				if (rc == 0) {
+					log(sprintf('[fallback] %s 无可用成员，已切到兜底出站 %s', tag, fb_tag));
+					push(summary, sprintf('%s: (no alive) -> %s', tag, fb_tag));
+				} else {
+					log(sprintf('[fallback] %s 切到兜底出站 %s 失败（rc=%d）', tag, fb_tag, rc));
+				}
 			} else {
 				log(sprintf('组「%s」无可用成员样本，维持现状（未配置兜底，不自动直连）。', tag));
 			}
@@ -1466,6 +1485,11 @@ function run(already_locked, reuse_fresh, speed_only) {
 				tag, best_tag, best_score, incumbent, incumbent_score, now_ts - prev_fg.last_ts));
 		} else {
 			const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: best_tag });
+			if (rc != 0) {
+				log(sprintf('[切换失败] %s：%s -> %s（rc=%d），不记录切换与冷却', tag, incumbent, best_tag, rc));
+				group_lock_release(glock);
+				continue;
+			}
 			/* ④ 切换回切统计（对齐 honk 的 switchFlap）：记录本组「上一次切换的
 			   来源节点」——若本次切回的对象正好是上一次切换的**来源**，说明是
 			   来回横跳，flap 计数 +1。配合上面的 tolerance（在位保护）一起看：
@@ -1684,7 +1708,7 @@ function quick_check() {
 		_checked_n++;
 		if (bad_nodes[_k]) _bad_n++;
 	}
-	if (_checked_n > 0 && _bad_n > 0) {
+	if (_checked_n > 0) {
 		const _ratio = _bad_n * 1.0 / _checked_n;
 		/* 至少探测 2 个不同节点才谈「系统性故障」。只有 1 个组/1 个节点时，
 		   唯一节点失败既可能是单节点故障，也不能据此推断整条出站链全崩：
@@ -1718,7 +1742,7 @@ function quick_check() {
 		const _age = core_age_secs();
 		const _young = (_age >= 0 && _age < BACKOFF_YOUNG_CORE_SECS);
 		const _young_hit = (_enough && _young && _ratio >= BACKOFF_YOUNG_RATIO);
-		if (_all_down || _massive || _young_hit) {
+		if (_bad_n > 0 && (_all_down || _massive || _young_hit)) {
 			quick_backoff_until = now_ts + BACKOFF_SECS;
 			log(sprintf('[backoff] 检出系统性故障（%d/%d 节点故障 = %d%%，原因=%s，内核年龄=%ds），进入 %d 秒退避、暂不触发全量评分（防自激）。',
 				_bad_n, _checked_n, int(_ratio * 100),

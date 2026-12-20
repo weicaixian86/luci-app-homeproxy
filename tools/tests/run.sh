@@ -361,14 +361,17 @@ else
 	ok "no gstatic URL left in the urltest defaults"
 fi
 
-# score_nodes.uc 的探测目标必须与上面同口径（cloudflare），不能再是 google/gstatic，
-# 否则面板评分与 urltest 出站两套口径会把同一节点判出不同结果。
+# score_nodes.uc 必须复用第一个显式配置的 routing_node.urltest_url，缺省才回退
+# cloudflare；否则用户自定义后，评分器与内核健康检查仍是两套口径。
 SCORE_UC="$PKG/root/etc/homeproxy/scripts/score_nodes.uc"
-if grep -q "PROBE_URL_ENC = 'https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204'" "$SCORE_UC" \
-   && ! grep -q "PROBE_URL_ENC = 'https%3A%2F%2Fwww.google.com" "$SCORE_UC"; then
-	ok "score_nodes probes cp.cloudflare.com/generate_204 (same as urltest)"
+if grep -q "PROBE_URL_DEFAULT = 'https://cp.cloudflare.com/generate_204'" "$SCORE_UC" \
+   && grep -q "uci.foreach('homeproxy', 'routing_node'" "$SCORE_UC" \
+   && grep -q 'return url ?? PROBE_URL_DEFAULT;' "$SCORE_UC" \
+   && grep -q 'uri_escape(score_probe_url())' "$SCORE_UC" \
+   && grep -q 'enc, tm, probe_url_enc' "$SCORE_UC"; then
+	ok "score_nodes reuses routing_node.urltest_url with the same cloudflare fallback"
 else
-	bad "score_nodes probe URL drifted from the urltest default (google/gstatic misjudges available nodes)"
+	bad "score_nodes probe URL ignores urltest_url or drifted from the shared default"
 fi
 
 # 全量探测：budget 必须 = n（全量），不能再用 2*sqrt(n)+6 只测子集，否则面板
@@ -3489,6 +3492,26 @@ if grep -q 'QUICK_BACKOFF_MAX_ROUNDS' "$SN" \
 	ok "backoff releases after repeated unresolvable rounds and its early-release test excludes the young-core trigger"
 else
 	bad "backoff can persist forever on groups with no candidates, or the young-core early-release test contradicts the re-entry test"
+fi
+
+# 全部恢复（bad_n=0）也属于「故障比例回落」，必须能提前解除已有退避；
+# 进入退避仍要求至少一个故障节点，不能在全健康时重新进入。
+if grep -qF 'if (_checked_n > 0) {' "$SN" \
+   && grep -qF 'if (_bad_n > 0 && (_all_down || _massive || _young_hit)) {' "$SN" \
+   && ! grep -qF 'if (_checked_n > 0 && _bad_n > 0) {' "$SN"; then
+	ok "backoff early release also runs when every current node is healthy"
+else
+	bad "a fully healthy quick round still cannot release an existing backoff"
+fi
+
+# 完整评分的普通切换与无可用成员兜底都以 API rc==0 为成功门槛；
+# 失败不得进入切换统计、冷却或 changes 汇总。
+if grep -qF "'[切换失败] %s：%s -> %s（rc=%d），不记录切换与冷却'" "$SN" \
+   && grep -qF 'if (rc == 0) {' "$SN" \
+   && grep -qF "'[fallback] %s 切到兜底出站 %s 失败（rc=%d）'" "$SN"; then
+	ok "full scoring records switches and fallback changes only after a successful Clash API update"
+else
+	bad "full scoring can report a failed Clash API switch as a successful change"
 fi
 
 CG="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
