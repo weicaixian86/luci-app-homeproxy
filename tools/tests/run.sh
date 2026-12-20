@@ -396,6 +396,18 @@ else
 	bad "quick failover still jumps straight to a full score or switches to an unverified candidate"
 fi
 
+# 快速候选与完整评分必须共用 member_rank_score 的原始成本分；快速排行不能
+# 再经过展示层 90 分制、速度取整和质量分截断，否则两套顺序可能相反。
+if grep -q 'function member_rank_score' "$SCORE_UC" \
+   && grep -q 'rank: member_rank_score(st, speeds\[name\] ?? null, speed_ref, has_speed, now_ts)' "$SCORE_UC" \
+   && grep -q 'quick_group_rank(proxies, score_groups, tag, state, active, now_ts)' "$SCORE_UC" \
+   && grep -q 'return a.rank - b.rank;' "$SCORE_UC" \
+   && ! grep -q 'let base = int(q \* 0.9 + 0.5);' "$SCORE_UC"; then
+	ok "quick candidates and full scoring share the same raw rank score"
+else
+	bad "quick candidate ranking still uses the rounded/clamped display score"
+fi
+
 # 改默认值只对「新建的段」生效 —— 老配置升级后仍是 gstatic/180，等于修复
 # 根本没送到用户手上。迁移脚本必须在安装/升级时把**仍然是旧默认值**的段搬过来，
 # 而用户自己填过的地址/间隔一律不动（按值匹配，不按段名猜）。
@@ -3041,10 +3053,10 @@ if ! grep -q 'sample_speeds' "$SN" \
    && grep -q 'load_active_speeds' "$SN" \
    && grep -q 'SPEED_ACTIVE_TTL' "$SN" \
    && grep -q 'st.base_score = sc_base' "$SN" \
-   && grep -q 'compute_score(inc_st, null, 0, now_ts)' "$SN"; then
-	ok "scorer uses cached active speeds for ranking but keeps switching on the base score only"
+   && grep -q 'function member_rank_score' "$SN"; then
+	ok "scorer uses cached active speed samples rather than passive connection sampling"
 else
-	bad "scorer still samples passively or lets speed drive the switch gate"
+	bad "scorer still samples speeds passively or lost the active-speed cache/TTL"
 fi
 
 if [ -f "$CRONSH" ] \
@@ -3309,10 +3321,10 @@ fi
 #   ⑤ 手动测速（score_speed_update）完成后自动补跑一轮评分，排行即时更新，不用等 cron。
 if grep -q 'let active_has_speed = (speed_n > 0);' "$SN" \
    && grep -q 'sc -= SPEED_MAX_PENALTY \* ns;' "$SN" \
-   && grep -q 'const sc_rank = (active_has_speed && speeds\[m\] != null && speeds\[m\] > 0) ? sc : sc_base;' "$SN" \
+   && grep -q 'const sc_rank = member_rank_score(st, speeds\[m\] ?? null, speed_ref, active_has_speed, now_ts);' "$SN" \
    && grep -q 'if (sc_rank < best_score)' "$SN" \
    && ! grep -q 'if (sc_base < best_score)' "$SN" \
-   && grep -q 'compute_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, now_ts)' "$SN"; then
+   && grep -q 'member_rank_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, active_has_speed, now_ts)' "$SN"; then
 	ok "switching ranks by total score (base+speed, speed as a bonus) when speed samples exist, else by base score"
 else
 	bad "switching still ignores the speed score (or speed is still penalty-only)"
@@ -3512,6 +3524,18 @@ if grep -qF "'[切换失败] %s：%s -> %s（rc=%d），不记录切换与冷却
 	ok "full scoring records switches and fallback changes only after a successful Clash API update"
 else
 	bad "full scoring can report a failed Clash API switch as a successful change"
+fi
+
+# 只有准备切换时才复测陈旧挑战者；复测失败必须释放组锁并跳过本次切换，
+# 不能写切换统计，也不能凭旧样本直接 api_put。
+if grep -qF 'now_ts - (best_st.ts ?? 0) >= DELAY_FRESH' "$SN" \
+   && grep -qF 'probe_member(best_tag, QUICK_PROBE_TIMEOUT_MS)' "$SN" \
+   && grep -qF 'quick_probe_bad(best_st, confirm_delay)' "$SN" \
+   && grep -qF '的陈旧样本复测未通过' "$SN" \
+   && grep -qF '陈旧样本复测通过' "$SN"; then
+	ok "a stale switch challenger is reverified and rejected when the confirmation probe fails"
+else
+	bad "full scoring can still switch to a stale challenger without a successful confirmation probe"
 fi
 
 CG="$PKG/root/etc/homeproxy/scripts/core_guard.sh"
@@ -3747,10 +3771,12 @@ else
 fi
 
 if grep -q 'compute_score(st, speeds\[m\] ?? null, speed_ref, now_ts)' "$SN" \
-   && grep -q 'compute_score(inc_st, null, 0, now_ts)' "$SN"; then
-	ok "both compute_score call sites pass now_ts (reliability decay is time-aware)"
+   && grep -q 'compute_score(st, null, 0, now_ts)' "$SN" \
+   && grep -q 'member_rank_score(inc_st, speeds\[incumbent\] ?? null, speed_ref, active_has_speed, now_ts)' "$SN" \
+   && grep -q 'compute_score(st, speed, speed_ref, now_ts)' "$SN"; then
+	ok "base, speed and incumbent scoring paths all pass now_ts (reliability decay is time-aware)"
 else
-	bad "a compute_score call site omits now_ts: reliability decay would use a wrong age"
+	bad "a scoring path omits now_ts: reliability decay would use a wrong age"
 fi
 
 # 种子路径必须两边逐字一致，否则内核找不到种子 → 启动同步拉取 → 机场不可达即 FATAL。

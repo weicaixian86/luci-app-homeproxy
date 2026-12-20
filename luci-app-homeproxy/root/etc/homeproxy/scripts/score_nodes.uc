@@ -966,6 +966,18 @@ function compute_score(st, speed, speed_ref, now_ts) {
 	return sc;
 }
 
+function member_rank_score(st, speed, speed_ref, has_speed, now_ts) {
+	return (has_speed && speed != null && speed > 0)
+		? compute_score(st, speed, speed_ref, now_ts)
+		: compute_score(st, null, 0, now_ts);
+}
+
+function quick_probe_bad(st, delay) {
+	if (delay == null)
+		return true;
+	return (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR);
+}
+
 /* 识别综合评分组：uci 里 node=='score' 的 routing_node 段（生成器把它们
    生成为 type=Selector、tag=组显示名）。返回 [tag, ...]（已确认在
    Clash API 里存在且类型为 Selector 的）。 */
@@ -1409,7 +1421,7 @@ function run(already_locked, reuse_fresh, speed_only) {
 			   （基础分+速度分），速度分及时加入排行、并按总分切换最优；没有
 			   速度样本时退回纯基础分（与旧行为一致）。这样「速度分完成即生效」，
 			   而没测速的组/节点仍按基础分排序，两者不冲突。 */
-			const sc_rank = (active_has_speed && speeds[m] != null && speeds[m] > 0) ? sc : sc_base;
+			const sc_rank = member_rank_score(st, speeds[m] ?? null, speed_ref, active_has_speed, now_ts);
 			/* 持久化算法分（分越低越好），供状态页统一显示：
 			   质量分 = 100 - min(100, 分×100)，越高越好。 */
 			st.base_score = sc_base;
@@ -1465,9 +1477,7 @@ function run(already_locked, reuse_fresh, speed_only) {
 		   没有就用基础分，保证「最优」和「现任」在同一把尺子上比较。 */
 		const inc_st = state.members?.[incumbent] ?? null;
 		const incumbent_score = (inc_st && inc_st.ok)
-			? (active_has_speed
-				? compute_score(inc_st, speeds[incumbent] ?? null, speed_ref, now_ts)
-				: compute_score(inc_st, null, 0, now_ts))
+			? member_rank_score(inc_st, speeds[incumbent] ?? null, speed_ref, active_has_speed, now_ts)
 			: 9999;
 
 		const score_gain = incumbent_score - best_score;
@@ -1484,6 +1494,17 @@ function run(already_locked, reuse_fresh, speed_only) {
 			log(sprintf('[暂缓] %s：挑战者 %s 分数 %.2f，当前节点 %s 分数 %.2f（距上次切换 %d 秒，冷却中）',
 				tag, best_tag, best_score, incumbent, incumbent_score, now_ts - prev_fg.last_ts));
 		} else {
+			const best_st = state.members?.[best_tag] ?? null;
+			if (best_st && now_ts - (best_st.ts ?? 0) >= DELAY_FRESH) {
+				const confirm_delay = probe_member(best_tag, QUICK_PROBE_TIMEOUT_MS);
+				if (quick_probe_bad(best_st, confirm_delay)) {
+					log(sprintf('[暂缓] %s：挑战者 %s 的陈旧样本复测未通过（delay=%s），本次不切换',
+						tag, best_tag, confirm_delay == null ? '失败' : sprintf('%dms', confirm_delay)));
+					group_lock_release(glock);
+					continue;
+				}
+				log(sprintf('[复测] %s：挑战者 %s 陈旧样本复测通过（delay=%dms）', tag, best_tag, confirm_delay));
+			}
 			const rc = api_put(sprintf('/proxies/%s', uri_escape(tag)), { name: best_tag });
 			if (rc != 0) {
 				log(sprintf('[切换失败] %s：%s -> %s（rc=%d），不记录切换与冷却', tag, incumbent, best_tag, rc));
@@ -1556,56 +1577,26 @@ let quick_candidates = {};
 let quick_backoff_until = 0;
 let quick_backoff_clear = false;
 
-function quick_probe_bad(st, delay) {
-	if (delay == null)
-		return true;
-	return (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR);
-}
-
-/* 与面板成员列表同一排行口径：基础分 + 本组速度分，降序取前 3。 */
-function quick_group_rank(proxies, score_groups, tag, state) {
+/* 与完整评分共用原始综合成本分，升序取前 3；展示层的取整/截断不参与选优。 */
+function quick_group_rank(proxies, score_groups, tag, state, active, now_ts) {
 	const p = proxies.proxies[tag];
 	if (type(p) !== 'object' || isEmpty(p.all))
 		return [];
 	const members = expand_score_members(p.all, proxies.proxies, score_groups, 0);
+	const speeds = active.speeds;
+	const speed_ref = compute_speed_ref_for(members, speeds);
+	const has_speed = !isEmpty(speeds);
 	let list = [];
-	let best = null;
 	for (let name in members) {
 		const st = state.members?.[name] ?? null;
 		if (!st || !st.ok || st.delay == null)
 			continue;
-		if (best == null || st.delay < best)
-			best = st.delay;
-		push(list, { name: name, st: st, delay: st.delay });
-	}
-	for (let x in list) {
-		let q = 0;
-		if (x.st.base_score != null)
-			q = max(0, 100 - min(100, int(x.st.base_score * 100 + 0.5)));
-		else if (best != null)
-			q = (x.delay <= best) ? 100 : max(0, 100 - int((x.delay - best) / 8));
-		let base = int(q * 0.9 + 0.5);
-		if (base > 90)
-			base = 90;
-		let ssc = null;
-		if (type(x.st.speed_scores) === 'object' && x.st.speed_scores[tag] != null)
-			ssc = x.st.speed_scores[tag];
-		else
-			ssc = x.st.speed_score ?? null;
-		let speed = 0;
-		if (ssc != null && ssc >= 0) {
-			speed = int(ssc);
-			if (speed > 10)
-				speed = 10;
-		}
-		x.score = base + speed;
-		x.has_speed = (ssc != null);
+		push(list, { name: name, delay: st.delay,
+			rank: member_rank_score(st, speeds[name] ?? null, speed_ref, has_speed, now_ts) });
 	}
 	sort(list, (a, b) => {
-		if (b.score !== a.score)
-			return b.score - a.score;
-		if (b.has_speed !== a.has_speed)
-			return (b.has_speed ? 1 : 0) - (a.has_speed ? 1 : 0);
+		if (a.rank !== b.rank)
+			return a.rank - b.rank;
 		return a.delay - b.delay;
 	});
 	let out = [];
@@ -1622,6 +1613,7 @@ function quick_check() {
 	const score_groups = find_score_groups(proxies);
 	const state = load_state();
 	const now_ts = time();
+	const active = load_active_speeds(now_ts);
 	let need_full = false;
 	quick_failures = [];
 	quick_candidates = {};
@@ -1681,7 +1673,7 @@ function quick_check() {
 		checked_nodes[now] = true;
 		const bad = quick_probe_bad(st, delay);
 		if (bad) {
-			const ranked = quick_group_rank(proxies, score_groups, tag, state);
+			const ranked = quick_group_rank(proxies, score_groups, tag, state, active, now_ts);
 			let cands = [];
 			for (let name in ranked)
 				if (name !== now)
