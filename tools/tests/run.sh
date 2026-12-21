@@ -6899,6 +6899,41 @@ else
 fi
 
 
+# ── 2026-12-21 238 事故：reality 缺公钥让整个客户端实例起不来 ──────────────
+# 根因一：增量更新只遍历 UCI 里**已有**的键，机场给老节点新增字段（reality
+# 公钥 / flow / packet_encoding / utls）永远写不进去，tls_reality 却已变成 1。
+if grep -q 'for (let v in keys(_new))' "$USUB" \
+   && ! grep -q 'map(keys(cfg), (v) => {' "$USUB"; then
+	ok "subscription merge writes the union of old and new node keys (new fields reach existing sections)"
+else
+	bad "subscription merge only walks existing UCI keys, so newly added node fields (reality public_key etc.) are never written"
+fi
+
+# 根因二：导入时不校验必填字段，残缺节点照写 UCI，直到 sing-box check 才炸。
+if grep -q 'function node_config_missing_fields' "$USUB" \
+   && grep -q 'node_config_missing_fields(config)' "$USUB" \
+   && grep -q 'tls_reality_public_key' "$USUB"; then
+	ok "subscription import rejects nodes missing required fields (uuid/password/reality public_key) instead of poisoning UCI"
+else
+	bad "subscription import writes nodes with missing required fields; one bad node can make the whole core config invalid"
+fi
+
+# 兜底一：生成器遇到 reality 缺公钥时降级为普通 TLS，绝不让一个节点拖垮整机。
+if grep -q 'reality_usable' "$GEN_UC" \
+   && grep -q 'isEmpty(node.tls_reality_public_key)' "$GEN_UC"; then
+	ok "the generator degrades a reality node without public_key to plain TLS instead of emitting an invalid config"
+else
+	bad "the generator would emit reality without public_key, which makes sing-box refuse to start"
+fi
+
+# 兜底二：init.d 校验失败时回退到上一次通过校验的配置，而不是直接 return 1。
+if grep -q 'sing-box-c.json.lastgood' "$INIT" \
+   && grep -q '回退到上一次可用配置继续启动' "$INIT"; then
+	ok "a failed config check falls back to the last good client config instead of leaving the device direct-only"
+else
+	bad "a failed config check aborts the start with no fallback, so one bad node takes the whole service down"
+fi
+
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
 if [ "$FAILED" -eq 0 ]; then

@@ -54,6 +54,7 @@ const uciruleset = 'ruleset';
 const RULESET_DIR = HP_DIR + '/ruleset';
 
 let http_client_map = {};
+let reality_warned = {};
 
 /* Forward declaration.
  *
@@ -820,6 +821,20 @@ function generate_outbound(node) {
 	   anytls 同理：它没有 `flow`，不少机场也不带 `fp`。 */
 	const tls_utls_value = !isEmpty(node.tls_utls) ? node.tls_utls
 		: ((node.type === 'anytls' || (node.tls === '1' && node.tls_reality === '1')) ? 'chrome' : null);
+
+	/* reality 缺 public_key 时内核直接
+	     FATAL initialize outbound[N]: invalid public_key
+	   一个残缺节点就能让整个客户端实例起不来。导入侧已会跳过这类节点，
+	   这里兜的是历史 UCI / 手工编辑：降级成普通 TLS 并告警一次，宁可
+	   这一个节点连不上，也不让整机断网。 */
+	const reality_usable = node.tls_reality === '1' && !isEmpty(node.tls_reality_public_key);
+	if (node.tls_reality === '1' && !reality_usable) {
+		const tag = get_section_outbound_tag(node['.name']);
+		if (!(tag in reality_warned)) {
+			reality_warned[tag] = true;
+			warn(sprintf('节点 %s 标记为 reality 但缺少 public_key，已按普通 TLS 处理。\n', tag ?? node['.name']));
+		}
+	}
 	const outbound = {
 		type: node.type,
 		tag: get_section_outbound_tag(node['.name']),
@@ -909,7 +924,7 @@ function generate_outbound(node) {
 				enabled: true,
 				fingerprint: tls_utls_value
 			} : null,
-			reality: (node.tls_reality === '1') ? {
+			reality: reality_usable ? {
 				enabled: true,
 				public_key: node.tls_reality_public_key,
 				short_id: node.tls_reality_short_id

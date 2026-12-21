@@ -1436,31 +1436,55 @@ start_service() {
 			# 生成器找不到缓存 → provider 消失（237 现场）。
 			/bin/sh "$HP_DIR/scripts/update_provider_mirror.sh" --force >/dev/null 2>&1 || true
 		fi
+		# 保留上一次通过校验的客户端配置，作为「新配置校验失败」时的兜底。
+		# 没有它的话，一个残缺节点（如 reality 缺 public_key）会让本次生成
+		# 直接 return 1、整个服务停摆（2026-12-21 238 现场：定时订阅更新后
+		# 连续 6 小时「检测到客户端配置有误」，全屋直连）。只留档能通过 check
+		# 的文件，避免把坏配置当救生圈；stop_service 只删 sing-box-c.json，
+		# 所以这份副本能跨 restart 保留。
+		if [ -s "$RUN_DIR/sing-box-c.json" ] && "$PROG" check --config "$RUN_DIR/sing-box-c.json" >/dev/null 2>&1; then
+			cp -f "$RUN_DIR/sing-box-c.json" "$RUN_DIR/sing-box-c.json.lastgood"
+		fi
+
 		# Generate/Validate client config
 		# Capture ucode's stderr to the log with ANSI escapes stripped.
 		append_err_stripped ucode -S "$HP_DIR/scripts/generate_client.uc"
 
 		if [ ! -e "$RUN_DIR/sing-box-c.json" ]; then
-			log "错误：生成客户端配置失败。"
-			panel_log "面板未下载：生成客户端配置失败，服务未启动（面板依赖内核运行）。详情见 $LOG_PATH。"
-			return 1
-		elif ! append_err_stripped "$PROG" check --config "$RUN_DIR/sing-box-c.json"; then
-			log "错误：检测到客户端配置有误。"
-			panel_log "面板未下载：sing-box 配置校验失败，服务未启动（面板依赖内核运行）。详情见 $LOG_PATH。"
-			# A config pasted from a backup that was saved as GBK/ANSI is the
-			# most common way to get here with a "working" config: the labels
-			# are invalid UTF-8, so the generated core config is rejected.
-			panel_log "提示：若配置是从备份粘贴的，请确认 /etc/config/$CONF 为 UTF-8 编码（GBK 备份会让生成的配置含非法字节）。"
-			# A remote rule-set whose URL 404s earlier is the classic cause of
-			# a config that looks valid in LuCI but aborts the core on load
-			# (the HTML error page is stored as a bogus .srs and crashes the
-			# binary decoder). Point the user at it instead of leaving a bare
-			# "config error" with no actionable cause.
-			if grep -qE '下载失败|404|不存在' "$RUN_DIR/ruleset_download.log" 2>/dev/null; then
-				log "提示：规则集下载日志中存在失败/404 记录，内核校验失败很可能是某条 remote 规则集 URL 无效（如 geoip-* 公司/服务类应改 geosite-*）所致。请检查 $RUN_DIR/ruleset_download.log。"
-				panel_log "提示：规则集下载失败/404 可能导致内核校验失败，请检查失败项 URL（geoip-* 公司/服务类应改 geosite-*）。"
+			if [ -s "$RUN_DIR/sing-box-c.json.lastgood" ] && "$PROG" check --config "$RUN_DIR/sing-box-c.json.lastgood" >/dev/null 2>&1; then
+				log "警告：生成客户端配置失败，已回退到上一次可用配置继续启动。"
+				panel_log "生成客户端配置失败，已回退到上一次可用配置继续启动（详情见 $LOG_PATH）。"
+				cp -f "$RUN_DIR/sing-box-c.json.lastgood" "$RUN_DIR/sing-box-c.json"
+			else
+				log "错误：生成客户端配置失败。"
+				panel_log "面板未下载：生成客户端配置失败，服务未启动（面板依赖内核运行）。详情见 $LOG_PATH。"
+				return 1
 			fi
-			return 1
+		elif ! append_err_stripped "$PROG" check --config "$RUN_DIR/sing-box-c.json"; then
+			if [ -s "$RUN_DIR/sing-box-c.json.lastgood" ] && "$PROG" check --config "$RUN_DIR/sing-box-c.json.lastgood" >/dev/null 2>&1; then
+				log "警告：客户端配置校验失败，已回退到上一次可用配置继续启动（请检查订阅节点字段是否完整）。"
+				panel_log "sing-box 配置校验失败，已回退到上一次可用配置继续启动（请检查订阅节点字段是否完整）。"
+				cp -f "$RUN_DIR/sing-box-c.json.lastgood" "$RUN_DIR/sing-box-c.json"
+			else
+				log "错误：检测到客户端配置有误。"
+				panel_log "面板未下载：sing-box 配置校验失败，服务未启动（面板依赖内核运行）。详情见 $LOG_PATH。"
+				# A config pasted from a backup that was saved as GBK/ANSI is the
+				# most common way to get here with a "working" config: the labels
+				# are invalid UTF-8, so the generated core config is rejected.
+				panel_log "提示：若配置是从备份粘贴的，请确认 /etc/config/$CONF 为 UTF-8 编码（GBK 备份会让生成的配置含非法字节）。"
+				# A remote rule-set whose URL 404s earlier is the classic cause of
+				# a config that looks valid in LuCI but aborts the core on load
+				# (the HTML error page is stored as a bogus .srs and crashes the
+				# binary decoder). Point the user at it instead of leaving a bare
+				# "config error" with no actionable cause.
+				if grep -qE '下载失败|404|不存在' "$RUN_DIR/ruleset_download.log" 2>/dev/null; then
+					log "提示：规则集下载日志中存在失败/404 记录，内核校验失败很可能是某条 remote 规则集 URL 无效（如 geoip-* 公司/服务类应改 geosite-*）所致。请检查 $RUN_DIR/ruleset_download.log。"
+					panel_log "提示：规则集下载失败/404 可能导致内核校验失败，请检查失败项 URL（geoip-* 公司/服务类应改 geosite-*）。"
+				fi
+				return 1
+			fi
+		else
+			cp -f "$RUN_DIR/sing-box-c.json" "$RUN_DIR/sing-box-c.json.lastgood"
 		fi
 
 		# DNSMasq rules

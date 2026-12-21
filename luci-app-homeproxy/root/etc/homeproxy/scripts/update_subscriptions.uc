@@ -1113,6 +1113,39 @@ function parse_sing_box_outbound(outbound) {
 	return config;
 }
 
+/* 按协议列出「缺了内核就必然起不来」的字段名，返回缺失项数组（空数组=齐全）。
+   只覆盖生成器直接透传、且 sing-box 会硬性校验的字段；不追求完备，
+   目标是拦住 238 那次「reality 缺 public_key 导致整机断网」这一类。 */
+function node_config_missing_fields(config) {
+	let need = [];
+	switch (config.type) {
+	case 'vless':
+	case 'vmess':
+	case 'tuic':
+		need = [ 'uuid' ];
+		break;
+	case 'trojan':
+	case 'hysteria2':
+	case 'anytls':
+		need = [ 'password' ];
+		break;
+	case 'shadowsocks':
+		need = [ 'shadowsocks_encrypt_method', 'password' ];
+		break;
+	}
+
+	let missing = [];
+	for (let f in need)
+		if (isEmpty(config[f]))
+			push(missing, f);
+
+	/* reality：sing-box 要求 public_key 合法；short_id 允许为空。 */
+	if (config.tls_reality === '1' && isEmpty(config.tls_reality_public_key))
+		push(missing, 'tls_reality_public_key');
+
+	return missing;
+}
+
 function parse_uri(uri) {
 	let config, url, params;
 
@@ -1522,6 +1555,25 @@ function parse_uri(uri) {
 		} else if (!config.label)
 			config.label = (validation('ip6addr', config.address) ?
 				`[${config.address}]` : config.address) + ':' + config.port;
+
+		/* 必填字段校验：宁可少一个节点，也不能让一个残缺节点写进 UCI 后
+		   把整份内核配置变成非法。历史教训（2026-12-21 238 现场）：
+		   机场把某节点从普通 TLS 改成 reality，但 UCI 段里没有公钥，
+		   生成器照旧输出 `reality.enabled=true`，`sing-box check` 直接
+		   `FATAL initialize outbound[N]: invalid public_key`，整个实例
+		   起不来、全屋断网 6 小时。
+		   这里只拦「生成器/内核一定会因此报错」的字段，不追求完备：
+		     · vless / vmess / tuic 必须有 uuid；
+		     · trojan / hysteria2 / anytls 必须有 password；
+		     · shadowsocks 必须有 method 与 password；
+		     · reality 节点必须有 public_key（短 ID 可空，sing-box 允许）。
+		   缺字段的节点直接跳过并记日志，用户能在「各机场结果」里看到。 */
+		const missing = node_config_missing_fields(config);
+		if (length(missing)) {
+			log(sprintf('跳过字段不全的 %s 节点 %s：缺少 %s（生成内核配置会失败）。',
+				config.type, config.label || 'NULL', join('、', missing)));
+			return null;
+		}
 	}
 
 	return config;
@@ -3521,13 +3573,32 @@ function main() {
 
 			log(sprintf('移除节点：%s。', cfg.label || cfg['name']));
 		} else {
-			map(keys(cfg), (v) => {
-				if (v in node_cache[cfg.grouphash][cfg['.name']])
-					uci.set(uciconfig, cfg['.name'], v, node_cache[cfg.grouphash][cfg['.name']][v]);
-				else
+			/* ⚠️ 必须写「旧键 ∪ 新键」，不能只遍历旧键。
+			   旧写法 `map(keys(cfg), ...)` 只遍历 UCI 段里**已有**的键，于是
+			   机场给同一节点新增字段时（典型：普通 TLS 改成 reality，多出
+			   tls_reality_public_key / tls_reality_short_id / vless_flow /
+			   packet_encoding / tls_utls），这些新键永远不会被写进去。
+			   结果是 tls_reality 被更新成 '1'，公钥却仍为空 →
+			   `sing-box check` 报 `initialize outbound[N]: invalid public_key`
+			   → 整个客户端实例起不来、服务停摆。
+			   2026-12-21 238 现场：03:00 定时订阅更新后服务再没起来，日志里
+			   连续 13 次「检测到客户端配置有误」，就是这个原因。
+			   现在先把新键全部写入，再删掉新配置里已不存在的旧键。 */
+			const _new = node_cache[cfg.grouphash][cfg['.name']];
+			const _seen = {};
+			for (let v in keys(_new)) {
+				if (substr(v, 0, 1) === '.')
+					continue;
+				_seen[v] = true;
+				uci.set(uciconfig, cfg['.name'], v, _new[v]);
+			}
+			for (let v in keys(cfg)) {
+				if (substr(v, 0, 1) === '.')
+					continue;
+				if (!(v in _seen))
 					uci.delete(uciconfig, cfg['.name'], v);
-			});
-			node_cache[cfg.grouphash][cfg['.name']].isExisting = true;
+			}
+			_new.isExisting = true;
 		}
 	});
 	for (let nodes in node_result)
