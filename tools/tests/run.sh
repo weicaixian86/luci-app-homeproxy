@@ -1566,6 +1566,29 @@ else
 	sed 's/^/       /' "$WORK/ucireorder.out" | tail -25
 fi
 
+# 这些字段只在当前路由/代理模式之外隐藏，切回原模式仍需使用原值；不能给所有
+# depends 字段一刀切加 retain（弹窗中随 action 切换的字段仍应正常清理）。
+section "Inactive routing fields retain their configured values"
+retain_ok=1
+grep -A10 -F "o = s.taboption('routing', form.ListValue, 'main_node'" "$CLIENT_JS" | grep -q 'o.retain = true;' || retain_ok=0
+grep -A12 -F "o = s.taboption('routing', form.ListValue, 'main_udp_node'" "$CLIENT_JS" | grep -q 'o.retain = true;' || retain_ok=0
+grep -A14 -F "so = ss.option(form.ListValue, 'tcpip_stack'" "$CLIENT_JS" | grep -q 'so.retain = true;' || retain_ok=0
+grep -A12 -F "so = ss.option(form.Value, 'udp_timeout', _('UDP NAT expiration time')" "$CLIENT_JS" | grep -q 'so.retain = true;' || retain_ok=0
+grep -A13 -F "o = s.taboption('routing', form.Value, 'dns_server'" "$CLIENT_JS" | grep -q 'o.retain = true;' || retain_ok=0
+grep -A11 -F "o = s.taboption('routing', form.Value, 'china_dns_server'" "$CLIENT_JS" | grep -q 'o.retain = true;' || retain_ok=0
+grep -A8 -F "o = s.taboption('routing', form.Flag, 'ebpf_bypass_private'" "$CLIENT_JS" | grep -q 'o.retain = true;' || retain_ok=0
+for option in lan_global_proxy_ipv4_ips lan_global_proxy_ipv6_ips lan_global_proxy_mac_addrs; do
+	grep -A3 -F "'$option'" "$CLIENT_JS" | grep -q 'so.retain = true;' || retain_ok=0
+done
+for option in _proxy_domain_list _direct_domain_list; do
+	grep -A6 -F "form.TextValue, '$option'" "$CLIENT_JS" | grep -q 'so.retain = true;' || retain_ok=0
+done
+if [ "$retain_ok" -eq 1 ]; then
+	ok "all 12 cross-mode routing, DNS, LAN and domain-list fields survive inactive saves"
+else
+	bad "an inactive cross-mode field can still be deleted on save"
+fi
+
 # --------------------------------------------------------- status card states
 # 状态行五个框里只有后三个是动态的，其中「面板状态」「规则集状态」还有第三态
 # 「不适用」。逐模式对照生成器：

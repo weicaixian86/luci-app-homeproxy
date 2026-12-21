@@ -2,9 +2,9 @@
  * LuCI UCI reorder regression test for luci-app-homeproxy.
  *
  * Upstream uci.reorderSections() skips a whole config whenever any option
- * delete is queued for it. A normal first save removes hidden options, so the
- * drag-sorted section order is silently dropped until a second save. The
- * plugin overrides reorderSections() to skip only whole deleted sections.
+ * delete is queued for it. A drag combined with unrelated option cleanup can
+ * therefore lose the new section order until a second save. The plugin
+ * overrides reorderSections() to skip only whole deleted sections.
  *
  * Run: node tools/tests/uci_reorder.test.cjs
  */

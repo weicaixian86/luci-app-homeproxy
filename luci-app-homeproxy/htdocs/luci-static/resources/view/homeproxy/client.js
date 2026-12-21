@@ -1159,6 +1159,7 @@ return view.extend({
 		o.default = 'nil';
 		o.depends({'routing_mode': 'custom', '!reverse': true});
 		o.rmempty = false;
+		o.retain = true;
 
 		o = s.taboption('routing', hp.CBIStaticList, 'main_urltest_nodes', _('URLTest nodes'),
 			_('List of nodes to test.'));
@@ -1190,6 +1191,7 @@ return view.extend({
 		o.default = 'same';
 		o.depends({'routing_mode': /^((?!custom).)+$/, 'proxy_mode': /^((?!redirect$).)+$/});
 		o.rmempty = false;
+		o.retain = true;
 
 		o = s.taboption('routing', hp.CBIStaticList, 'main_udp_urltest_nodes', _('URLTest nodes'),
 			_('List of nodes to test.'));
@@ -1224,6 +1226,7 @@ return view.extend({
 		o.default = 'https://dns.quad9.net/dns-query';
 		o.rmempty = false;
 		o.depends({'routing_mode': 'custom', '!reverse': true});
+		o.retain = true;
 		o.validate = function(section_id, value) {
 			value = String(value ?? '').trim();
 			if (section_id && !['wan'].includes(value)) {
@@ -1259,6 +1262,7 @@ return view.extend({
 		o.depends('routing_mode', 'bypass_mainland_china');
 		o.default = 'https://dns.alidns.com/dns-query';
 		o.rmempty = false;
+		o.retain = true;
 		o.validate = function(section_id, value) {
 			value = String(value ?? '').trim();
 			if (section_id && !['wan'].includes(value)) {
@@ -1362,6 +1366,7 @@ return view.extend({
 		o.default = o.enabled;
 		o.rmempty = false;
 		o.depends({'proxy_mode': /^(ebpf).+/});
+		o.retain = true;
 
 		o = s.taboption('routing', form.Flag, 'ipv6_support', _('IPv6 support'));
 		o.default = o.enabled;
@@ -1384,6 +1389,7 @@ return view.extend({
 		so.depends('homeproxy.config.proxy_mode', 'redirect_tun');
 		so.depends('homeproxy.config.proxy_mode', 'tun');
 		so.rmempty = false;
+		so.retain = true;
 		so.onchange = function(ev, section_id, value) {
 			let desc = ev.target.nextElementSibling;
 			if (value === 'mixed')
@@ -1402,6 +1408,7 @@ return view.extend({
 		so.depends('homeproxy.config.proxy_mode', 'redirect_tproxy');
 		so.depends('homeproxy.config.proxy_mode', 'redirect_tun');
 		so.depends('homeproxy.config.proxy_mode', 'tun');
+		so.retain = true;
 
 		so = ss.option(form.Flag, 'bypass_cn_traffic', _('Bypass CN traffic'),
 			_('Bypass mainland China traffic via firewall rules by default.'));
@@ -4033,12 +4040,15 @@ return view.extend({
 
 		so = fwtool.addIPOption(ss, 'lan_ip_policy', 'lan_global_proxy_ipv4_ips', _('Global proxy IPv4 IP-s'), null, 'ipv4', hosts, true);
 		so.depends({'homeproxy.config.routing_mode': 'custom', '!reverse': true});
+		so.retain = true;
 
 		so = fwtool.addIPOption(ss, 'lan_ip_policy', 'lan_global_proxy_ipv6_ips', _('Global proxy IPv6 IP-s'), null, 'ipv6', hosts, true);
 		so.depends({'homeproxy.config.routing_mode': /^((?!custom).)+$/, 'homeproxy.config.ipv6_support': '1'});
+		so.retain = true;
 
 		so = fwtool.addMACOption(ss, 'lan_ip_policy', 'lan_global_proxy_mac_addrs', _('Global proxy MAC-s'), null, hosts);
 		so.depends({'homeproxy.config.routing_mode': 'custom', '!reverse': true});
+		so.retain = true;
 		/* LAN IP policy end */
 
 		/* WAN IP policy start */
@@ -4067,6 +4077,7 @@ return view.extend({
 		so.monospace = true;
 		so.datatype = 'hostname';
 		so.depends({'homeproxy.config.routing_mode': 'custom', '!reverse': true});
+		so.retain = true;
 		so.load = function(/* ... */) {
 			return L.resolveDefault(callReadDomainList('proxy_list')).then((res) => {
 				return res.content;
@@ -4099,6 +4110,7 @@ return view.extend({
 		so.monospace = true;
 		so.datatype = 'hostname';
 		so.depends({'homeproxy.config.routing_mode': 'custom', '!reverse': true});
+		so.retain = true;
 		so.load = function(/* ... */) {
 			return L.resolveDefault(callReadDomainList('direct_list')).then((res) => {
 				return res.content;
