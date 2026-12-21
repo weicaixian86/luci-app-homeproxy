@@ -18,14 +18,14 @@
  * （日志设置 / 插件日志 / 内核日志），它们排在运行日志**下面**。
  *
  * 为什么不是四个平级菜单项：LuCI 的菜单挂到 admin/services/homeproxy 下面，
- * 就会在页面顶部那排页签里跟「总览 / 客户端 / 服务端 / 路由设置 / DNS」并排
+ * 就会在页面顶部那排页签里跟其它一级页签并排塞进去。
  * ——0.1.28 初版正是这样，看起来像四个互不相干的页面；想再往运行日志底下挂
  * 第三级，侧栏不渲染。所以三个二级选项卡由本页自己画（.hp-log-tabs），
  * 运行日志不重复出现在这一排：它已经是顶上那个页签了，回到它的方式就是点
  * 顶部「运行日志」。
  *
  * 两个日志面板共用 logview.renderPage()，各自只传一份来源清单：插件日志是
- * 插件自己写的四个文件，内核日志是 sing-box 的两个实例 + 顶栏一个「内核日志
+ * 插件自己写的四个文件，内核日志是 sing-box 客户端实例 + 顶栏一个「内核日志
  * 级别：」下拉（这个会改配置并重启内核）。日志设置是独立的一组控件，写
  * /etc/homeproxy/log.conf —— 不进 uci
  * 的理由见 logview.js 顶部：uci commit 会把隧道重启一次。
@@ -126,12 +126,11 @@ const plugin_sources = [
 	{ file: 'panel_download' }
 ];
 
-/* ── 内核日志：sing-box 自己的输出（客户端 + 服务端两个实例） ───────────────
+/* ── 内核日志：sing-box 自己的输出 ──────────────────────────────────────────
    顶栏那个「内核日志级别：」下拉真的会改配置并重启内核，所以它单独一个控件、
    并且只放在内核日志这一屏 —— 它管的就是 sing-box 写多少。 */
 const core_sources = [
-	{ file: 'sing-box-c', core: true },
-	{ file: 'sing-box-s', core: true }
+	{ file: 'sing-box-c', core: true }
 ];
 
 /* ── 面板一：日志设置 ───────────────────────────────────────────────────────
@@ -340,7 +339,7 @@ function renderPluginPanel(ctx) {
 }
 
 /* ── 面板三：内核日志 ───────────────────────────────────────────────────────
-   只有 sing-box 自己的输出（两个实例），**不分级别**，debug/trace 也照样显示
+   只有 sing-box 自己的输出（客户端实例），**不分级别**，debug/trace 也照样显示
    —— 顶栏那个下拉改的是「内核写多少」，不是「这里显示多少」。
    与插件日志分开的理由：内核的行带级别 token、时间戳可能来自 UTC（本机没有
    tzdata 时，logview 按 core_tz 标记换算成本地时间，界面上不再加说明文字），
@@ -359,8 +358,8 @@ function renderCorePanel(ctx, onSaved, map) {
 	let selected = logview.normalizeLevel(uci.get('homeproxy', 'config', 'log_level'));
 
 	/* 这个控件真的会改配置并重启内核，所以单独放一个下拉、并写清后果。
-	   Unified log level switcher: writes both the client (config) and the
-	   server (section) so a single control tunes sing-box verbosity — unlike
+	   Unified log level switcher: writes the client (config) section so a
+	   single control tunes sing-box verbosity — unlike
 	   插件日志那个「显示：」，它改的是内核写多少，所以必须 save + apply。 */
 	const level_sel = E('select', {
 		'id': 'hp_unified_log_level',
@@ -371,7 +370,6 @@ function renderCorePanel(ctx, onSaved, map) {
 			const v = ev.target.value;
 			selected = v;
 			uci.set('homeproxy', 'config', 'log_level', v);
-			uci.set('homeproxy', 'server', 'log_level', v);
 			/* save+apply restarts sing-box (kernel picks up the new level). */
 			page.refresh(true);
 
@@ -568,16 +566,10 @@ return view.extend({
 		m = new form.Map('homeproxy');
 		this.map = m;
 
-		/* Both sections must be in the map so the unified level switch can
-		   commit log_level changes to config AND server. The config section
-		   hosts the dummy option that renders the tabbed log page; the
-		   server section is kept only so its log_level change gets committed
-		   and is rendered as an empty node to avoid a stray empty box. */
+		/* The config section hosts the dummy option that renders the tabbed
+		   log page so the unified level switch can commit log_level changes. */
 		const s_config = m.section(form.NamedSection, 'config', 'homeproxy');
 		s_config.anonymous = true;
-		const s_server = m.section(form.NamedSection, 'server', 'homeproxy');
-		s_server.anonymous = true;
-		s_server.render = function() { return E([]); };
 
 		const o = s_config.option(form.DummyValue, '_unified_logview');
 		o.render = L.bind(renderTabs, this);

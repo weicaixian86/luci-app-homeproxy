@@ -14,8 +14,11 @@ name: Build & Release All-in-One
 #     分别计算校验值，不再用 amd64 文件改名冒充 v3。
 #     0.4.0 起编入 with_ebpf（支持 Linux 内核 eBPF；reF1nd 源码存在 include/ebpf.go
 #     即自动启用，与官方流水线一致）。armv7 / mipsle 不再构建。
+#   - native job（matrix）：把 tools/homeproxy-native 编译成静态 musl 原生助手
+#     （amd64 / arm64；amd64v3 复用 amd64），随各架构一体化 zip 一起发布。
+#     独立 luci .apk 仍是 all 架构包，不含该二进制；缺少时 ucode 自动回退。
 #   - package job：只发一个 Release，tag 即输入版本号（如 0.4.0），包含：
-#       · 每个内核变体一个一体化 zip（luci 包 + 内核 + install.sh + README）
+#       · 每个内核变体一个一体化 zip（luci 包 + 内核 + 原生助手 + install.sh + README）
 #       · 独立 luci-app-homeproxy_<ver>-all.apk
 #       · sing-box-1.14.4-reF1nd_<版本>-linux-{amd64,amd64v3,arm64}-musl.tar.gz（含 UPX 版本）
 #     构建时会把 update_core.sh 的 REFIND_TAG 改写为该 Release 标签，
@@ -507,11 +510,77 @@ jobs:
           path: sha256-${{ matrix.arch }}*.txt
 
   # ===========================================================================
+  # 2.5) 编译原生计算助手（静态 musl；amd64/arm64，amd64v3 复用 amd64）
+  # ===========================================================================
+  native:
+    name: Build homeproxy-native ${{ matrix.arch }}
+    needs: guard
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust target
+        run: rustup target add "${{ matrix.target }}"
+
+      - name: Build static musl helper
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -e
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          lld="$(rustc --print sysroot)/lib/rustlib/${host}/bin/rust-lld"
+          [ -x "$lld" ] || { echo "::error::rust-lld not found: $lld"; exit 1; }
+          key="$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')"
+          export "CARGO_TARGET_${key}_LINKER=${lld}"
+          export "CARGO_TARGET_${key}_RUSTFLAGS=-C link-self-contained=yes"
+          cargo build --release --locked \
+            --manifest-path tools/homeproxy-native/Cargo.toml \
+            --target "$TARGET"
+          cp -f "tools/homeproxy-native/target/${TARGET}/release/homeproxy-native" \
+            "homeproxy-native-${ARCH}"
+          file "homeproxy-native-${ARCH}"
+          sha256sum "homeproxy-native-${ARCH}"
+
+      - name: Smoke-test helper
+        run: |
+          set -e
+          f="homeproxy-native-${{ matrix.arch }}"
+          chmod 0755 "$f"
+          if [ "${{ matrix.arch }}" = "amd64" ]; then
+            if ! ./$f 2>&1 | grep -q 'score-eval'; then
+              echo "::error::$f failed to run on this runner"
+              exit 1
+            fi
+          else
+            # runner 是 x86_64，无法执行 arm64；至少校验 ELF 架构。
+            if ! file "$f" | grep -q 'ARM aarch64'; then
+              echo "::error::$f is not an aarch64 ELF"
+              exit 1
+            fi
+          fi
+
+      - name: Upload native helper artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-bin-${{ matrix.arch }}
+          path: homeproxy-native-${{ matrix.arch }}
+
+  # ===========================================================================
   # 3) 打包 zip + 独立 APK + 内核 tar.gz，并发布到 Release
   # ===========================================================================
   package:
     name: Package and Release
-    needs: [luci, core]
+    needs: [luci, core, native]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (for install.sh / README)
@@ -540,11 +609,18 @@ jobs:
             mkdir -p "$d"
             cp -f artifacts/luci-apk/luci-app-homeproxy_*-all.apk "$d/"
             cp -f "artifacts/core-bin-$arch/sing-box-$arch"        "$d/sing-box"
+            native_arch="$arch"
+            if [ "$arch" = "amd64v3" ]; then
+              native_arch="amd64"
+            fi
+            native_src="artifacts/native-bin-${native_arch}/homeproxy-native-${native_arch}"
+            [ -f "$native_src" ] || { echo "::error::missing native helper: $native_src"; exit 1; }
+            cp -f "$native_src"                                    "$d/homeproxy-native"
             cp -f deploy/install.sh                                "$d/"
             cp -f deploy/README.md                                 "$d/"
             # 供 install.sh 在停服务前区分 amd64 与 amd64v3（两者 uname -m 都是 x86_64）
             printf '%s\n' "$arch" > "$d/kernel-variant"
-            chmod 0755 "$d/install.sh" "$d/sing-box"
+            chmod 0755 "$d/install.sh" "$d/sing-box" "$d/homeproxy-native"
             ( cd "$d" && zip -r "../$d.zip" . )
             ls -la "$d.zip"
           done

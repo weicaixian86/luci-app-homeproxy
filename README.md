@@ -6,7 +6,7 @@
 luci-app-homeproxy_<版本>-all.apk OpenWrt LUCI安装包  
 sing-box-1.14.4-reF1nd_<版本>-linux-{amd64,amd64v3,arm64}-musl.tar.gz 带补丁内核（含 with_ebpf；amd64v3 需 x86-64-v3 CPU）  
 sing-box-1.14.4-reF1nd_<版本>-linux-{amd64,amd64v3,arm64}-musl-upx.tar.gz 对应的 UPX 压缩内核  
-homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装包（含LUCI、带补丁内核）
+homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装包（含LUCI、带补丁内核、原生计算助手）
 ## 功能说明
 1.完美适配Clash API面板；  
 2. Sing-box的eBPF技术国内仍会进用户态，省的是netfilter/TPROXY那一段劫持开销，流量链路是：内核 eBPF → sing-box 用户态 inbound → 路由 → direct-out，目前非dae内核效果，但两者相差极少用户已无法感知；  
@@ -56,8 +56,9 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    apk add --allow-untrusted /tmp/luci-app-homeproxy_*-all.apk
    ```
 3. 首次启动服务时，插件会按架构自动下载并安装 reF1nd sing-box 内核（`1.14.4-reF1nd`，含 clash proxy-providers 与 Linux 内核 eBPF 支持）；也可以在 LuCI 状态页「sing-box 内核管理」中手动点「下载 / 更新内核」。x86_64 会先检测 CPU 是否支持 x86-64-v3：支持则优先下载 `amd64v3`，不支持或下载失败则自动回退 `amd64` 基线内核。
+4. 独立 APK 不含架构相关的可选原生计算助手 `homeproxy-native`；缺少它时，订阅过滤/解析与综合评分会自动回退到内置 ucode 实现，功能不受影响，只是速度较慢。需要原生加速时请使用对应架构的离线 zip，或手动安装匹配架构的 `/usr/bin/homeproxy-native`。
 ### 方式二：下载 ZIP 离线安装（含内核，无需额外下载）
-适合无法联网拉取内核、或希望一次性铺好「面板 + 内核」的路由器。每个内核变体一个 zip，内含 luci 包（`.apk`）、打补丁内核 `sing-box`、`kernel-variant` 变体标记、`install.sh` 与说明。x86_64 的 `amd64` 与 `amd64v3` 是两个不同的内核，不能混用。
+适合无法联网拉取内核、或希望一次性铺好「面板 + 内核」的路由器。每个内核变体一个 zip，内含 luci 包（`.apk`）、打补丁内核 `sing-box`、可选的原生计算助手 `homeproxy-native`、`kernel-variant` 变体标记、`install.sh` 与说明。x86_64 的 `amd64` 与 `amd64v3` 是两个不同的内核，不能混用。
 1. 到 Releases 下载对应架构的 zip（按 `uname -m` 选择；`<版本>` 为实际发布号）：
    - `x86_64` 且 CPU 支持 x86-64-v3 → `homeproxy-deploy_<版本>-amd64v3.zip`（性能更好）
    - 其他 `x86_64` → `homeproxy-deploy_<版本>-amd64.zip`（兼容所有 x86_64，不确定就选这个）
@@ -100,6 +101,7 @@ rm -f  /usr/share/rpcd/acl.d/luci-app-homeproxy.json
 rm -f  /usr/share/rpcd/ucode/luci.homeproxy
 rm -f  /usr/lib/lua/luci/i18n/homeproxy.zh-cn.lmo
 rm -f  /usr/bin/sing-box
+rm -f  /usr/bin/homeproxy-native
 # 3) 删除 homeproxy 下发的定时任务行，并移除 sing-box 专用用户/组
 sed -i '/homeproxy/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron restart 2>/dev/null || true
@@ -138,6 +140,7 @@ rm -f  /usr/share/rpcd/acl.d/luci-app-homeproxy.json
 rm -f  /usr/share/rpcd/ucode/luci.homeproxy
 rm -f  /usr/lib/lua/luci/i18n/homeproxy.zh-cn.lmo
 rm -f  /usr/bin/sing-box
+rm -f  /usr/bin/homeproxy-native
 # 3) 删除定时任务行，并移除 sing-box 专用用户/组
 sed -i '/homeproxy/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron restart 2>/dev/null || true

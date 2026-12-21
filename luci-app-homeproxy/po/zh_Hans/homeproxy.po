@@ -5017,3 +5017,328 @@ msgstr "勾选后，点击「保存并应用」会自动下载并安装 UPX 压�
 msgid "A list of User-Agents separated by \";\", tried from left to right. The User-Agent this airport last succeeded with is tried first; if it fails, the plugin walks this list in order and remembers whichever one works."
 msgstr "用「;」分隔的 User-Agent 列表，从左到右依次探测。该机场上次成功的 UA 会最先尝试；失败后按此列表顺序继续，并记住生效的那一个。"
 
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Active connection snapshot"
+msgstr "活跃连接快照"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Active connections"
+msgstr "活跃连接"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Active connections (%d)"
+msgstr "活跃连接（%d）"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Blocked"
+msgstr "阻断"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Current path"
+msgstr "当前路径"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Destination"
+msgstr "目标地址"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Duration"
+msgstr "持续时间"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Effective routing rules (%d)"
+msgstr "生效分流规则（%d）"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Effective rules"
+msgstr "生效规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Failed to load traffic topology."
+msgstr "加载分流拓扑失败。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Fallback rule"
+msgstr "兜底规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Live paths"
+msgstr "实时路径"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Live snapshot: source → rule → outbound → node"
+msgstr "实时快照：来源 → 规则 → 出站 → 节点"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Match condition"
+msgstr "匹配条件"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No active connections. Start network traffic and the live paths will appear here."
+msgstr "当前没有活跃连接。产生网络流量后，这里会显示实时路径。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No matching rule"
+msgstr "未匹配规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No rules were generated; traffic uses the configured fallback."
+msgstr "没有生成显式分流规则，流量走配置的兜底出站。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Refresh"
+msgstr "刷新"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Refresh failed; keeping the last snapshot."
+msgstr "刷新失败，保留上一次快照。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Rule map preview"
+msgstr "规则映射预览"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Showing the busiest %d of %d active paths. The connection table below lists every connection."
+msgstr "仅显示流量最大的 %d 条路径（共 %d 条）；下方连接表会列出全部连接。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Showing the first %d of %d connections."
+msgstr "仅显示前 %d 条连接（共 %d 条）。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Source"
+msgstr "来源"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Target"
+msgstr "目标"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "The core is not running or the Clash API is unavailable; live traffic is unavailable. Effective routing rules are still listed below."
+msgstr "内核未运行或 Clash API 不可用，无法获取实时流量；下方仍会列出生效的分流规则。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Traffic"
+msgstr "流量"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+#: root/usr/share/luci/menu.d/luci-app-homeproxy.json
+msgid "Traffic Topology"
+msgstr "分流拓扑"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Traffic topology only reflects currently active connections; no history is retained. Traffic volumes are cumulative bytes of those connections, not a rate."
+msgstr "分流拓扑只反映当前活跃连接，不保留历史；流量为这些连接的累计字节，不是实时速率。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Retained flows"
+msgstr "保留流数"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Active"
+msgstr "活跃"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Flow history is stale"
+msgstr "流历史统计已过期"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Last %s seconds"
+msgstr "最近 %s 秒"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Unknown outbound"
+msgstr "未知出站"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Unknown source"
+msgstr "未知来源"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Updated %s"
+msgstr "更新于 %s"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Upload"
+msgstr "上传"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "All DNS queries"
+msgstr "全部 DNS 查询"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "All traffic"
+msgstr "全部流量"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "China DNS"
+msgstr "国内 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Current node"
+msgstr "当前节点"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Current node %s"
+msgstr "当前节点 %s"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Current selection"
+msgstr "当前选择"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS inbound"
+msgstr "DNS 入站"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS inbound %s"
+msgstr "DNS 入站 %s"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS requests come from %s; cache and DoH internals are not drawn."
+msgstr "DNS 请求来自 %s；缓存与 DoH 内部细节未画入。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS resolver"
+msgstr "DNS 解析器"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS routing"
+msgstr "DNS 分流"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "DNS routing is derived from the generated config snapshot."
+msgstr "DNS 分流取自当前生成的配置快照。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Default DNS"
+msgstr "默认 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Default outbound"
+msgstr "默认出站"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Direct / proxy chain / local"
+msgstr "直连 / 代理链 / 本机"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Direct and proxy-group rules are shown; DNS routing is below."
+msgstr "这里显示直连和代理组的规则，DNS 分流见下方。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Direct and proxy rules are shown."
+msgstr "显示直连和代理的规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Exit"
+msgstr "出口"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Exit node"
+msgstr "出口节点"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Fallback"
+msgstr "故障转移"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Final DNS rule"
+msgstr "兜底 DNS 规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Final exit"
+msgstr "最终出口"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Legend"
+msgstr "图例"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Live snapshot: match condition → proxy group → current node; DNS queries are shown separately."
+msgstr "实时快照：匹配条件 → 代理组 → 当前节点；DNS 查询单独展示。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "LoadBalance"
+msgstr "负载均衡"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Main DNS"
+msgstr "主 DNS"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Matched path"
+msgstr "匹配路径"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No DNS routing rules were generated."
+msgstr "没有生成 DNS 分流规则。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No proxy"
+msgstr "不经过代理"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "No proxy-group rules were generated; traffic uses the configured fallback."
+msgstr "没有生成代理组分流规则，流量走配置的兜底出站。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Only proxy-group rules are shown; DNS routing is below."
+msgstr "这里只显示分流到代理组的规则，DNS 分流见下方。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Proxy group"
+msgstr "代理组"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Relay"
+msgstr "链式代理"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Route target"
+msgstr "分流目标"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Rule map"
+msgstr "规则分流"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Rule target and current selection chain"
+msgstr "规则目标与当前选择链"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Rule target and protocol"
+msgstr "规则目标与协议"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Selector"
+msgstr "选择器"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "System resolver"
+msgstr "系统解析器"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "The core is not running or the Clash API is unavailable; showing the rule map from the generated config."
+msgstr "内核未运行或 Clash API 不可用；这里按生成的配置展示分流规则。"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "dnsmasq · local resolution"
+msgstr "dnsmasq · 本机解析"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "hijack"
+msgstr "劫持"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "inbound"
+msgstr "入站"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Click to pin path"
+msgstr "点击固定路径"
+
+#: htdocs/luci-static/resources/view/homeproxy/topology.js
+msgid "Proxy"
+msgstr "代理"
+

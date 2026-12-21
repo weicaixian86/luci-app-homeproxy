@@ -2786,6 +2786,7 @@ return view.extend({
 		hp.dedupeNameColumn(ss);
 		/* 「启用」列移到名称列左侧 */
 		hp.moveEnableColumn(ss);
+		hp.prependIndexColumn(ss, _('No.'));
 		ss.renderSectionAdd = L.bind(hp.renderSectionAdd, this, ss, null,
 			_('Used as the displayed DNS server name. Chinese is supported. It must be unique.'));
 
@@ -3578,6 +3579,7 @@ return view.extend({
 		hp.dedupeNameColumn(ss);
 		/* 「启用」列移到名称列左侧 */
 		hp.moveEnableColumn(ss);
+		hp.prependIndexColumn(ss, _('No.'));
 		ss.renderSectionAdd = L.bind(renderRuleSetAdd, this, ss);
 
 		/* 建议7/9：本地文件状态列 + 立即更新按钮列。状态由 rpcd ruleset_status

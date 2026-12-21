@@ -114,6 +114,220 @@ function readProcess(fd) {
 	return payload;
 }
 
+/* ── 分流拓扑 ──────────────────────────────────────────────────────────
+   角色是回答「一个连接从哪来、命中哪条规则、最后走哪个出站/节点」，所以
+   只从生成配置的 route 规则取静态顺序，从 Clash API 取实时连接链。 */
+
+function topo_list_text(v) {
+	if (type(v) === 'array')
+		return join('、', map(v, (x) => `${x}`));
+	return `${v}`;
+}
+
+function topo_rule_builtin_label(r) {
+	const action = r.action || '';
+	const sets = (type(r.rule_set) === 'array') ? r.rule_set : [];
+	const inbounds = (type(r.inbound) === 'array') ? r.inbound
+		: (r.inbound ? [ r.inbound ] : []);
+
+	if (action === 'hijack-dns')
+		return (~index(inbounds, 'dns-in')) ? 'DNS 入站劫持' : 'DNS 端口劫持';
+	if (action === 'sniff')
+		return '流量嗅探';
+	if (action === 'sniff-override-destination')
+		return '嗅探并覆盖目标';
+	if (action === 'resolve')
+		return '解析域名';
+	if (r.clash_mode === 'direct')
+		return 'Clash 直连模式';
+	if (r.clash_mode === 'global')
+		return 'Clash 全局模式';
+	if (r.protocol === 'quic' && action === 'reject')
+		return '拒绝 QUIC';
+	if (action === 'route' && length(sets)) {
+		if (~index(sets, 'geosite-noncn'))
+			return 'GFWList 流量';
+		if (r.invert && ~index(sets, 'geosite-cn') && ~index(sets, 'geoip-cn'))
+			return '非大陆流量';
+	}
+	if (r.ip_is_private)
+		return '私有 IP';
+	if (length(sets))
+		return '规则集分流';
+	if (type(r.domain_suffix) === 'array' || type(r.domain) === 'array')
+		return '域名分流';
+	return '分流规则';
+}
+
+function topo_rule_condition(r) {
+	let parts = [];
+
+	if (r.invert)
+		push(parts, '取反');
+	if (r.inbound)
+		push(parts, '入站 ' + topo_list_text(r.inbound));
+	if (r.network)
+		push(parts, '网络 ' + r.network);
+	if (r.protocol)
+		push(parts, '协议 ' + r.protocol);
+	if (r.clash_mode)
+		push(parts, 'Clash 模式 ' + r.clash_mode);
+	if (r.ip_version != null)
+		push(parts, 'IP 版本 ' + r.ip_version);
+	if (r.domain)
+		push(parts, '域名 ' + topo_list_text(r.domain));
+	if (r.domain_suffix)
+		push(parts, '域名后缀 ' + topo_list_text(r.domain_suffix));
+	if (r.domain_keyword)
+		push(parts, '域名关键字 ' + topo_list_text(r.domain_keyword));
+	if (r.domain_regex)
+		push(parts, '域名正则 ' + topo_list_text(r.domain_regex));
+	if (r.rule_set)
+		push(parts, '规则集 ' + topo_list_text(r.rule_set));
+	if (r.source_ip_cidr)
+		push(parts, '来源 IP ' + topo_list_text(r.source_ip_cidr));
+	if (r.source_ip_is_private)
+		push(parts, '私有来源 IP');
+	if (r.ip_cidr)
+		push(parts, '目标 IP ' + topo_list_text(r.ip_cidr));
+	if (r.ip_is_private)
+		push(parts, '私有目标 IP');
+	if (r.source_port != null)
+		push(parts, '来源端口 ' + topo_list_text(r.source_port));
+	if (r.source_port_range)
+		push(parts, '来源端口范围 ' + r.source_port_range);
+	if (r.port != null)
+		push(parts, '端口 ' + topo_list_text(r.port));
+	if (r.port_range)
+		push(parts, '端口范围 ' + r.port_range);
+	if (r.process_name)
+		push(parts, '进程 ' + topo_list_text(r.process_name));
+	if (r.process_path)
+		push(parts, '进程路径 ' + topo_list_text(r.process_path));
+	if (r.process_path_regex)
+		push(parts, '进程正则 ' + topo_list_text(r.process_path_regex));
+	if (r.user)
+		push(parts, '用户 ' + topo_list_text(r.user));
+
+	return length(parts) ? join(' · ', parts) : '全部流量';
+}
+
+function topo_rule_target(r) {
+	const action = r.action || '';
+	if (action === 'route')
+		return r.outbound || '默认出站';
+	if (action === 'reject')
+		return '阻断';
+	if (action === 'hijack-dns')
+		return 'DNS 劫持';
+	if (action === 'sniff')
+		return '嗅探';
+	if (action === 'sniff-override-destination')
+		return '改写目标';
+	if (action === 'resolve')
+		return '解析域名';
+	return action || '未知动作';
+}
+
+function topo_array(v) {
+	if (type(v) === 'array')
+		return v;
+	if (v == null || v === '')
+		return [];
+	return [ v ];
+}
+
+/* 规则条件拆成多个可独立展示的片段：一个 rule_set 一个片段，域名后缀等
+   合并成一个片段。前端用这些片段画「匹配条件 → 代理组」的连线。 */
+function topo_condition_parts(r) {
+	let parts = [];
+
+	if (r.inbound)
+		push(parts, 'inbound(' + topo_list_text(r.inbound) + ')');
+	if (r.network)
+		push(parts, 'network(' + topo_list_text(r.network) + ')');
+	if (r.protocol)
+		push(parts, 'protocol(' + topo_list_text(r.protocol) + ')');
+	if (r.clash_mode)
+		push(parts, 'clash_mode(' + r.clash_mode + ')');
+	if (r.ip_version != null)
+		push(parts, 'ip_version(' + topo_list_text(r.ip_version) + ')');
+	if (r.query_type)
+		push(parts, 'query_type(' + topo_list_text(r.query_type) + ')');
+	if (r.domain)
+		push(parts, 'domain(' + topo_list_text(r.domain) + ')');
+	if (r.domain_suffix)
+		push(parts, 'domain_suffix(' + topo_list_text(r.domain_suffix) + ')');
+	if (r.domain_keyword)
+		push(parts, 'domain_keyword(' + topo_list_text(r.domain_keyword) + ')');
+	if (r.domain_regex)
+		push(parts, 'domain_regex(' + topo_list_text(r.domain_regex) + ')');
+	if (r.rule_set) {
+		for (let set in topo_array(r.rule_set))
+			push(parts, 'rule_set(' + set + ')');
+	}
+	if (r.source_ip_cidr)
+		push(parts, 'source_ip_cidr(' + topo_list_text(r.source_ip_cidr) + ')');
+	if (r.source_ip_is_private)
+		push(parts, 'source_ip_is_private');
+	if (r.ip_cidr)
+		push(parts, 'ip_cidr(' + topo_list_text(r.ip_cidr) + ')');
+	if (r.ip_is_private)
+		push(parts, 'ip_is_private');
+	if (r.source_port != null)
+		push(parts, 'source_port(' + topo_list_text(r.source_port) + ')');
+	if (r.source_port_range)
+		push(parts, 'source_port_range(' + r.source_port_range + ')');
+	if (r.port != null)
+		push(parts, 'port(' + topo_list_text(r.port) + ')');
+	if (r.port_range)
+		push(parts, 'port_range(' + r.port_range + ')');
+	if (r.process_name)
+		push(parts, 'process_name(' + topo_list_text(r.process_name) + ')');
+	if (r.process_path)
+		push(parts, 'process_path(' + topo_list_text(r.process_path) + ')');
+	if (r.process_path_regex)
+		push(parts, 'process_path_regex(' + topo_list_text(r.process_path_regex) + ')');
+	if (r.user)
+		push(parts, 'user(' + topo_list_text(r.user) + ')');
+	if (r.type === 'logical')
+		push(parts, 'logical(' + (r.mode || 'and') + ')');
+
+	if (!length(parts))
+		return [ '全部流量' ];
+	if (r.invert)
+		return [ 'not (' + join(' && ', parts) + ')' ];
+
+	return parts;
+}
+
+function topo_dns_server_label(tag, labels) {
+	if (tag === 'default-dns')
+		return '默认 DNS';
+	if (tag === 'system-dns')
+		return '系统 DNS';
+	if (tag === 'main-dns')
+		return '主 DNS';
+	if (tag === 'china-dns')
+		return '国内 DNS';
+	return labels[tag] || tag;
+}
+
+function topo_dns_builtin_label(r) {
+	const suffixes = topo_array(r.domain_suffix);
+	const sets = topo_array(r.rule_set);
+
+	if (~index(suffixes, 'lan'))
+		return '局域网';
+	if (~index(sets, 'proxy-domain'))
+		return '代理域名';
+	if (~index(sets, 'geosite-cn'))
+		return '国内域名';
+	if (~index(sets, 'geosite-noncn'))
+		return '非大陆域名';
+	return 'DNS 规则';
+}
+
 /* Clash API 请求统一走这两个包装：curl 是包的硬依赖（Makefile 的
    LUCI_DEPENDS 里有 +curl），wget 只是精简镜像里可能存在的替代品。
    原来这里把 /usr/bin/wget 写死，镜像里没有 wget 时面板下载、延迟测试
@@ -725,6 +939,49 @@ function resourcesUpdateRunning(type) {
 	return (system(`kill -0 ${pid} 2>/dev/null`) === 0);
 }
 
+function topo_history_groups(value) {
+	let rows = [];
+	if (type(value) !== 'array')
+		return rows;
+	for (let i = 0; i < length(value) && length(rows) < 200; i++) {
+		const item = value[i];
+		if (type(item) !== 'object')
+			continue;
+		push(rows, {
+			name: `${item.name ?? ''}`,
+			active: int(item.active ?? 0),
+			retained: int(item.retained ?? 0)
+		});
+	}
+	return rows;
+}
+
+function topo_read_history() {
+	let raw = null;
+	try { raw = readfile('/var/run/homeproxy/topology-history.json'); } catch (e) { raw = null; }
+	if (raw == null || !length(raw))
+		return null;
+	let h = null;
+	try { h = json(raw); } catch (e) { return null; }
+	if (type(h) !== 'object' || int(h.version ?? 0) !== 1)
+		return null;
+	const updated = int(h.updated ?? 0);
+	return {
+		available: true,
+		updated,
+		last_success: h.last_success != null ? int(h.last_success) : null,
+		stale: updated <= 0 || (time() - updated) > 20,
+		api_ok: h.api_ok === true,
+		active: int(h.active ?? 0),
+		retained: int(h.retained ?? 0),
+		closed: int(h.closed ?? 0),
+		window_secs: int(h.window_secs ?? 0),
+		error: h.error != null ? `${h.error}` : null,
+		by_chain: topo_history_groups(h.by_chain),
+		by_rule: topo_history_groups(h.by_rule)
+	};
+}
+
 const methods = {
 	/* 补齐缺失的配置项（用户在「配置管理」上传了精简/残缺的配置文件后，
 	   点「保存并应用」时按默认值补齐 uci，避免生成器/内核因为缺项行为异常）。
@@ -836,6 +1093,317 @@ const methods = {
 				uci.commit('homeproxy');
 
 			return { result: true, filled: filled };
+		}
+	},
+
+	/* 分流拓扑：把生成配置里的生效路由与 Clash API 的快照连接合并。
+	   前端只拿到脱敏后的规则、分组状态和连接元数据，不接触 Clash secret。
+	   groups=false 时跳过 /proxies —— 页面每 3 秒刷新只需要连接快照，
+	   当前选中节点这类大对象按较低频率复用上一次结果即可。 */
+	topology_status: {
+		args: { options: {} },
+		call: function(req) {
+			const opt = req.args?.options ?? {};
+			const with_groups = opt.groups !== false;
+			const with_connections = opt.connections !== false;
+			const uci = cursor();
+			uci.load('homeproxy');
+			const routing_mode = uci.get('homeproxy', 'routing', 'routing_mode') || DEFAULT_ROUTING_MODE;
+			const core_running = (system('pgrep -f "[s]ing-box run" >/dev/null 2>&1') === 0);
+
+			let dns_labels = {};
+			uci.foreach('homeproxy', 'dns_server', (c) => {
+				if (!c || !c['.name'])
+					return;
+				dns_labels['cfg-' + c['.name'] + '-dns'] = (c.label != null && c.label !== '')
+					? c.label : c['.name'];
+			});
+			let dns_rule_labels = [];
+			uci.foreach('homeproxy', 'dns_rule', (c) => {
+				if (!c || c.enabled === '0')
+					return;
+				push(dns_rule_labels, (c.label != null && c.label !== '')
+					? c.label : (c['.name'] || '自定义 DNS 规则'));
+			});
+
+			let cfg = null;
+			try {
+				const raw = readfile(RUN_DIR + '/sing-box-c.json');
+				if (raw != null && length(raw))
+					cfg = json(raw);
+			} catch (e) { cfg = null; }
+
+			const route_rules = (type(cfg) === 'object' && type(cfg.route) === 'object' &&
+				type(cfg.route.rules) === 'array') ? cfg.route.rules : [];
+			const final_out = (type(cfg) === 'object' && type(cfg.route) === 'object')
+				? (cfg.route.final ?? null) : null;
+
+			let group_order = [];
+			const group_types = [ 'selector', 'urltest', 'fallback', 'loadbalance', 'relay' ];
+			if (type(cfg) === 'object' && type(cfg.outbounds) === 'array') {
+				for (let o in cfg.outbounds) {
+					if (type(o) !== 'object' || !o.tag || !o.type)
+						continue;
+					if (index(group_types, o.type) < 0)
+						continue;
+					if (o.tag === 'main-out' || o.tag === 'main-udp-out')
+						continue;
+					push(group_order, o.tag);
+				}
+			}
+
+			/* 生成器把 UCI routing_rule 逐条追加在 route.rules 末尾，所以按
+			   尾对齐即可把用户看的规则名放回实际生效顺序里。 */
+			let uci_labels = [];
+			uci.foreach('homeproxy', 'routing_rule', (c) => {
+				if (c.enabled !== '0')
+					push(uci_labels, (c.label != null && c.label !== '')
+						? c.label : (c['.name'] || '自定义规则'));
+			});
+			const uci_offset = length(route_rules) - length(uci_labels);
+
+			let rules = [];
+			for (let i = 0; i < length(route_rules); i++) {
+				const r = route_rules[i];
+				const from_uci = (uci_offset >= 0 && i >= uci_offset);
+				push(rules, {
+					index: i + 1,
+					label: from_uci ? (uci_labels[i - uci_offset] || '自定义规则')
+						: topo_rule_builtin_label(r),
+					action: r.action || '',
+					target: topo_rule_target(r),
+					outbound: (r.action === 'route') ? (r.outbound || '') : '',
+					condition: topo_rule_condition(r),
+					conditions: topo_condition_parts(r),
+					builtin: !from_uci
+				});
+			}
+			if (final_out != null && final_out !== '')
+				push(rules, {
+					index: length(rules) + 1,
+					label: '兜底规则',
+					action: 'route',
+					target: final_out,
+					outbound: final_out,
+					condition: '未命中以上规则',
+					conditions: [ '未命中以上规则' ],
+					builtin: false,
+					final: true
+				});
+
+			const api = getClashAPIConfig(uci);
+			let groups = {}, nodes = {}, groups_included = false;
+			let api_available = false, live_error = null;
+
+			if (with_groups) {
+				let payload = null;
+				try { payload = clashAPIRequest(api, 'GET', '/proxies', 6); } catch (e) {}
+				if (payload) {
+					try {
+						const data = json(payload);
+						if (type(data) === 'object' && type(data.proxies) === 'object') {
+							for (let tag in data.proxies) {
+								const p = data.proxies[tag];
+								if (type(p) !== 'object')
+									continue;
+								let delay = null;
+								if (type(p.history) === 'array' && length(p.history)) {
+									const last = p.history[length(p.history) - 1];
+									if (type(last) === 'object' && last.delay != null)
+										delay = int(last.delay);
+								}
+								if (type(p.all) === 'array') {
+									groups[tag] = {
+										type: p.type || '',
+										now: p.now || '',
+										count: length(p.all),
+										delay: delay
+									};
+								} else {
+									nodes[tag] = {
+										type: p.type || '',
+										delay: delay
+									};
+								}
+							}
+							groups_included = true;
+							api_available = true;
+						}
+					} catch (e) {}
+				}
+			}
+
+			let connections = [];
+			if (with_connections) {
+				let conn_payload = null;
+				try { conn_payload = clashAPIRequest(api, 'GET', '/connections', 6); } catch (e) {}
+				if (conn_payload) {
+					try {
+						const cd = json(conn_payload);
+						if (type(cd) === 'object' && type(cd.connections) === 'array') {
+							api_available = true;
+							for (let c in cd.connections) {
+								if (type(c) !== 'object')
+									continue;
+								const m = (type(c.metadata) === 'object') ? c.metadata : {};
+								let chains = [];
+								if (type(c.chains) === 'array')
+									chains = map(c.chains, (x) => `${x}`);
+								push(connections, {
+									id: c.id || '',
+									source: m.sourceIP || '',
+									source_port: m.sourcePort ?? null,
+									destination: m.host || m.destinationIP || '',
+									destination_ip: m.destinationIP || '',
+									destination_port: m.destinationPort ?? null,
+									network: m.network || '',
+									type: m.type || '',
+									inbound: m.inbound || '',
+									start: c.start || '',
+									upload: int(c.upload ?? 0),
+									download: int(c.download ?? 0),
+									rule: c.rule || '',
+									chains: chains
+								});
+							}
+						}
+					} catch (e) {}
+				}
+				if (!api_available)
+					live_error = 'clash_api_unavailable';
+
+				/* /rules 给出的 payload/proxy 与连接里的 rule 文本是同一套格式，
+				   用它把连接引用的规则表达式对回上面带中文名的规则列表。 */
+				let rule_exprs = {};
+				if (api_available) {
+					let rp = null;
+					try { rp = clashAPIRequest(api, 'GET', '/rules', 6); } catch (e) {}
+					if (rp) {
+						try {
+							const rd = json(rp);
+							const all = (type(rd) === 'object' && type(rd.rules) === 'array') ? rd.rules : [];
+							const n = length(route_rules);
+							if (n > 0 && length(all) >= n) {
+								const dns_count = (type(cfg.dns) === 'object' &&
+									type(cfg.dns.rules) === 'array') ? length(cfg.dns.rules) : -1;
+								const off = (dns_count >= 0 && length(all) === dns_count + n)
+									? dns_count : (length(all) - n);
+								let ok = true, labels = {};
+								for (let i = 0; i < n; i++) {
+									const e = all[off + i];
+									if (type(e) !== 'object') { ok = false; break; }
+									const payload = e.payload || '';
+									const proxy = e.proxy || '';
+									const expr = length(payload) ? (payload + ' => ' + proxy) : proxy;
+									labels[expr] = (i < length(rules)) ? rules[i].label : '';
+								}
+								if (ok)
+									rule_exprs = labels;
+							}
+						} catch (e) {}
+					}
+				}
+
+				for (let c in connections) {
+					const expr = c.rule || '';
+					c.rule_label = rule_exprs[expr] || '';
+					if (!c.rule_label && (expr === 'final' || expr === ''))
+						c.rule_label = '兜底规则';
+				}
+			}
+
+			let dns = null;
+			if (type(cfg) === 'object' && type(cfg.dns) === 'object') {
+				const d = cfg.dns;
+				let servers = [];
+				for (let s in topo_array(d.servers)) {
+					if (type(s) !== 'object' || !s.tag)
+						continue;
+					push(servers, {
+						tag: s.tag,
+						label: topo_dns_server_label(s.tag, dns_labels),
+						type: s.type || '',
+						server: s.server || '',
+						server_port: s.server_port ?? null,
+						path: s.path || '',
+						detour: s.detour || ''
+					});
+				}
+
+				let dns_rules = [];
+				for (let r in topo_array(d.rules)) {
+					if (type(r) !== 'object')
+						continue;
+					if (r.action && r.action !== 'route')
+						continue;
+					if (!r.server)
+						continue;
+					push(dns_rules, {
+						label: topo_dns_builtin_label(r),
+						conditions: topo_condition_parts(r),
+						server: r.server,
+						final: false
+					});
+				}
+				/* 和路由规则一样，用户 DNS 规则追加在生成列表末尾，按尾对齐
+				   把 UCI 里显示的名称放回真实生效顺序；前面的内置规则保留
+				   描述性名称，例如本地域名内置的「局域网」。 */
+				const dns_user_offset = length(dns_rules) - length(dns_rule_labels);
+				for (let i = 0; dns_user_offset >= 0 && i < length(dns_rules); i++) {
+					if (i >= dns_user_offset)
+						dns_rules[i].label = dns_rule_labels[i - dns_user_offset] || '自定义 DNS 规则';
+				}
+				if (d.final)
+					push(dns_rules, {
+						label: '兜底规则',
+						conditions: [ '未命中以上 DNS 规则' ],
+						server: d.final,
+						final: true
+					});
+
+				let inbound_port = null;
+				for (let ib in topo_array(cfg.inbounds)) {
+					if (type(ib) === 'object' && ib.tag === 'dns-in')
+						inbound_port = ib.listen_port ?? null;
+				}
+				let hijack_port53 = false, hijack_inbound = false;
+				for (let r in route_rules) {
+					if (type(r) !== 'object' || r.action !== 'hijack-dns')
+						continue;
+					if (r.port != null && (r.port == 53 || index(topo_array(r.port), 53) >= 0))
+						hijack_port53 = true;
+					if (r.inbound && index(topo_array(r.inbound), 'dns-in') >= 0)
+						hijack_inbound = true;
+				}
+
+				dns = {
+					servers: servers,
+					rules: dns_rules,
+					final: d.final || '',
+					inbound_port: inbound_port,
+					hijack_port53: hijack_port53,
+					hijack_inbound: hijack_inbound,
+					default_outbound: final_out
+				};
+			}
+
+			return {
+				result: true,
+				time: time(),
+				core_running: core_running,
+				routing_mode: routing_mode,
+				rules: rules,
+				final_outbound: final_out,
+				group_order: group_order,
+				nodes: nodes,
+				groups: groups,
+				groups_included: groups_included,
+				api_available: api_available,
+				live_error: live_error,
+				connections: connections,
+				dns: dns,
+				history: topo_read_history()
+			};
 		}
 	},
 
@@ -1064,11 +1632,7 @@ const methods = {
 			const filename = req.args?.filename;
 			switch (filename) {
 			case 'client_ca':
-			case 'server_publickey':
 				return writeCertificate(filename, false);
-				break;
-			case 'server_privatekey':
-				return writeCertificate(filename, true);
 				break;
 			default:
 				return { result: false, error: 'illegal certificate filename' };
@@ -2476,7 +3040,7 @@ const methods = {
 			   "illegal type", the frontend swallowed it with
 			   L.resolveDefault(), and the oldest, most confusing history
 			   (ruleset downloads from weeks ago) could never be dropped. */
-			if (!(req.args?.type in ['homeproxy', 'ruleset_download', 'sing-box-c', 'sing-box-s', 'core_download', 'panel_download']))
+			if (!(req.args?.type in ['homeproxy', 'ruleset_download', 'sing-box-c', 'core_download', 'panel_download']))
 				return { result: false, error: 'illegal type' };
 
 			const filestat = lstat(`${RUN_DIR}/${req.args?.type}.log`);
@@ -2730,7 +3294,7 @@ const methods = {
 
 	/* 批量补齐所有「启用 + 远程」规则集的本地副本，后台执行、立即返回。
 	   为什么需要它：预下载原本只挂在 start_service 里，而 start_service
-	   只有在「服务被重启」时才会跑 —— 没配节点、没开服务端时 procd 一个
+	   只有在「服务被重启」时才会跑 —— 没配节点时 procd 一个
 	   实例都不创建，config.change 触发器形同虚设，于是「保存并应用」之后
 	   规则集一条都不下载（0.1.20 现场）。这里把「同步规则集」从「重启服务」
 	   里解耦出来，前端 apply 完直接调一次，跟服务状态无关。
@@ -2775,70 +3339,6 @@ const methods = {
 				rc === 0 ? '已后台启动下载，明细见上方' : sprintf('后台启动失败（rc=%d）', rc)));
 
 			return { result: rc === 0, rc: rc };
-		}
-	},
-
-	singbox_generator: {
-		args: { type: 'string', params: 'string' },
-		call: function(req) {
-			if (!(req.args?.type in ['ech-keypair', 'uuid', 'reality-keypair', 'vapid-keypair', 'wg-keypair']))
-				return { result: false, error: 'illegal type' };
-
-			const type = req.args?.type;
-			let result = {};
-
-			/* 参数规则按类型分，不能一概而论（0.2.9 实测）：
-			   · uuid / reality-keypair / wg-keypair / vapid-keypair **不接受**
-			     多余的位置参数，拼上空的 `''` 会直接
-			     `Error: unknown command "" for "sing-box generate uuid"` ——
-			     返回的 result 是空对象（JS 里还是 truthy），前端把字段填成空串，
-			     等于把刚填的密钥抹掉；
-			   · ech-keypair 相反：`sing-box generate ech-keypair <plain_server_name>`
-			     少这个参数直接 `accepts 1 arg(s), received 0`。
-			   所以只有非空时才拼，ECH 缺参数时明确报错而不是生成一个空 SNI 的配置。 */
-			const params = trim(req.args?.params ?? '');
-
-			if (type === 'ech-keypair' && !length(params))
-				return { result: false, error: 'missing plain server name (outer SNI)' };
-
-			const fd = popen(`/usr/bin/sing-box generate ${type}` +
-				(length(params) ? ` ${shellquote(params)}` : ''));
-			if (fd) {
-				let ech_cfg_set = false;
-				let ech_key_set = false;
-
-				for (let line = fd.read('line'); length(line); line = fd.read('line')) {
-					if (type === 'uuid')
-						result.uuid = trim(line);
-					else if (type in ['reality-keypair', 'vapid-keypair', 'wg-keypair']) {
-						let priv = match(trim(line), /PrivateKey: (.*)/);
-						if (priv)
-							result.private_key = priv[1];
-						let pub = match(trim(line), /PublicKey: (.*)/);
-						if (pub)
-							result.public_key = pub[1];
-					} else if (type in ['ech-keypair']) {
-						if (trim(line) === '-----BEGIN ECH CONFIGS-----')
-							ech_cfg_set = true;
-						else if (trim(line) === '-----BEGIN ECH KEYS-----')
-							ech_key_set = true;
-
-						if (ech_cfg_set)
-							result.ech_cfg = result.ech_cfg ? result.ech_cfg + '\n' + trim(line) : trim(line) ;
-						if (ech_key_set)
-							result.ech_key = result.ech_key ? result.ech_key + '\n' + trim(line) : trim(line) ;
-
-						if (trim(line) === '-----END ECH CONFIGS-----')
-							ech_cfg_set = false;
-						else if (trim(line) === '-----END ECH KEYS-----')
-							ech_key_set = false;
-					}
-				}
-
-				fd.close();
-			}
-
-			return { result };
 		}
 	},
 

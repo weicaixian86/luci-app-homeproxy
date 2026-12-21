@@ -1,0 +1,15 @@
+[package]
+name = "homeproxy-native"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+base64 = "0.22"
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
+opt-level = "z"

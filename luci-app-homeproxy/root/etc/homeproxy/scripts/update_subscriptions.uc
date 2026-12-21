@@ -2333,7 +2333,43 @@ function is_real_outbound_type(t) {
 		'ssh', 'wireguard' ];
 }
 
+let native_body_call_seq = 0;
+
+/* 订阅正文的格式识别与节点拆解已迁到 homeproxy-native：ucode 只负责把正文
+   交给 Rust、把结果读回来，临时文件放在 RUN_DIR 并在调用后清理。 */
+function native_body_call(command, body, result_type) {
+	native_body_call_seq++;
+	const stamp = sprintf('%s.%s.%d', command, time(), native_body_call_seq),
+	      native_in = sprintf('%s/.hp-body-%s.in', RUN_DIR, stamp),
+	      native_out = sprintf('%s/.hp-body-%s.out', RUN_DIR, stamp);
+	let result = null;
+	try {
+		writefile(native_in, body);
+		const rc = system(sprintf('%s %s %s > %s',
+			shellQuote('/usr/bin/homeproxy-native'), command,
+			shellQuote(native_in), shellQuote(native_out)));
+		if (rc === 0) {
+			const parsed = json(readfile(native_out));
+			if (type(parsed) === result_type)
+				result = parsed;
+		}
+	} catch (e) {}
+	system('rm -f ' + shellQuote(native_in) + ' ' + shellQuote(native_out));
+	return result;
+}
+
 function detect_subscription_format(body) {
+	if (type(body) === 'string') {
+		const result = native_body_call('detect-format', body, 'object');
+		if (result && type(result.format) === 'string'
+		    && ('ok' in result) && ('nodes' in result))
+			return result;
+		log('订阅格式识别助手不可用，回退 ucode 识别。');
+	}
+	return detect_format_legacy_ucode(body);
+}
+
+function detect_format_legacy_ucode(body) {
 	const empty = { format: 'empty', ok: false, nodes: 0 };
 
 	if (isEmpty(body))
@@ -2621,6 +2657,17 @@ function auto_flag_enabled() {
  * —— 2026-10-28 真机上就这么翻过一次车。
  */
 function parse_subscription_nodes(body) {
+	/* 非节点 outbound 的 is_real_outbound_type 过滤已在 Rust parse-subscription 完成。 */
+	if (type(body) === 'string') {
+		const result = native_body_call('parse-subscription', body, 'array');
+		if (result)
+			return result;
+		log('订阅节点解析助手不可用，回退 ucode 解析。');
+	}
+	return parse_nodes_legacy_ucode(body);
+}
+
+function parse_nodes_legacy_ucode(body) {
 	let nodes;
 
 	try {
@@ -3155,17 +3202,60 @@ function main() {
 		let count = 0;
 		pinned_node_count = 0;
 		skipped_quic = [];
-		for (let node in nodes) {
+
+		/* 节点解析已迁到 homeproxy-native：一次写入全部条目，Rust 逐条解析后
+		   原样返回 config / 日志 / pinned / skipped_quic，顺序与 nodes 一致。
+		   任何一步失败都回退旧的 ucode parse_uri，订阅更新不会因为助手缺失而
+		   整轮中断。 */
+		let native_records = null;
+		const native_stamp = sprintf('%d', time()),
+		      native_in = sprintf('%s/.parse-nodes-in.%s.%s', RUN_DIR, groupHash, native_stamp),
+		      native_out = sprintf('%s/.parse-nodes-out.%s.%s', RUN_DIR, groupHash, native_stamp);
+		try {
+			writefile(native_in, sprintf('%.J', nodes));
+			const native_rc = system(sprintf('%s parse-nodes %s %s %s > %s',
+				shellQuote('/usr/bin/homeproxy-native'), shellQuote(native_in),
+				sing_features.with_utls ? '1' : '0',
+				sing_features.with_quic ? '1' : '0',
+				shellQuote(native_out)));
+			if (native_rc === 0) {
+				const parsed = json(readfile(native_out));
+				if (type(parsed) === 'object' && type(parsed.records) === 'array'
+				    && length(parsed.records) === length(nodes))
+					native_records = parsed.records;
+			}
+		} catch (e) {}
+		system('rm -f ' + shellQuote(native_in) + ' ' + shellQuote(native_out));
+		if (!native_records)
+			log(sprintf('%s 的节点解析助手不可用，回退 ucode 解析。', url_log_label(url)));
+
+		for (let i = 0; i < length(nodes); i++) {
+			const node = nodes[i];
 			let config = null;
 			if (!isEmpty(node)) {
-				/* 任意一条坏节点（畸形 base64、非预期 JSON 结构、缺字段）都只
-				   跳过它自己：解析异常漏出去会让整条订阅中断，用户看到的是
-				   「这次更新一个节点都没有」。 */
-				try {
-					config = parse_uri(node);
-				} catch (e) {
-					log(sprintf('%s 中有无法解析的节点条目：%s', url_log_label(url), trim(sprintf('%s', e))));
-					config = null;
+				if (native_records) {
+					const record = native_records[i] || {},
+					      record_logs = record.logs || [],
+					      record_quic = record.quic || [];
+					for (let line in record_logs)
+						log(line);
+					pinned_node_count += record.pins || 0;
+					for (let skipped in record_quic)
+						push(skipped_quic, skipped);
+					if (!isEmpty(record.error))
+						log(sprintf('%s 中有无法解析的节点条目：%s',
+							url_log_label(url), trim(sprintf('%s', record.error))));
+					config = record.config;
+				} else {
+					/* 任意一条坏节点（畸形 base64、非预期 JSON 结构、缺字段）都只
+					   跳过它自己：解析异常漏出去会让整条订阅中断，用户看到的是
+					   「这次更新一个节点都没有」。 */
+					try {
+						config = parse_uri(node);
+					} catch (e) {
+						log(sprintf('%s 中有无法解析的节点条目：%s', url_log_label(url), trim(sprintf('%s', e))));
+						config = null;
+					}
 				}
 			}
 			if (isEmpty(config))

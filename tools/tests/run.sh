@@ -505,7 +505,7 @@ fi
 
 # procd keeps one "env" object per instance: a second procd_set_param env call
 # would silently drop the first one's variables (TZ or QUIC_GO_DISABLE_GSO).
-if [ "$(grep -c '^[[:space:]]*procd_set_param env' "$INITD")" = 4 ] \
+if [ "$(grep -c '^[[:space:]]*procd_set_param env' "$INITD")" = 2 ] \
    && ! grep -qF '&& procd_set_param env' "$INITD"; then
 	ok "TZ and QUIC_GO_DISABLE_GSO share a single env call"
 else
@@ -587,8 +587,6 @@ LOG_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/log.js"
 # 0.1.28 把读文件 / 切记录 / 合并 / 渲染搬进了共用模块：运行日志、插件日志、
 # 内核日志三个面板各传一份来源清单，解析和渲染只有这一份实现。
 LOGVIEW="$PKG/htdocs/luci-static/resources/homeproxy/logview.js"
-# 服务端页的 server-status 轮询守卫也在回归清单里（2026-12-05）。
-SERVER_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/server.js"
 # LuCI 的 L.require() 用 Class.isSubclass() 校验工厂的返回值：必须是
 # baseclass.extend() 出来的构造器，普通对象在新版 LuCI 上直接抛
 # `TypeError: "<name>" factory yields invalid constructor`，日志页整页打不开
@@ -649,8 +647,8 @@ fi
 # ------------------------------------------------ unified log view (levels)
 # All four levels share ONE poll registration, so the 5 s cadence cannot vary
 # by level. Two things around it are easy to break: the level has to reach
-# BOTH the client and server config sections (each generator reads its own),
-# and a rebuild of the scroller must not throw the reader back to line 1.
+# the client config section, and a rebuild of the scroller must not throw the
+# reader back to line 1.
 section "unified log view (levels + refresh)"
 
 lv="$(sed -n '/const level_choices = {/,/};/p' "$LOG_JS" \
@@ -672,10 +670,10 @@ else
 fi
 
 if grep -q "uci.set('homeproxy', 'config', 'log_level'" "$LOG_JS" \
-   && grep -q "uci.set('homeproxy', 'server', 'log_level'" "$LOG_JS"; then
-	ok "level change commits to both client and server sections"
+   && ! grep -q "uci.set('homeproxy', 'server', 'log_level'" "$LOG_JS"; then
+	ok "level change commits to the client section only"
 else
-	bad "level change misses a section (client or server keeps old verbosity)"
+	bad "level change misses the client section or still writes the removed server section"
 fi
 
 # 「内核日志级别：」要 save + apply，就得拿到 form.Map。LuCI 调 `o.render()`
@@ -705,8 +703,8 @@ fi
 
 # The dropdown only offers four levels, but uci can carry anything (hand-edit,
 # restored backup). sing-box rejects an unknown "log.level" at check time and
-# then the whole service refuses to start — so both generators whitelist it.
-for gen in generate_client.uc generate_server.uc; do
+# then the whole service refuses to start — so the generator whitelists it.
+for gen in generate_client.uc; do
 	path="$PKG/root/etc/homeproxy/scripts/$gen"
 	if grep -q "log_level_uci == 'debug'" "$path" \
 	   && grep -q "log_level_uci == 'error'" "$path" \
@@ -729,10 +727,9 @@ done
 # 照样按 info 跑，页面显示「信息」（用户现场反馈）。断言缺一条就等于漏改一处。
 lvl_bad=''
 grep -q "log_level') || 'warn'" "$PKG/root/etc/homeproxy/scripts/generate_client.uc" || lvl_bad="$lvl_bad client-default"
-grep -q "log_level') || 'warn'" "$PKG/root/etc/homeproxy/scripts/generate_server.uc" || lvl_bad="$lvl_bad server-default"
 grep -q ": 'warn'" "$PKG/htdocs/luci-static/resources/homeproxy/logview.js" || lvl_bad="$lvl_bad ui-clamp"
-# 迁移脚本里 'warn' 一共出现 4 次：isEmpty 分支 ×2 + 旧默认 info 的一次性改写 ×2。
-[ "$(grep -c "'log_level', 'warn'" "$PKG/root/etc/homeproxy/scripts/migrate_config.uc")" = "4" ] || lvl_bad="$lvl_bad migrate-default"
+# 迁移脚本里 'warn' 一共出现 2 次：isEmpty 分支 ×1 + 旧默认 info 的一次性改写 ×1。
+[ "$(grep -c "'log_level', 'warn'" "$PKG/root/etc/homeproxy/scripts/migrate_config.uc")" = "2" ] || lvl_bad="$lvl_bad migrate-default"
 # 一次性迁移必须带留痕字段，否则每次升级都会把用户自己选的 info 改回去。
 grep -q "log_level_seeded" "$PKG/root/etc/homeproxy/scripts/migrate_config.uc" || lvl_bad="$lvl_bad migrate-no-seed-flag"
 if [ -z "$lvl_bad" ]; then
@@ -744,9 +741,9 @@ fi
 # 包内模板单独一条：它是首装时**最先**落地的来源，uci-defaults 把模板拷进
 # /etc/config 之后 migrate_config 的 isEmpty 就不成立了 —— 模板写了 info，后面
 # 所有 warn 默认值全部失效（2026-10-31 用户现场反馈，e23fc05 漏改的就是这里）。
-# 两处都必须是 warn，且一处 info 都不许留。
+# 模板必须在 warn，且一处 info 都不许留。
 tpl_bad=''
-[ "$(grep -c "option log_level 'warn'" "$PKG/root/etc/config/homeproxy")" = "2" ] || tpl_bad="warn-count"
+[ "$(grep -c "option log_level 'warn'" "$PKG/root/etc/config/homeproxy")" = "1" ] || tpl_bad="warn-count"
 if grep -q "option log_level 'info'" "$PKG/root/etc/config/homeproxy"; then
 	tpl_bad="$tpl_bad leftover-info"
 fi
@@ -1559,6 +1556,16 @@ else
 	sed 's/^/       /' "$WORK/poll.out" | tail -20
 fi
 
+# --------------------------------------------------------- UCI section order
+section "UCI reorder survives option deletes"
+"$NODE" "$ROOT/tools/tests/uci_reorder.test.cjs" > "$WORK/ucireorder.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "uci_reorder.test.cjs"
+else
+	bad "uci_reorder.test.cjs"
+	sed 's/^/       /' "$WORK/ucireorder.out" | tail -25
+fi
+
 # --------------------------------------------------------- status card states
 # 状态行五个框里只有后三个是动态的，其中「面板状态」「规则集状态」还有第三态
 # 「不适用」。逐模式对照生成器：
@@ -1632,6 +1639,16 @@ case $? in
 		fi
 		;;
 esac
+
+section "Traffic topology helpers (frontend)"
+"$NODE" "$ROOT/tools/tests/topology_view.test.cjs" > "$WORK/topologyview.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "topology_view.test.cjs"
+	sed 's/^/       /' "$WORK/topologyview.out" | tail -3
+else
+	bad "topology_view.test.cjs"
+	sed 's/^/       /' "$WORK/topologyview.out" | tail -25
+fi
 
 # ------------------------------------------------------ unified log rendering
 # Renders the real log view under jsdom and fires one poll tick. This is the
@@ -2121,8 +2138,8 @@ fi
 
 # 「保存并应用」必须无条件「提交配置 + 规则集同步 + reload 服务」，而且
 # **每个能点保存并应用的页面都要有**。0.2.2 现场：这三步只写在 client.js，
-# node.js / server.js 完全没有钩子 —— 用户在节点页/服务端页点保存并应用，
-# 照样什么都不发生。现在统一由 hp.afterSaveApply()（homeproxy.js）提供。
+# node.js 原先完全没有钩子 —— 用户在节点页点保存并应用，照样什么都不发生。
+# 现在统一由 hp.afterSaveApply()（homeproxy.js）提供。
 HPJS="$PKG/htdocs/luci-static/resources/homeproxy.js"
 AFTER_SAVE="$(sed -n '/\tafterSaveApply(ctx/,/^\t},/p' "$HPJS")"
 if sed -n '/\tafterSaveApply(ctx/,/^\t},/p' "$HPJS" | grep -q "callRcInit('homeproxy', 'reload')" \
@@ -2132,15 +2149,15 @@ else
 	bad "hp.afterSaveApply misses one of the two steps (sync / reload)"
 fi
 
-# 三个可保存的页面都必须挂上这个钩子，少一个就有一页「点了没反应」。
+# 两个可保存的页面都必须挂上这个钩子，少一个就有一页「点了没反应」。
 missing_views=""
-for v in client node server; do
+for v in client node; do
 	# 各 view 的 `return view.extend({` 都在行首、无缩进；从这里截到文件尾再找钩子。
 	sed -n '/^return view.extend({/,$p' "$PKG/htdocs/luci-static/resources/view/homeproxy/$v.js" \
 		| grep -q 'hp\.afterSaveApply' || missing_views="$missing_views $v.js"
 done
 if [ -z "$missing_views" ]; then
-	ok "client / node / server all route save&apply through hp.afterSaveApply"
+	ok "client / node both route save&apply through hp.afterSaveApply"
 else
 	bad "these views have no save&apply hook:$missing_views (clicking it does nothing)"
 fi
@@ -2949,6 +2966,30 @@ else
 	bad "v3 detection still checks lzcnt or offline install.sh lacks preflight/uses install(1)"
 fi
 
+# 原生计算助手必须随对应架构的一体化 zip 发布；独立 all 架构 apk 不含它，
+# 因此脚本必须保留可用的 ucode 回退。
+if grep -qE '^  native:$' "$BD" \
+   && grep -q 'x86_64-unknown-linux-musl' "$BD" \
+   && grep -q 'aarch64-unknown-linux-musl' "$BD" \
+   && grep -q 'needs: \[luci, core, native\]' "$BD" \
+   && grep -q 'native-bin-' "$BD" \
+   && grep -q 'cp -f ./homeproxy-native /usr/bin/homeproxy-native' "$ROOT/deploy/install.sh" \
+   && grep -q 'homeproxy-native 2>&1 | grep -q' "$ROOT/deploy/install.sh"; then
+	ok "CI builds native helpers for amd64/arm64 and deploy zips install them after preflight"
+else
+	bad "deploy build lacks the native helper job/artifact or install.sh does not ship and preflight it"
+fi
+
+FILTER_LEGACY="$PKG/root/etc/homeproxy/scripts/filter_sub_legacy.uc"
+FILTER_SUB_FALLBACK="$PKG/root/etc/homeproxy/scripts/filter_sub.uc"
+if [ -f "$FILTER_LEGACY" ] \
+   && grep -q 'filter_sub_legacy.uc' "$FILTER_SUB_FALLBACK" \
+   && grep -q "from 'luci.http'" "$FILTER_LEGACY"; then
+	ok "filter_sub falls back to the preserved ucode implementation when the native helper is absent"
+else
+	bad "filter_sub has no ucode fallback: standalone APK installs would break subscription filtering"
+fi
+
 # ── CI 用真内核 check 预生成配置样例（借鉴 honk 的 parser-oracle）─────────────
 # 生成器（ucode）与内核 schema 会漂移：store_selected、detour 空 direct、
 # dns_mode 这些坑全是"生成的配置内核不认"。fixtures 覆盖两种最易漂移的形态：
@@ -3304,6 +3345,9 @@ fi
 #   · 只有一个节点失败时不能按“系统性故障”退避，必须立即全量切换。
 if grep -qF "const last_nl = rindex(data, '\\n');" "$SN" \
    && grep -qF 'state.biz_log = { ino: ino, off: data_off + last_nl + 1 };' "$SN" \
+   && grep -qF 'const size_type = type(lst.size);' "$SN" \
+   && grep -qF "(size_type !== 'int' && size_type !== 'double' && size_type !== 'number')" "$SN" \
+   && grep -qF 'const ino = lst.inode ?? lst.ino ?? 0;' "$SN" \
    && grep -qF 'if (!~index(uniq_nodes, now))' "$SN" \
    && grep -qF 'const _enough = (_checked_n >= 2);' "$SN" \
    && grep -qF '_bn = _bn * math_pow(0.5, (now_ts - _bts) / BIZ_FAIL_DECAY);' "$SN"; then
@@ -4168,26 +4212,20 @@ else
 	bad "changing table_mark while running can leave stale ip rules after stop"
 fi
 
-# 真机全功能走查（0.2.9）查出的三个后端问题，各留一条闸门：
-#   ① singbox_generator 把空 params 也拼进命令行 → `generate uuid ''` 报
-#      `unknown command ""`，uuid / reality-keypair / wg-keypair 三个「生成」
-#      按钮全部失效（返回空对象，前端还把字段填成空串）；ech-keypair 反过来
-#      缺参数直接失败；
-#   ② certificate_write 调用了 ucode 里**不存在**的 is_binary() → 抛异常 →
+# 真机全功能走查（0.2.9）查出的后端问题，各留一条闸门：
+#   ① certificate_write 调用了 ucode 里**不存在**的 is_binary() → 抛异常 →
 #      rpcd 折叠成 "Unknown error"，上传证书/私钥从来就没成功过；
-#   ③ resources_update 只回一个数字，界面上一句「更新失败」，真正的原因
+#   ② resources_update 只回一个数字，界面上一句「更新失败」，真正的原因
 #      （GitHub API 限流等）只写在日志里。
 RPC_UC="$PKG/root/usr/share/rpcd/ucode/luci.homeproxy"
 STATUS_JS="$PKG/htdocs/luci-static/resources/view/homeproxy/status.js"
-if grep -q "const params = trim(req.args?.params" "$RPC_UC" \
-   && grep -q "missing plain server name" "$RPC_UC" \
-   && grep -q -e "-----BEGIN PRIVATE KEY-----" "$RPC_UC" \
+if grep -q -e "-----BEGIN PRIVATE KEY-----" "$RPC_UC" \
    && ! grep -q "is_binary(filecontent)" "$RPC_UC" \
    && grep -q 'fh.seek(before)' "$RPC_UC" \
    && grep -q 'res.log' "$STATUS_JS"; then
-	ok "key generation, certificate upload and resource updates report like real features"
+	ok "certificate upload and resource updates report like real features"
 else
-	bad "a ucode builtin that does not exist, an empty argv, or a bare status code still breaks these buttons"
+	bad "a ucode builtin that does not exist or a bare status code still breaks these buttons"
 fi
 
 # GitHub token 清空后必须能从 uci 里真正删掉。现场：清空保存后
@@ -4906,7 +4944,7 @@ fi
 if grep -q 'homeproxy/configfile' "$PROFILE_MENU" \
    && grep -q '切换并应用' "$PROFILE_VIEW" \
    && grep -q 'uploadToTemp' "$PROFILE_VIEW"; then
-	ok "the configuration-file tab exists between Server Settings and Service Status, with its own switch button"
+	ok "the configuration-file tab exists before Service Status, with its own switch button"
 else
 	bad "the configuration-file tab or its explicit switch/apply button is missing"
 fi
@@ -5618,14 +5656,11 @@ fi
 
 # ── 轮询回调离开页面必须自注销（2026-12-05 用户反馈「其它页卡几秒」） ────────
 # LuCI 是 SPA，换页只替换 DOM 不注销 poll 回调：client-status（每周期 3 个
-# RPC）、server-status（锚元素消失后 innerHTML 赋值还会抛 TypeError）、日志
-# 面板（每周期读 4~6 个文件）都会变成孤儿循环，把 rpcd 占住。三处都必须有
-# 「锚元素不在文档里就自注销」的守卫；routing-node-status 早已带守卫。
+# RPC）、日志面板（每周期读 4~6 个文件）都会变成孤儿循环，把 rpcd 占住。
+# 两处都必须有「锚元素不在文档里就自注销」的守卫；routing-node-status 早已带守卫。
 if grep -q "getElementById('homeproxy_status_panel'" "$CJS" \
    && grep -q 'let statusMounted = false' "$CJS" \
    && grep -q "hp.pollRemove('client-status')" "$CJS" \
-   && grep -q 'let statusMounted = false' "$SERVER_JS" \
-   && grep -q "hp.pollRemove('server-status')" "$SERVER_JS" \
    && grep -q 'let mounted = false' "$LOGVIEW" \
    && grep -q 'setTimeout(stop, 0)' "$LOGVIEW" \
    && grep -q "join('/') !== requestPath" "$NODE_JS" \
@@ -6136,7 +6171,7 @@ else
 fi
 
 if grep -q '已注册实例' "$INIT"; then
-	ok "the start line says which instances registered (client / server / both)"
+	ok "the start line says which instance registered (client)"
 else
 	bad "the start line does not say which core instances came up"
 fi
@@ -6339,10 +6374,12 @@ fi
 # 分支后关键词永远匹配不上 —— 黑名单对这类订阅完全失效。
 # filter_sub.uc 必须识别这种输入、只取 outbounds 真节点、剥掉 domain_resolver。
 FILTER_SUB="$PKG/root/etc/homeproxy/scripts/filter_sub.uc"
-if grep -q '完整 sing-box 配置的规范化' "$FILTER_SUB" \
-   && grep -q 'delete ob.domain_resolver' "$FILTER_SUB" \
-   && grep -q "STRATEGY" "$FILTER_SUB" \
-   && grep -q "type(j) == 'object' && type(j.outbounds) == 'array')" "$FILTER_SUB"; then
+FILTER_RS="$ROOT/tools/homeproxy-native/src/filter.rs"
+if grep -q 'filter-sub' "$FILTER_SUB" \
+   && grep -q 'obj.remove("domain_resolver")' "$FILTER_RS" \
+   && grep -q 'tls.remove("domain_resolver")' "$FILTER_RS" \
+   && grep -q '"selector" | "urltest" | "direct" | "block" | "dns"' "$FILTER_RS" \
+   && grep -q 'root.get("outbounds")' "$FILTER_RS"; then
 	ok "filter_sub normalizes full sing-box configs (strips domain_resolver, keeps only node outbounds)"
 else
 	bad "filter_sub passes full sing-box configs through unchanged: nodes keep domain_resolver:local and the core crashes with 'domain resolver not found: local'"
@@ -6352,12 +6389,12 @@ fi
 # 用户追问「更新完成为何不显示节点数/过滤关键词是否真正生效」：YAML 分支原样
 # 透传，uci 已过滤 39 个而种子里仍是 46 个（7 个「免费-日本1..7」照常出现在
 # zashboard）。现按 proxy 条目块整块删除，并清掉 proxy-groups 的悬空引用。
-if grep -q 'function filter_yaml_proxies' "$FILTER_SUB" \
-   && grep -q 'function yaml_entry_name' "$FILTER_SUB" \
-   && grep -q 'dropped_names\[ref\] === true' "$FILTER_SUB" \
-   && grep -q 'filtered.dropped > 0 && filtered.kept == 0' "$FILTER_SUB" \
-   && grep -q 'print(b64enc(filtered.text))' "$FILTER_SUB" \
-   && ! grep -q 'b64enc(replace(text' "$FILTER_SUB"; then
+if grep -q 'fn filter_yaml_proxies' "$FILTER_RS" \
+   && grep -q 'fn yaml_entry_name' "$FILTER_RS" \
+   && grep -q 'dropped_names.contains(name)' "$FILTER_RS" \
+   && grep -q 'filtered.dropped > 0 && filtered.kept == 0' "$FILTER_RS" \
+   && grep -q 'b64enc(&filtered.text)' "$FILTER_RS" \
+   && ! grep -q 'b64enc(replace(text' "$FILTER_RS"; then
 	ok "Clash YAML is filtered block-wise (dropped proxies and their group refs never reach providers)"
 else
 	bad "Clash YAML is still passed through unfiltered: blacklisted nodes reappear in the provider and zashboard"
@@ -6371,12 +6408,14 @@ fi
 # 另一个更隐蔽的坑：URI 列表分支原来自己写 `index(nm, kw) >= 0` 子串比较，
 # 根本没走 name_matches()，于是同一个关键词在 JSON/YAML 订阅里生效、在 URI
 # 订阅里失效。现在三条分支统一走 name_matches()，并统一用 compile_keyword()。
-if grep -q 'function compile_keyword' "$FILTER_SUB" \
-   && grep -q "regexp(kw, 'i')" "$FILTER_SUB" \
-   && grep -q 'function substr_matches' "$FILTER_SUB" \
-   && grep -q 'function escape_regex_literal' "$FILTER_SUB" \
-   && ! grep -q 'index(nm, kw) >= 0' "$FILTER_SUB" \
-   && grep -q 'name_matches(nm)' "$FILTER_SUB" \
+if grep -q 'fn compile_keyword' "$FILTER_RS" \
+   && grep -q 'case_insensitive(true)' "$FILTER_RS" \
+   && grep -q 'fn substr_matches' "$FILTER_RS" \
+   && grep -q 'fn escape_regex_literal' "$FILTER_RS" \
+   && ! grep -q 'index(nm, kw) >= 0' "$FILTER_RS" \
+   && grep -q 'name_matches(tag.as_deref(), keywords)' "$FILTER_RS" \
+   && grep -q 'name_matches(Some(n), keywords)' "$FILTER_RS" \
+   && grep -q 'names.iter().any(|n| name_matches(Some(n), &keywords))' "$FILTER_RS" \
    && grep -q 'function compile_keyword' "$SUB_UC" \
    && grep -q "regexp(kw, 'i')" "$SUB_UC" \
    && grep -q 'function substr_matches' "$SUB_UC"; then
@@ -6501,6 +6540,60 @@ else
 	bad "the Score Data tab is not ordered before Service Status (got score=$SCORE_ORDER status=$STATUS_ORDER)"
 fi
 
+# ── 分流拓扑独立页（2026-12-21）────────────────────────────────────────────
+# 用户要求：在「综合评分」前增加一级选项卡「分流拓扑」，把每个活跃连接的
+# 来源 → 规则 → 出站 → 节点画出来。当前快照来自 Clash API；短期保留流历史
+# 来自可选的 Rust 采集器（topology-history.json），前端不接触 Clash secret。
+# 这里锁住菜单顺序、数据源、历史接线和脱敏约束。
+TOPOJS="$PKG/htdocs/luci-static/resources/view/homeproxy/topology.js"
+TOPO_RPC="$PKG/root/usr/share/rpcd/ucode/luci.homeproxy"
+TOPO_ORDER=$(grep -A3 'homeproxy/topology"' "$MENU" | grep -o '"order": *[0-9]*' | grep -o '[0-9]*' | head -1)
+if [ -f "$TOPOJS" ] \
+   && grep -q "method: 'topology_status'" "$TOPOJS" \
+   && grep -q 'function buildMapCard' "$TOPOJS" \
+   && grep -q 'function dnsMapRows' "$TOPOJS" \
+   && grep -q 'hp.installTokens()' "$TOPOJS"; then
+	ok "traffic topology has its own LuCI view with an async rpcd snapshot"
+else
+	bad "traffic topology view is missing or not wired to the topology_status RPC"
+fi
+
+if [ -n "$TOPO_ORDER" ] && [ -n "$SCORE_ORDER" ] && [ "$TOPO_ORDER" -lt "$SCORE_ORDER" ]; then
+	ok "the Traffic Topology tab is ordered before Overall Score ($TOPO_ORDER < $SCORE_ORDER)"
+else
+	bad "the Traffic Topology tab is not ordered before Overall Score (got topology=$TOPO_ORDER score=$SCORE_ORDER)"
+fi
+
+if grep -q 'topology_status: {' "$TOPO_RPC" \
+   && grep -q "clashAPIRequest(api, 'GET', '/connections'" "$TOPO_RPC" \
+   && grep -q "clashAPIRequest(api, 'GET', '/rules'" "$TOPO_RPC" \
+   && grep -q "clashAPIRequest(api, 'GET', '/proxies'" "$TOPO_RPC" \
+   && grep -q 'groups_included' "$TOPO_RPC" \
+   && grep -q 'rule_label' "$TOPO_RPC"; then
+	ok "topology_status builds active paths from generated route rules plus Clash API snapshots"
+else
+	bad "topology_status is missing the generated-rule/Clash-API data path"
+fi
+
+if grep -q 'group_order: group_order' "$TOPO_RPC" \
+   && grep -q 'function sortProxyRowsByGroup' "$TOPOJS" \
+   && grep -q 'sortProxyRowsByGroup(rows.filter((row) => !row.direct), groupOrder)' "$TOPOJS" \
+   && grep -q 'groupOrder = res.group_order' "$TOPOJS"; then
+	ok "topology proxy groups follow the client policy-group order from the RPC"
+else
+	bad "topology proxy groups are not ordered by the client policy-group order"
+fi
+
+if grep -q 'function ruleMapRows' "$TOPOJS" \
+   && ! grep -q 'hp-topo-stats' "$TOPOJS" \
+   && grep -q 'topo_read_history' "$TOPO_RPC" \
+   && grep -q 'topology-history.json' "$TOPO_RPC" \
+   && ! awk '/topology_status: \{/{f=1} f{print} /config_profile_list: \{/{exit}' "$TOPO_RPC" | grep -q 'secret'; then
+	ok "traffic topology omits the retained-flow pill while history RPC stays wired and secret-free"
+else
+	bad "traffic topology still shows retained-flow stats or the RPC leaks the Clash secret"
+fi
+
 # 服务状态页不得再挂评分 section（否则又变重、卡顿回归）。
 if ! grep -q "_score_status" "$STATUSJS" \
    && ! grep -q 'o.render = renderScoreCards' "$STATUSJS"; then
@@ -6604,6 +6697,18 @@ if grep -q 'hp.prependIndexColumn(s' "$NODEJS" \
 	ok "node tables (self-built + subscription tabs) always show the '序号' column, empty tables align via colspan"
 else
 	bad "node tables lack the 序号 (row number) column, or empty tables drop it instead of widening the placeholder"
+fi
+
+# ── DNS 服务器与规则集表也要有序号列（2026-12-21 用户需求）────────────────────
+# 与策略组同一列样式，放在「启用」左侧；用 sed 截取各自的 table 定义段，
+# 避免只靠整文件出现次数而漏掉其中一张表。
+if sed -n "/s.tab('dns_server'/,/so = ss.option(form.Value, 'label'/p" "$CLIENTJS" \
+      | grep -qF "hp.prependIndexColumn(ss, _('No.'))" \
+   && sed -n "/s.tab('ruleset'/,/ss.renderSectionAdd = L.bind(renderRuleSetAdd/p" "$CLIENTJS" \
+      | grep -qF "hp.prependIndexColumn(ss, _('No.'))"; then
+	ok "DNS server and rule-set tables show the 序号 column left of Enable"
+else
+	bad "DNS server or rule-set table is missing the 序号 column left of Enable"
 fi
 
 # ── 订阅 URL 变更时自动同步策略组 hash（2026-12-06）─────────────────────────────

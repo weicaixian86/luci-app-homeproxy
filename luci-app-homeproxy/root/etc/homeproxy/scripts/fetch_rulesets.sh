@@ -910,7 +910,7 @@ if [ "$AUTOSTART" = "1" ] && [ "$failed" = "0" ]; then
 		if [ "$rc" = "0" ]; then
 			log_msg "自动启动：服务已启动（rc=0）。"
 		else
-			log_msg "自动启动：启动未成功（rc=${rc}）。常见原因：① 未配置主节点且服务端未启用（start_service 判定无事可做）；② sing-box 配置校验失败。详见主日志 $RUN_DIR/homeproxy.log。"
+			log_msg "自动启动：启动未成功（rc=${rc}）。常见原因：① 未配置主节点（start_service 判定无事可做）；② sing-box 配置校验失败。详见主日志 $RUN_DIR/homeproxy.log。"
 		fi
 	fi
 elif [ "$AUTOSTART" = "1" ]; then

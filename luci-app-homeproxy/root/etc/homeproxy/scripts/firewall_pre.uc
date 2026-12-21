@@ -24,24 +24,12 @@ if (match(proxy_mode, /tun/)) {
 		tun_name = uci.get(cfgname, 'infra', 'tun_name') || 'singtun0';
 }
 
-const server_enabled = uci.get(cfgname, 'server', 'enabled');
-
 let forward = [],
     input = [];
 
 if (tun_name) {
 	push(forward, `oifname ${tun_name} counter accept comment "!${cfgname}: accept tun forward"`);
 	push(input ,`iifname ${tun_name} counter accept comment "!${cfgname}: accept tun input"`);
-}
-
-if (server_enabled === '1') {
-	uci.foreach(cfgname, 'server', (s) => {
-		if (s.enabled !== '1' || s.firewall !== '1')
-			return;
-
-		let proto = s.network || '{ tcp, udp }';
-		push(input, `meta l4proto ${proto} th dport ${s.port} counter accept comment "!${cfgname}: accept server ${s['.name']}"`);
-	});
 }
 
 if (!isEmpty(forward))

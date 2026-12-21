@@ -1,0 +1,22 @@
+port: 7890
+proxies:
+  - name: "Expire: 2027-01-04"
+    type: trojan
+    server: a.example
+    port: 443
+  - name: normal
+    type: ss
+    server: b.example
+    port: 8388
+    plugin-opts:
+      mode: websocket
+  - {name: "过期提醒", type: vless, server: c.example, port: 443}
+proxy-groups:
+  - name: G
+    type: select
+    proxies:
+      - "Expire: 2027-01-04"
+      - normal
+      - "过期提醒"
+rules:
+  - MATCH,G

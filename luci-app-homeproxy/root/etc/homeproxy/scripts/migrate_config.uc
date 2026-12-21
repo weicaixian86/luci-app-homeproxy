@@ -48,8 +48,7 @@ const uciinfra = 'infra',
       uciruleset = 'ruleset',
       uciclashapi = 'clash_api',
       ucintp = 'ntp',
-      ucicache = 'cache',
-      uciserver = 'server';
+      ucicache = 'cache';
 
 function is_update_cron(value) {
 	let matched = match(value || '', /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+([0-7*])$/);
@@ -234,15 +233,9 @@ const log_level_seeded = uci.get(uciconfig, ucimigration, 'log_level_seeded');
 if (isEmpty(uci.get(uciconfig, ucimain, 'log_level')))
 	uci.set(uciconfig, ucimain, 'log_level', 'warn');
 
-if (isEmpty(uci.get(uciconfig, uciserver, 'log_level')))
-	uci.set(uciconfig, uciserver, 'log_level', 'warn');
-
 if (!log_level_seeded) {
 	if (uci.get(uciconfig, ucimain, 'log_level') === 'info')
 		uci.set(uciconfig, ucimain, 'log_level', 'warn');
-
-	if (uci.get(uciconfig, uciserver, 'log_level') === 'info')
-		uci.set(uciconfig, uciserver, 'log_level', 'warn');
 
 	uci.set(uciconfig, ucimigration, 'log_level_seeded', '1');
 }
@@ -462,33 +455,6 @@ uci.foreach(uciconfig, uciruleset, (cfg) => {
 		if (!is_update_cron(cfg.update_interval))
 			uci.set(uciconfig, cfg['.name'], 'update_interval', '0 0 * * *');
 	}
-});
-
-/* server options */
-/* auto_firewall was moved into server options */
-const auto_firewall = uci.get(uciconfig, uciserver, 'auto_firewall');
-if (!isEmpty(auto_firewall))
-	uci.delete(uciconfig, uciserver, 'auto_firewall');
-
-uci.foreach(uciconfig, uciserver, (cfg) => {
-	if (!isEmpty(cfg.hysteria_revc_window_client) && isEmpty(cfg.hysteria_recv_window_client)) {
-		uci.set(uciconfig, cfg['.name'], 'hysteria_recv_window_client', cfg.hysteria_revc_window_client);
-	}
-
-	if (!isEmpty(cfg.hysteria_revc_window_client))
-		uci.delete(uciconfig, cfg['.name'], 'hysteria_revc_window_client');
-
-	/* auto_firewall was moved into server options */
-	if (auto_firewall === '1')
-		uci.set(uciconfig, cfg['.name'], 'firewall' , '1');
-
-	/* sniff_override was deprecated in sb 1.11 */
-	if (!isEmpty(cfg.sniff_override))
-		uci.delete(uciconfig, cfg['.name'], 'sniff_override');
-
-	/* domain_strategy is now pointless without sniff override */
-	if (!isEmpty(cfg.domain_strategy))
-		uci.delete(uciconfig, cfg['.name'], 'domain_strategy');
 });
 
 /* 0.2.10：urltest 的默认探测地址从 gstatic 改成 google。

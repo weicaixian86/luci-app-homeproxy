@@ -6,6 +6,7 @@
 #       IPK（OpenWrt 24.10 及更早）已不再提供：那些版本内核过低，启用不了 eBPF，请升级到 25.12。
 #     - sing-box                 （打补丁的 reF1nd 内核，版本为 1.14.4-reF1nd_<插件版本>；
 #                                 离线包按 CPU 分为 amd64 / amd64v3 / arm64）
+#     - homeproxy-native         （可选的原生计算助手；缺省时脚本自动回退 ucode）
 #     - install.sh / README.md   （本脚本与说明）
 #     - kernel-variant           （CI 生成的 amd64 / amd64v3 / arm64 标记，老包可缺省）
 #
@@ -94,6 +95,18 @@ if ! ./sing-box version >/dev/null 2>&1; then
 fi
 echo "==> 内核可执行：$(./sing-box version 2>/dev/null | head -n1)"
 
+# 原生计算助手可选；存在时先在停服务前验证它确实能执行（架构不匹配会在这里
+# 被拦住），避免装完才发现解析/评分只能回退。
+if [ -f ./homeproxy-native ]; then
+  chmod 0755 ./homeproxy-native 2>/dev/null || true
+  if ! ./homeproxy-native 2>&1 | grep -q 'score-eval'; then
+    echo ":: 错误：当前目录的 ./homeproxy-native 无法在本机运行。"
+    echo "   请确认下载的是与本机架构匹配的部署包；已中止：现有服务与内核均未改动。"
+    exit 1
+  fi
+  echo "==> 原生计算助手可执行（filter-sub / parse-nodes / score-eval）"
+fi
+
 # ---- 3. 停止 homeproxy 服务 --------------------------------------------------
 echo "==> [1/5] 停止 homeproxy 服务"
 /etc/init.d/homeproxy stop 2>/dev/null || true
@@ -147,6 +160,15 @@ cp -f ./sing-box /usr/bin/sing-box
 chmod 0755 /usr/bin/sing-box
 chown root:root /usr/bin/sing-box
 echo "  内核已就位：$(/usr/bin/sing-box version 2>/dev/null | head -n1)"
+
+# 原生计算助手必须与内核一样在 apk 安装前就位，避免包脚本在启动窗口里
+# 找不到它而退回较慢的 ucode 路径。
+if [ -f ./homeproxy-native ]; then
+  cp -f ./homeproxy-native /usr/bin/homeproxy-native
+  chmod 0755 /usr/bin/homeproxy-native
+  chown root:root /usr/bin/homeproxy-native
+  echo "  原生计算助手已就位：/usr/bin/homeproxy-native"
+fi
 
 # ---- 5. 安装 / 重装 luci-app-homeproxy --------------------------------------
 echo "==> [3/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"

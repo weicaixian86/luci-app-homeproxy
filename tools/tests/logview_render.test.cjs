@@ -56,8 +56,7 @@ const PLUGIN_SOURCES = [
 ];
 
 const CORE_SOURCES = [
-	{ file: 'sing-box-c', core: true },
-	{ file: 'sing-box-s', core: true }
+	{ file: 'sing-box-c', core: true }
 ];
 
 let failures = 0;
@@ -380,7 +379,7 @@ const CASES = [
 },
 
 /* --- 2. half the files were never written --------------------------------- */
-/* NotFoundError is the normal state (sing-box-s only exists in server mode),
+/* NotFoundError is the normal state before the core has written its log,
    and must not print a row of its own. */
 {
 	name: 'log page: files that were never written',
@@ -399,20 +398,20 @@ const CASES = [
 {
 	name: 'log page: unreadable file',
 	opts: {
-		read: (p) => (String(p).indexOf('sing-box-s.log') >= 0
+		read: (p) => (String(p).indexOf('sing-box-c.log') >= 0
 			? Promise.reject(new Error('Permission denied'))
 			: Promise.resolve(SAMPLE)),
 		sources: CORE_SOURCES
 	},
 	assertions: (box) => {
 		check('a read failure is shown instead of being swallowed',
-			/Failed to read sing-box-s\.log/.test(box.textContent),
+			/Failed to read sing-box-c\.log/.test(box.textContent),
 			JSON.stringify(box.textContent.slice(0, 80)));
 		/* 这条提示行没有时间戳（它不是日志），但有级别标记，而且必须是
 		   [ERROR]：它的英文原文不含「失败」，只靠中文关键字判会退化成
 		   [INFO]，所以 isErrorRecord 额外认了句首大写的 `Failed\b`。 */
 		check('a read failure is tagged [ERROR] (no timestamp — it is not a log line)',
-			/^\[ERROR\] Failed to read sing-box-s\.log/m.test(box.textContent),
+			/^\[ERROR\] Failed to read sing-box-c\.log/m.test(box.textContent),
 			JSON.stringify(box.textContent.slice(0, 80)));
 	}
 },

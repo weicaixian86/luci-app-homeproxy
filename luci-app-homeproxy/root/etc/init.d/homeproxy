@@ -732,7 +732,7 @@ ensure_panel() {
 
 # 提前下载面板：与 ensure_panel 不同，本函数只走「本地多镜像预下载」
 # （fetch_panel.sh），不等待 Clash API，因此不需要内核运行。它被 start_service
-# 在「无节点/服务端未启用」提前返回之前调用，避免半配置路由器永远下不到面板。
+# 在「无节点」提前返回之前调用，避免半配置路由器永远下不到面板。
 # 末尾的 ensure_panel（含 Clash API 兜底）仍会执行，但通常此时面板已就位而跳过。
 prefetch_panel() {
 	local routing_mode panel_dir
@@ -769,14 +769,14 @@ init_logs() {
 	mkdir -p "$HP_DIR/run/ui"
 	mkdir -p "$LOG_DIR"
 
-	# 日志持久化：把六个日志文件换成指向 $LOG_DIR 的符号链接。
+	# 日志持久化：把五个日志文件换成指向 $LOG_DIR 的符号链接。
 	# 所有调用方（init.d 自身、fetch_*/update_*/score_nodes.uc 等 20 多处）
 	# 都仍按 $RUN_DIR/<name>.log 读写，路径不用动 —— 符号链接对
 	# append/truncate/wc/cp 全部透明。
 	# 旧启动遗留的真实文件（升级前的第一次运行）先把内容并入持久文件再删，
 	# 否则它会被下次启动的写入覆盖，丢失上次死机前的最后一段。
 	local f
-	for f in homeproxy.log sing-box-c.log sing-box-s.log \
+	for f in homeproxy.log sing-box-c.log \
 	         core_download.log panel_download.log ruleset_download.log; do
 		if [ -f "$RUN_DIR/$f" ] && [ ! -L "$RUN_DIR/$f" ]; then
 			cat "$RUN_DIR/$f" >>"$LOG_DIR/$f" 2>"/dev/null"
@@ -787,9 +787,9 @@ init_logs() {
 	done
 
 	chown -R sing-box:sing-box "$RUN_DIR" 2>"/dev/null"
-	# jail 降权运行时 sing-box 要能写自己的两个日志（真实文件在 overlay 上，
+	# jail 降权运行时 sing-box 要能写自己的日志（真实文件在 overlay 上，
 	# 不是 tmpfs 里那份，所以必须单独授权；不跟随符号链接用 -h 逐个点）。
-	chown sing-box:sing-box "$LOG_DIR/sing-box-c.log" "$LOG_DIR/sing-box-s.log" 2>"/dev/null"
+	chown sing-box:sing-box "$LOG_DIR/sing-box-c.log" 2>"/dev/null"
 	chown -R sing-box:sing-box "$HP_DIR/run" 2>"/dev/null"
 }
 
@@ -1319,7 +1319,7 @@ start_service() {
 		return 1
 	fi
 
-	# 提前下载面板：本地预下载不依赖服务是否真正启动，放在「无节点/服务端未启用」
+	# 提前下载面板：本地预下载不依赖服务是否真正启动，放在「无节点」
 	# 提前返回之前，避免半配置路由器永远下不到面板。后台执行以免拖慢服务启动。
 	( exec 1000>&- 2>/dev/null; prefetch_panel ) &
 
@@ -1327,7 +1327,7 @@ start_service() {
 
 	# 自证：配置读不出来时 /lib/functions.sh 会把整包当成空的，之后每一个
 	# config_get 都静默返回默认值 —— outbound_node 变成 "nil"，于是流程走到
-	# 下面「未配置代理节点且服务端未启用」的早退分支：一个 procd 实例都不建、
+	# 下面「未配置代理节点」的早退分支：一个 procd 实例都不建、
 	# 规则集也不同步，而日志通篇说「没配置」，与现实恰好相反。
 	# 0.1.19 现场就是这种形态：配置里 21 条 enabled=1/remote 的规则集、上百个
 	# 节点，日志却报「当前没有已启用的远程规则集」+「未配置代理节点」，且没有
@@ -1406,14 +1406,11 @@ start_service() {
 		config_get outbound_node "routing" "default_outbound" "nil"
 	fi
 
-	local server_enabled
-	config_get_bool server_enabled "server" "enabled" "0"
-
-	if [ "$outbound_node" = "nil" ] && [ "$server_enabled" = "0" ]; then
-		# No entry node and no server: nothing to run, so start_service returns
-		# before the instances are created and long before ensure_panel().
+	if [ "$outbound_node" = "nil" ]; then
+		# No entry node: nothing to run, so start_service returns before the
+		# instances are created and long before ensure_panel().
 		# Say so in the panel log, otherwise its emptiness looks like a bug.
-		panel_log "面板未下载：未配置代理节点且服务端未启用，服务未启动（面板依赖内核运行）。"
+		panel_log "面板未下载：未配置代理节点，服务未启动（面板依赖内核运行）。"
 		return 1
 	fi
 
@@ -1604,69 +1601,6 @@ start_service() {
 		procd_close_instance
 	fi
 
-	if [ "$server_enabled" = "1" ]; then
-		# Generate/Validate server config
-		# Capture ucode's stderr to the log with ANSI escapes stripped.
-		append_err_stripped ucode -S "$HP_DIR/scripts/generate_server.uc"
-
-		if [ ! -e "$RUN_DIR/sing-box-s.json" ]; then
-			log "错误：生成服务端配置失败。"
-			return 1
-		elif ! append_err_stripped "$PROG" check --config "$RUN_DIR/sing-box-s.json"; then
-			log "错误：检测到服务端配置有误。"
-			return 1
-		fi
-
-		# sing-box (server)
-		procd_open_instance "sing-box-s"
-
-		procd_set_param command "$PROG"
-		procd_append_param command run --config "$RUN_DIR/sing-box-s.json"
-
-		# Both variables must go into ONE procd_set_param env call: procd keeps
-		# a single "env" object per instance, so a second call silently drops
-		# the first one's variables.
-		#   TZ  — sing-box is Go and needs a TZif path or an IANA name
-		#         (see tz_setup_core); the POSIX string from /etc/TZ is
-		#         silently ignored, which used to leave the core on UTC.
-		#   GSO — QUIC-GO GSO is broken on kernel 6.6 currently.
-		if uname -r | grep -Eq "^6\.6"; then
-			procd_set_param env "TZ"="$CORE_TZ" "QUIC_GO_DISABLE_GSO"="true"
-		else
-			procd_set_param env "TZ"="$CORE_TZ"
-		fi
-
-		if have_sing_box_user && [ -x "/sbin/ujail" ]; then
-			procd_add_jail "sing-box-s" log procfs
-			procd_add_jail_mount "$RUN_DIR/sing-box-s.json"
-			procd_add_jail_mount_rw "$RUN_DIR/sing-box-s.log"
-			procd_add_jail_mount_rw "$HP_DIR/certs/"
-			procd_add_jail_mount "/etc/acme/"
-			procd_add_jail_mount "/etc/ssl/"
-			procd_add_jail_mount "/etc/localtime"
-			procd_add_jail_mount "/etc/TZ"
-			# The TZ we hand the core may live outside the jail's view.
-			case "$CORE_TZ" in
-				:/usr/share/zoneinfo/*) procd_add_jail_mount "/usr/share/zoneinfo" ;;
-				:*"$RUN_DIR"*) procd_add_jail_mount "$RUN_DIR/core.zone" ;;
-				# /etc/localtime 是符号链接时，链接本身挂进去也打不开它指向的
-				# 文件（jail 的 /tmp 是另一份 tmpfs）——目标要单独挂。
-				:/etc/localtime) [ -n "$LOCALTIME_TARGET" ] && procd_add_jail_mount "$LOCALTIME_TARGET" ;;
-			esac
-			procd_set_param capabilities "/etc/capabilities/homeproxy.json"
-			procd_set_param no_new_privs 1
-			procd_set_param user sing-box
-			procd_set_param group sing-box
-		fi
-
-		procd_set_param limits core="unlimited"
-		procd_set_param limits nofile="1000000 1000000"
-		procd_set_param stderr 1
-		procd_set_param respawn
-
-		procd_close_instance
-	fi
-
 	# log-cleaner
 	procd_open_instance "log-cleaner"
 	procd_set_param command /bin/sh "$HP_DIR/scripts/clean_log.sh"
@@ -1692,10 +1626,7 @@ start_service() {
 	esac
 
 	[ "$outbound_node" = "nil" ] || : > "$RUN_DIR/sing-box-c.log"
-	if [ "$server_enabled" = "1" ]; then
-		: > "$RUN_DIR/sing-box-s.log"
-		mkdir -p "$HP_DIR/certs"
-	fi
+	mkdir -p "$HP_DIR/certs"
 
 	# Update permissions for ujail
 	chown -R sing-box:sing-box "$RUN_DIR" 2>"/dev/null"
@@ -1706,11 +1637,9 @@ start_service() {
 	fw4 reload >"/dev/null" 2>&1
 	/etc/init.d/dnsmasq restart >"/dev/null" 2>&1
 
-	# 写清注册了哪些实例：只有客户端、只有服务端、还是两者都有。以前只写
-	# 一句「sing-box x 已启动」，服务端没起来时也看不出来。
+	# 写清注册了哪些实例：未配置节点时这里为「无」。
 	local inst=""
 	[ "$outbound_node" != "nil" ] && inst="sing-box-c（客户端）"
-	[ "$server_enabled" = "1" ] && inst="${inst:+$inst + }sing-box-s（服务端）"
 
 	log "内核已启动：sing-box $(sing-box version -n)，已注册实例：${inst:-无}。"
 
@@ -1836,7 +1765,7 @@ stop_service() {
 
 	# Setup firewall
 	firewall_teardown
-	rm -f "$RUN_DIR/sing-box-c.json" "$RUN_DIR/sing-box-s.json"
+	rm -f "$RUN_DIR/sing-box-c.json"
 	init_logs
 
 	log "服务已停止（防火墙/DNS 劫持已撤销，内核实例由 procd 回收）。"

@@ -25,20 +25,20 @@
 			"path": "homeproxy/node"
 		}
 	},
-	"admin/services/homeproxy/server": {
-		"title": "Server Settings",
-		"order": 20,
-		"action": {
-			"type": "view",
-			"path": "homeproxy/server"
-		}
-	},
 	"admin/services/homeproxy/configfile": {
 		"title": "Configuration File",
 		"order": 25,
 		"action": {
 			"type": "view",
 			"path": "homeproxy/configfile"
+		}
+	},
+	"admin/services/homeproxy/topology": {
+		"title": "Traffic Topology",
+		"order": 27,
+		"action": {
+			"type": "view",
+			"path": "homeproxy/topology"
 		}
 	},
 	"admin/services/homeproxy/score": {

@@ -1,0 +1,7 @@
+proxies:
+  - name: EXPIRE
+    type: ss
+  - name: 过期提醒
+    type: trojan
+proxy-groups:
+  - name: G

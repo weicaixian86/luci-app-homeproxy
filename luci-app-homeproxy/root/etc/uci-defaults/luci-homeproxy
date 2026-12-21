@@ -40,8 +40,7 @@ mkdir -p /var/run/homeproxy 2>"/dev/null"
 # 符号链接由服务首次启动时的 init_logs() 建立，这里的 touch 只是提前占位，
 # 失败无害 —— 统一静默，避免 apk 安装输出里出现吓人的报错（用户已反馈）。
 touch /var/run/homeproxy/homeproxy.log \
-	/var/run/homeproxy/sing-box-c.log \
-	/var/run/homeproxy/sing-box-s.log 2>"/dev/null" || true
+	/var/run/homeproxy/sing-box-c.log 2>"/dev/null" || true
 chown -R sing-box:sing-box /var/run/homeproxy 2>"/dev/null"
 
 uci -q batch <<-EOF >"/dev/null"
@@ -74,7 +73,7 @@ EOF
 # 这样「保存并应用」会主动执行 /etc/init.d/homeproxy reload。
 #
 # 为什么需要它：procd 的 reload 触发器只对「已经有运行实例」的服务生效。
-# 本插件在没配代理节点、也没开服务端时会提前 return，一个实例都不创建，
+# 本插件在没配代理节点时会提前 return，一个实例都不创建，
 # 于是 `procd_add_reload_trigger` 无从生效 —— 用户看到的就是「点保存并应用，
 # 规则集一条都不下载，日志里连一行都没有」。ucitrack 是 LuCI 自己调 init
 # 脚本的标准机制，不依赖 procd 实例是否存在。

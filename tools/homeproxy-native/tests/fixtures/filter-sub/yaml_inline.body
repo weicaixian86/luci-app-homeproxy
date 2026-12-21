@@ -1,0 +1,3 @@
+proxies: [{name: Expire, type: ss, server: a}]
+proxy-groups:
+  - name: G

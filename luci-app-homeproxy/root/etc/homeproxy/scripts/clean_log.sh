@@ -105,7 +105,6 @@ while true; do
 	resolve_limit
 	for f in "$RUN_DIR/$NAME.log" \
 	         "$RUN_DIR/sing-box-c.log" \
-	         "$RUN_DIR/sing-box-s.log" \
 	         "$RUN_DIR/core_download.log" \
 	         "$RUN_DIR/panel_download.log" \
 	         "$RUN_DIR/ruleset_download.log"; do

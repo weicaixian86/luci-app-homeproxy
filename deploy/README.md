@@ -5,6 +5,8 @@
 - `luci-app-homeproxy_<版本>-all.apk` —— 本仓库用 OpenWrt 25.12 SDK 编译的 **all 架构** luci 包（含中文 lmo）
   （IPK / OpenWrt 24.10 及更早已不再提供：内核过低，启用不了 eBPF）
 - `sing-box` —— **打过补丁的 reF1nd sing-box 1.14.4-reF1nd** 静态二进制（对应内核变体，含 with_ebpf）
+- `homeproxy-native` —— **可选的原生计算助手**（静态 musl，对应内核变体；`amd64v3` 包复用 `amd64` 版本）。
+  解析订阅/节点、过滤和评分由它加速；未安装时自动回退到 ucode 实现（评分/解析在助手执行失败时也会回退）。
 - `kernel-variant` —— 内核变体标记（`amd64` / `amd64v3` / `arm64`），供 `install.sh` 在停服务前校验 CPU
 - `install.sh` —— 一键部署脚本
 - `README.md` —— 本说明
@@ -22,16 +24,21 @@
 3. 填写：
    - `tag`：版本号，例如 `0.1.01`（建议不带 `v` 前缀；它就是 Release 标签与包版本）
    - `description`：Release 描述（可选）
-4. 等待所有 job 完成（luci 编译 + 3 个内核变体 amd64/amd64v3/arm64 + 打包，约 10–20 分钟）
+4. 等待所有 job 完成（luci 编译 + 3 个内核变体 amd64/amd64v3/arm64 + 原生助手 amd64/arm64 + 打包，约 10–20 分钟）
 5. 到 **Releases** 页面，该版本只有一个 Release（标签即你填的版本号），内含：
    - `homeproxy-deploy_<ver>-amd64.zip` / `-amd64v3` / `-arm64`：各内核变体的一体化部署包（命名与 luci 包一致：版本号在前、架构在后）
    - `luci-app-homeproxy_<ver>-all.apk`：独立 luci 包（不含内核，装后自动下载）
    - `sing-box-1.14.4-reF1nd_<版本>-linux-{amd64,amd64v3,arm64}-musl.tar.gz`：打补丁内核（供「更新内核」自动下载）
 
-> 说明：luci 包是架构无关的（all），每个 zip 只是内核二进制不同。
+> 说明：luci 包是架构无关的（all），每个 zip 只是内核和原生助手不同。
 > `amd64` 是 `GOAMD64=v1` 基线内核，兼容所有 x86_64；`amd64v3` 是
 > `GOAMD64=v3` 内核，要求 AVX/AVX2/BMI1/BMI2/F16C/FMA/LZCNT（Linux 标记为 `abm`）/MOVBE/XSAVE。
 > 一个版本 = 一个 Release 标签（如 `0.1.01`），所有产物都在里面。
+>
+> 独立的 `luci-app-homeproxy_<ver>-all.apk` 仍可单独安装，但不含架构相关的
+> `homeproxy-native`；缺少时订阅过滤/解析和评分会自动回退到 ucode 实现。
+> 想要原生加速请使用对应架构的一体化 zip，或把匹配架构的 `homeproxy-native`
+> 手动放到 `/usr/bin/homeproxy-native`（`chmod 0755`）。
 
 ---
 
@@ -50,9 +57,10 @@ z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); command -v unzip >/dev/null |
 
 把示例中的 `0.4.71`、`amd64v3` 换成实际发布号和已选变体；安装失败时会停在 `&&` 处并保留临时目录和 ZIP，成功后才清理。不要用 `homeproxy-deploy_*.zip` 通配，多个变体混在一起会装错。多数 OpenWrt 的 busybox 没有 `unzip` applet，命令会先用 `apk` 装 `unzip`（需联网或已配源）。
 
-`install.sh` 会先按 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核；不匹配时在停服务前退出。通过后自动：
+`install.sh` 会先按 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核；如果包内带 `homeproxy-native`，也会在停服务前验证它能执行。不匹配时在停服务前退出。通过后自动：
 停服务 → 用 apk 安装 luci（自动解决依赖，需联网或已配源）→
-铺设打补丁内核到 `/usr/bin/sing-box` → 启用并启动 homeproxy → 刷新 LuCI 缓存。
+铺设打补丁内核到 `/usr/bin/sing-box`（并部署可选的 `/usr/bin/homeproxy-native`）→
+启用并启动 homeproxy → 刷新 LuCI 缓存。
 
 ---
 
@@ -101,6 +109,7 @@ z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); command -v unzip >/dev/null |
 
 ```bash
 sing-box version                                  # 应显示 1.14.4-reF1nd_<插件版本>
+homeproxy-native 2>&1 | head -n1                  # 可选：显示 usage 即原生助手可执行
 grep proxy_providers /var/run/homeproxy/sing-box-c.json   # 应有内容
 curl -s -H "Authorization: Bearer homeproxy" http://127.0.0.1:9090/providers/proxies  # 返回供应商列表
 ```
@@ -125,3 +134,18 @@ go build -trimpath -o sing-box \
 
 （注：刻意去掉了 `with_naive_outbound`，因其依赖 cronet-go 的 musl 预编译 C 库，
 无法纯静态编；naive 代理在 homeproxy 订阅中基本不会用到，去掉无影响。）
+
+---
+
+## 七、原生计算助手（可选）
+
+`homeproxy-native` 是纯 Rust 的静态 musl 助手，负责订阅正文识别/解析、节点拆解、
+关键词过滤和综合评分中的纯计算；ucode 只保留 UCI 读写、日志、调度和锁。
+CI 的 `native` job 分别编译 `x86_64-unknown-linux-musl` 与
+`aarch64-unknown-linux-musl`，再放入对应的一体化 zip。
+
+- 一体化 zip 安装后位于 `/usr/bin/homeproxy-native`，`install.sh` 会先试运行校验。
+- 独立 all 架构 APK 不含它；缺少时，`score_nodes.uc`、
+  `update_subscriptions.uc`、`filter_sub.uc` 自动回退到内置 ucode 实现
+  （评分/解析在助手执行失败时也会回退）。
+- 手工编译/验证方式见仓库 `tools/homeproxy-native/README.md`。

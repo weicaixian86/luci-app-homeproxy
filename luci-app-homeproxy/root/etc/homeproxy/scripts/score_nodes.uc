@@ -221,6 +221,48 @@ function log(msg) {
 		shellQuote('[SCORE] ' + msg), shellQuote(LOG_FILE)));
 }
 
+/* 评分纯计算走 Rust 助手；ucode 只负责读写状态/日志/调度。助手不可用时
+   自动回退到下面的 *_legacy_ucode 实现，保证旧设备（还没装二进制）仍能评分。 */
+let native_score_seq = 0;
+let native_score_pid = 0;
+let native_score_fallback_logged = false;
+function native_score_call(op, payload) {
+	if (!native_score_pid) {
+		let pid = 1;
+		try {
+			const parts = split(trim(readfile('/proc/self/stat') || ''), ' ');
+			if (parts && length(parts) && int(parts[0]) > 0)
+				pid = int(parts[0]);
+		} catch (e) {
+			pid = 1;
+		}
+		native_score_pid = pid;
+	}
+	native_score_seq++;
+	const in_path = sprintf('%s/.hp-score-%s.%d.%d.json', RUN_DIR, op, native_score_pid, native_score_seq);
+	const out_path = in_path + '.out';
+	let result = null;
+	try {
+		writefile(in_path, sprintf('%J\n', payload));
+		const rc = system(sprintf('%s score-eval %s %s > %s 2>/dev/null',
+			shellQuote('/usr/bin/homeproxy-native'), shellQuote(op),
+			shellQuote(in_path), shellQuote(out_path)));
+		if (rc == 0) {
+			const raw = readfile(out_path);
+			if (raw != null && length(raw) > 0)
+				result = json(raw);
+		}
+	} catch (e) {
+		result = null;
+	}
+	system(sprintf('rm -f %s %s 2>/dev/null', shellQuote(in_path), shellQuote(out_path)));
+	if (result == null && !native_score_fallback_logged) {
+		native_score_fallback_logged = true;
+		log('评分计算助手不可用，回退 ucode 计算。');
+	}
+	return result;
+}
+
 /* 取 sing-box 客户端实例的进程年龄（秒）。用 /proc/<pid>/stat 第 22 字段（starttime，
    以 CLK_TCK 为单位）配合 /proc/uptime 计算，busybox sh 下 `ps etimes/lstart` 多不支持，
    此法在 238（busybox 1.37）实测可用、跨内核稳定。取不到进程时返回 -1（视为「年龄未知」，
@@ -529,9 +571,12 @@ function can_reuse_fresh(state, now_ts, fingerprint) {
    不追溯历史。读到的偏移按实际读入字节推进，避免 stat 与读取之间的追加丢失。 */
 function read_core_log_new(state) {
 	const lst = stat(CORE_LOG_FILE);
-	if (!lst || type(lst.size) !== 'number' || lst.size < 0)
+	if (!lst)
 		return [];
-	const ino = lst.ino ?? 0;
+	const size_type = type(lst.size);
+	if ((size_type !== 'int' && size_type !== 'double' && size_type !== 'number') || lst.size < 0)
+		return [];
+	const ino = lst.inode ?? lst.ino ?? 0;
 	const last = (type(state.biz_log) === 'object') ? state.biz_log : null;
 	let start;
 	if (last && (last.ino ?? 0) === ino && (last.off ?? -1) >= 0 && lst.size >= (last.off ?? 0))
@@ -595,7 +640,7 @@ function read_core_log_new(state) {
 }
 
 /* 对给定成员标签集合，从已读好的日志行里统计本轮新增业务失败次数。 */
-function count_business_failures(lines, members) {
+function count_business_failures_legacy_ucode(lines, members) {
 	const out = {};
 	if (type(members) !== 'array' || length(members) === 0)
 		return out;
@@ -620,12 +665,19 @@ function count_business_failures(lines, members) {
 	return out;
 }
 
+function count_business_failures(lines, members) {
+	const res = native_score_call('count-biz-failures', { lines: lines, members: members });
+	if (type(res) === 'object')
+		return res;
+	return count_business_failures_legacy_ucode(lines, members);
+}
+
 /* 主动全量测速结果（score_speedtest.uc 产出）。样本 24h 内有效时返回
    { tag: B/s }；没有样本返回空 map，速度项按中性处理。开关只控制自动
    定时，手动测速的结果同样参与评分。
    不再用 /connections 被动快照：它统计的是「当前有没有大流量」，不是节点
    带宽，空闲好节点会被误判为低速，还会把缓冲/预读算进去。 */
-function load_active_speeds(now_ts) {
+function load_active_speeds_legacy_ucode(now_ts) {
 	const out = {};
 	const tried = {};
 	const empty = { updated: 0, speeds: out, tried: tried };
@@ -646,9 +698,19 @@ function load_active_speeds(now_ts) {
 	return { updated: updated, speeds: out, tried: tried };
 }
 
+function load_active_speeds(now_ts) {
+	const res = native_score_call('load-active-speeds', {
+		path: SPEED_ACTIVE_FILE, now_ts: now_ts, ttl: SPEED_ACTIVE_TTL
+	});
+	if (type(res) === 'object' && type(res.speeds) === 'object' &&
+	    type(res.tried) === 'object' && (type(res.updated) === 'int' || type(res.updated) === 'double'))
+		return res;
+	return load_active_speeds_legacy_ucode(now_ts);
+}
+
 /* 组内 P90 速度参考锚定：样本不足 3 个或覆盖率不足一半时返回 0
    （该组本轮不计速度项，避免少数样本把整组锚死）。 */
-function compute_speed_ref_for(members, speeds) {
+function compute_speed_ref_for_legacy_ucode(members, speeds) {
 	let vals = [];
 	for (let tag in members) {
 		const v = speeds[tag];
@@ -674,10 +736,17 @@ function compute_speed_ref_for(members, speeds) {
 	return ref;
 }
 
+function compute_speed_ref_for(members, speeds) {
+	const res = native_score_call('compute-speed-ref', { members: members, speeds: speeds });
+	if (type(res) === 'int' || type(res) === 'double')
+		return res;
+	return compute_speed_ref_for_legacy_ucode(members, speeds);
+}
+
 /* 探测一个节点。timeout_ms 可选（默认全量用的 4s）：quick 传 2s，
    见 QUICK_PROBE_TIMEOUT_MS 注释——quick 是「快速发现故障」，卡住的坏节点
    用 4s 超时会白等满分，2s 足够（238 实测正常节点真实延迟仅 140~480ms）。 */
-function probe_member(tag, timeout_ms) {
+function probe_member_legacy_ucode(tag, timeout_ms) {
 	const enc = uri_escape(tag);
 	const resp = api_get(sprintf('/proxies/%s/delay?timeout=%d&url=%s',
 		enc, timeout_ms ?? PROBE_TIMEOUT_MS, uri_escape(score_probe_url())));
@@ -685,6 +754,22 @@ function probe_member(tag, timeout_ms) {
 		return null;
 	const d = json(resp);
 	return (type(d) === 'object' && d.delay != null) ? d.delay : null;
+}
+
+function probe_member(tag, timeout_ms) {
+	const cfg = api_config(api_secret(), null);
+	if (!cfg)
+		return null;
+	const res = native_score_call('probe-one', {
+		tag: tag,
+		timeout_ms: timeout_ms ?? PROBE_TIMEOUT_MS,
+		cfg: cfg,
+		probe_url: score_probe_url()
+	});
+	system('rm -f ' + shellQuote(cfg));
+	if (type(res) === 'object' && 'value' in res)
+		return res.value;
+	return probe_member_legacy_ucode(tag, timeout_ms);
 }
 
 /* 并发批量探测（2026-12-06 二次定稿）。
@@ -696,7 +781,7 @@ function probe_member(tag, timeout_ms) {
          ② 在一个 /bin/sh 里对每个节点起后台 curl，写 <idx>.out；
          ③ wait 等全部完成；④ 读回每个 .out 解析 delay。
    返回 { tag: delay_or_null }。nodes 是节点名数组。 */
-function batch_probe_map(nodes, timeout_ms) {
+function batch_probe_map_legacy_ucode(nodes, timeout_ms) {
 	let result = {};
 	if (type(nodes) !== 'array' || !length(nodes))
 		return result;
@@ -752,6 +837,28 @@ function batch_probe_map(nodes, timeout_ms) {
 	return result;
 }
 
+function batch_probe_map(nodes, timeout_ms) {
+	if (type(nodes) !== 'array' || !length(nodes))
+		return {};
+	const cfg = api_config(api_secret(), null);
+	if (!cfg) {
+		let result = {};
+		for (let i = 0; i < length(nodes); i++)
+			result[nodes[i]] = probe_member(nodes[i], timeout_ms);
+		return result;
+	}
+	const res = native_score_call('probe-batch', {
+		nodes: nodes,
+		timeout_ms: timeout_ms ?? PROBE_TIMEOUT_MS,
+		cfg: cfg,
+		probe_url: score_probe_url()
+	});
+	system('rm -f ' + shellQuote(cfg));
+	if (type(res) === 'object')
+		return res;
+	return batch_probe_map_legacy_ucode(nodes, timeout_ms);
+}
+
 /* 分批并发探测（2026-12-08 用户需求）：把节点按 batch_size 切成若干批，
    批次之间串行、批内仍然全部并发；失败节点在 retry 次内只对失败者重试。
    目的是在 1 vCPU 设备上压低瞬时并发，减少「临界节点被挤过超时线」的假
@@ -795,7 +902,7 @@ function batch_probe_chunked(nodes, timeout_ms, batch_size, retry, deadline) {
      延迟 > 基线×SPIKE_FACTOR 视为 spike 不更新；单次上涨限 BASE_MAX_STEP_UP。
    · 失败：立即标记退化。
    · 恢复：延迟 ≤ 基线×RECOVER_FACTOR 且连续 RECOVER_SUCCESSES 次成功才清除（滞后防抖）。 */
-function update_baseline(st, success, delay) {
+function update_baseline_legacy_ucode(st, success, delay) {
 	if (success && delay != null) {
 		const base = st.base ?? null;
 		if (base == null || st.base_n == null || st.base_n < BASE_MIN_SAMPLES) {
@@ -841,6 +948,17 @@ function update_baseline(st, success, delay) {
 	}
 }
 
+function update_baseline(st, success, delay) {
+	const res = native_score_call('update-baseline', { state: st, success: success, delay: delay });
+	if (type(res) === 'object' && type(res.state) === 'object') {
+		const src = res.state;
+		for (let k in src)
+			st[k] = src[k];
+		return;
+	}
+	update_baseline_legacy_ucode(st, success, delay);
+}
+
 /* 业务可靠性：半衰期加权的近期失败率（0..1，越低越好）。
    这是本项建议的核心——用「近期加权」取代「全生命周期原始计数比」：
      · 旧口径 loss = fail_cnt/(ok_cnt+fail_cnt)，两个月前的一串失败会永远拖累
@@ -853,7 +971,7 @@ function update_baseline(st, success, delay) {
    两个计数用同一个 rel_ts 同倍缩放，比值不变，反而会引入整数除法陷阱
    （238 复核：age==0 时 w=1 为 int，30/33 被截断成 0）。故强制浮点、且只在
    更新路径做时间衰减。证据不足时退回全期计数比，保证冷启动平滑、不突变。 */
-function reliability_loss(st, now_ts) {
+function reliability_loss_legacy_ucode(st, now_ts) {
 	let eff_ok = (st.rel_ok ?? 0) * 1.0;
 	let eff_fail = (st.rel_fail ?? 0) * 1.0;
 	const eff_total = eff_ok + eff_fail;
@@ -864,9 +982,16 @@ function reliability_loss(st, now_ts) {
 	return (total >= LOSS_MIN_SAMPLES) ? ((st.fail_cnt ?? 0) / (total * 1.0)) : 0;
 }
 
+function reliability_loss(st, now_ts) {
+	const res = native_score_call('reliability-loss', { state: st, now_ts: now_ts });
+	if (type(res) === 'int' || type(res) === 'double')
+		return res;
+	return reliability_loss_legacy_ucode(st, now_ts);
+}
+
 /* 计算单个成员的评分（分数越低越好，与 mihomo Smart 同构）：
    score = 对数延迟项 + W_LOSS*失败率 + 抖动 + 退化指数惩罚 + 业务失败惩罚 */
-function compute_score(st, speed, speed_ref, now_ts) {
+function compute_score_legacy_ucode(st, speed, speed_ref, now_ts) {
 	if (!st || !st.ok || st.delay == null)
 		return 999;      /* 无样本/失败：极高，仅当全部如此才用 */
 	let nd = st.delay / 2000.0;   /* /2000 会被 ucode 当整数除法截断成 0，必须用浮点 */
@@ -966,16 +1091,41 @@ function compute_score(st, speed, speed_ref, now_ts) {
 	return sc;
 }
 
-function member_rank_score(st, speed, speed_ref, has_speed, now_ts) {
+function compute_score(st, speed, speed_ref, now_ts) {
+	const res = native_score_call('compute-score', {
+		state: st, speed: speed, speed_ref: speed_ref, now_ts: now_ts
+	});
+	if (type(res) === 'int' || type(res) === 'double')
+		return res;
+	return compute_score_legacy_ucode(st, speed, speed_ref, now_ts);
+}
+
+function member_rank_score_legacy_ucode(st, speed, speed_ref, has_speed, now_ts) {
 	return (has_speed && speed != null && speed > 0)
 		? compute_score(st, speed, speed_ref, now_ts)
 		: compute_score(st, null, 0, now_ts);
 }
 
-function quick_probe_bad(st, delay) {
+function member_rank_score(st, speed, speed_ref, has_speed, now_ts) {
+	const res = native_score_call('member-rank-score', {
+		state: st, speed: speed, speed_ref: speed_ref, has_speed: has_speed, now_ts: now_ts
+	});
+	if (type(res) === 'int' || type(res) === 'double')
+		return res;
+	return member_rank_score_legacy_ucode(st, speed, speed_ref, has_speed, now_ts);
+}
+
+function quick_probe_bad_legacy_ucode(st, delay) {
 	if (delay == null)
 		return true;
 	return (st && st.base != null && delay >= QUICK_MIN_BAD_DELAY && delay > st.base * QUICK_FACTOR);
+}
+
+function quick_probe_bad(st, delay) {
+	const res = native_score_call('quick-probe-bad', { state: st, delay: delay });
+	if (type(res) === 'object' && 'value' in res)
+		return res.value;
+	return quick_probe_bad_legacy_ucode(st, delay);
 }
 
 /* 识别综合评分组：uci 里 node=='score' 的 routing_node 段（生成器把它们
@@ -987,13 +1137,13 @@ function quick_probe_bad(st, delay) {
    存），子组评分器的实测外层直接复用，几乎不增加探测量。
    urltest/selector 子组不展开：内核 urltest 自选、用户手选的内层自治
    不应被外层绕过。depth 限 4 防配置成环。 */
-function expand_score_members(tags, proxies, score_tags, depth) {
+function expand_score_members_legacy_ucode(tags, proxies, score_tags, depth) {
 	let out = [];
 	for (let t in tags) {
 		const sub = proxies[t];
 		if (depth < 4 && sub != null && type(sub.all) === 'array' &&
 		    length(sub.all) > 0 && ~index(score_tags, t)) {
-			for (let x in expand_score_members(sub.all, proxies, score_tags, depth + 1))
+			for (let x in expand_score_members_legacy_ucode(sub.all, proxies, score_tags, depth + 1))
 				if (!~index(out, x))
 					push(out, x);
 		} else if (!~index(out, t)) {
@@ -1001,6 +1151,15 @@ function expand_score_members(tags, proxies, score_tags, depth) {
 		}
 	}
 	return out;
+}
+
+function expand_score_members(tags, proxies, score_tags, depth) {
+	const res = native_score_call('expand-members', {
+		tags: tags, proxies: proxies, score_groups: score_tags, depth: depth
+	});
+	if (type(res) === 'array')
+		return res;
+	return expand_score_members_legacy_ucode(tags, proxies, score_tags, depth);
 }
 
 function find_score_groups(proxies) {
@@ -1578,7 +1737,7 @@ let quick_backoff_until = 0;
 let quick_backoff_clear = false;
 
 /* 与完整评分共用原始综合成本分，升序取前 3；展示层的取整/截断不参与选优。 */
-function quick_group_rank(proxies, score_groups, tag, state, active, now_ts) {
+function quick_group_rank_legacy_ucode(proxies, score_groups, tag, state, active, now_ts) {
 	const p = proxies.proxies[tag];
 	if (type(p) !== 'object' || isEmpty(p.all))
 		return [];
@@ -1603,6 +1762,20 @@ function quick_group_rank(proxies, score_groups, tag, state, active, now_ts) {
 	for (let i = 0; i < length(list) && i < QUICK_FALLBACK_RANKS; i++)
 		push(out, list[i].name);
 	return out;
+}
+
+function quick_group_rank(proxies, score_groups, tag, state, active, now_ts) {
+	const res = native_score_call('quick-group-rank', {
+		proxies: proxies,
+		score_groups: score_groups,
+		tag: tag,
+		state: state,
+		active: active,
+		now_ts: now_ts
+	});
+	if (type(res) === 'array')
+		return res;
+	return quick_group_rank_legacy_ucode(proxies, score_groups, tag, state, active, now_ts);
 }
 
 function quick_check() {
