@@ -3017,6 +3017,50 @@ else
 	bad "deploy build lacks the native helper job/artifact or install.sh does not ship and preflight it"
 fi
 
+# 拓扑采集器与原生助手同包发布，但默认只安装、不启用、不启动：前端尚未消费
+# history，默认启动只会持续轮询 Clash API。升级前手动运行的实例需恢复运行。
+if grep -q 'tools/topology-collector/Cargo.toml' "$BD" \
+   && grep -q 'homeproxy-topology-collector-${ARCH}' "$BD" \
+   && grep -q 'homeproxy-topology-collector-${native_arch}' "$BD" \
+   && grep -q 'homeproxy-topology-collector.init' "$BD" \
+   && grep -q 'missing topology collector' "$BD" \
+   && grep -q 'HP_CLASH_PORT=1 HP_TOPOLOGY_OUT=' "$BD" \
+   && grep -q '"version":1' "$BD" \
+   && grep -q 'ARM aarch64' "$BD"; then
+	ok "CI builds and smoke-tests the topology collector and packages it into every deploy zip"
+else
+	bad "CI does not build/package the topology collector or its artifact checks are missing"
+fi
+
+INSTALL_SH="$ROOT/deploy/install.sh"
+if grep -q 'homeproxy-topology-collector --once --output' "$INSTALL_SH" \
+   && grep -q 'install_collector' "$INSTALL_SH" \
+   && grep -q 'collector_was_running' "$INSTALL_SH" \
+   && grep -q "pgrep -f '\[h\]omeproxy-topology-collector'" "$INSTALL_SH" \
+   && grep -q 'cp -f ./homeproxy-topology-collector /usr/bin/homeproxy-topology-collector' "$INSTALL_SH" \
+   && grep -q 'cp -f ./homeproxy-topology-collector.init /etc/init.d/homeproxy-topology-collector' "$INSTALL_SH" \
+   && ! grep -q '/etc/init.d/homeproxy-topology-collector enable' "$INSTALL_SH" \
+   && [ "$(grep -c '/etc/init.d/homeproxy-topology-collector start' "$INSTALL_SH")" -eq 1 ] \
+   && grep -q 'if \[ "$collector_was_running" -eq 1 \]; then' "$INSTALL_SH" \
+   && grep -q 'if \[ "$install_collector" -eq 1 \] && pgrep' "$INSTALL_SH"; then
+	ok "install.sh preflights the collector before stopping, installs it disabled, and only resumes a previously running instance"
+else
+	bad "install.sh collector install is not default-off or does not preserve a running upgrade"
+fi
+
+if grep -q '/etc/init.d/homeproxy-topology-collector enable' "$ROOT/deploy/README.md" \
+   && grep -q '/etc/init.d/homeproxy-topology-collector start' "$ROOT/deploy/README.md" \
+   && grep -q 'homeproxy-topology-collector' "$ROOT/README.md" \
+   && grep -q '/usr/bin/homeproxy-topology-collector' "$ROOT/README.md" \
+   && grep -q '/etc/init.d/homeproxy-topology-collector' "$ROOT/README.md" \
+   && grep -q 'topology-history.json' "$ROOT/README.md" \
+   && grep -q '默认不启用、不启动' "$ROOT/README.md" \
+   && ! grep -q '统计胶囊自动隐藏' "$ROOT/tools/topology-collector/README.md"; then
+	ok "docs describe collector packaging, manual enable and uninstall cleanup without the stale stats-pill claim"
+else
+	bad "collector docs do not match the packaged/install-disabled behavior or claim a removed UI capsule"
+fi
+
 FILTER_LEGACY="$PKG/root/etc/homeproxy/scripts/filter_sub_legacy.uc"
 FILTER_SUB_FALLBACK="$PKG/root/etc/homeproxy/scripts/filter_sub.uc"
 if [ -f "$FILTER_LEGACY" ] \

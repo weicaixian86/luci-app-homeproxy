@@ -6,7 +6,7 @@
 /var/run/homeproxy/topology-history.json
 ```
 
-LuCI 的「分流拓扑」页会通过 `luci.homeproxy` 的 `topology_status` RPC 读取这份快照。没有安装或没有启动采集器时，页面保持原样，统计胶囊自动隐藏。
+LuCI 的「分流拓扑」页通过 `luci.homeproxy` 的 `topology_status` RPC 返回这份快照中的 `history`、`by_chain`、`by_rule` 等字段，前端不直接接触 Clash secret。当前页面尚不展示采集器历史，因此采集器默认只安装、不启用、不启动；未安装或未启动时页面保持原样。
 
 ## 构建
 
@@ -27,16 +27,17 @@ tools/topology-collector/target/x86_64-unknown-linux-musl/release/homeproxy-topo
 
 ## 安装
 
-把二进制放到 `/usr/bin/homeproxy-topology-collector`，把 `homeproxy-topology-collector.init` 放到 `/etc/init.d/homeproxy-topology-collector`，然后：
+`homeproxy-deploy_<版本>-<架构>.zip` 已包含 `homeproxy-topology-collector` 和 `homeproxy-topology-collector.init`；`install.sh` 会在停服务前预检，并安装到 `/usr/bin/homeproxy-topology-collector` 与 `/etc/init.d/homeproxy-topology-collector`。**新安装默认不启用、不启动**；升级前已经手动运行的实例会自动恢复运行。启用并启动：
 
 ```sh
-chmod 755 /usr/bin/homeproxy-topology-collector /etc/init.d/homeproxy-topology-collector
 /etc/init.d/homeproxy-topology-collector enable
 /etc/init.d/homeproxy-topology-collector start
 /etc/init.d/rpcd restart
 ```
 
-采集器是架构相关的，而 `luci-app-homeproxy` 本身是 `LUCI_PKGARCH:=all`，因此没有把二进制塞进主包；它作为可选组件单独安装。init 脚本发现二进制不存在时会直接跳过，不会阻止系统启动。
+独立 `luci-app-homeproxy_<版本>-all.apk` 不含架构相关的采集器；也可以按上面的构建步骤自行编译，把二进制和 init 脚本放到对应路径后手动 `chmod 755`。init 脚本发现二进制不存在时会直接跳过，不会阻止系统启动。
+
+卸载时先 `/etc/init.d/homeproxy-topology-collector stop`、`disable`，再删除 `/usr/bin/homeproxy-topology-collector`、`/etc/init.d/homeproxy-topology-collector` 和 `/var/run/homeproxy/topology-history.json`。
 
 ## 配置
 
