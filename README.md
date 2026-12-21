@@ -67,7 +67,7 @@ homeproxy-deploy_<版本>-{amd64,amd64v3,arm64}.zip 对应架构的离线安装�
    ```sh
    ok=1; for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || ok=0; done; [ "$ok" = 1 ] && echo "支持 amd64v3" || echo "请用 amd64"
    ```
-2. 上传 ZIP 包到路由器 `/tmp`，SSH 登录路由器后执行：
+2. 上传 ZIP 包到路由器 `/tmp`(/tmp目录下不允许有其他ZIP包)，SSH 登录路由器后执行：
    ```sh
    apk add unzip && d=/tmp/hp-install; z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); rm -rf "$d" && mkdir "$d" && unzip -qo "$z" -d "$d" && sh "$d/install.sh" && rm -rf "$d" "$z"
    ```
