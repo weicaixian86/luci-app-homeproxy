@@ -93,6 +93,7 @@ handle_kw() {
 . /lib/functions.sh
 config_load "$CONF"
 config_get MODE subscription filter_nodes disabled
+config_get AUTO_FLAG subscription auto_flag 1
 config_list_foreach subscription filter_keywords handle_kw
 config_get UA subscription user_agent "$UA"
 config_get MIXED_PORT infra mixed_port 5330
@@ -159,24 +160,51 @@ config_list_foreach subscription subscription_url handle_url
 # 三个抓取中间文件放 /tmp（1777），由 nobody 自己创建；每个机场的抓取子
 # shell 有自己的文件（$FETCH_BODY/$FETCH_UI/$hdr 都由调用方按 hash 传入），
 # 互不覆盖。
+# 按 UA 列表逐个试（该机场上次成功的 UA 由调用方排到最前），
+# 但判据不能只是「正文非空」：必须**过滤后仍有节点**才算拿到可用正文。
+# 2026-12-21 238 现场（SNY 水牛云）：记住的 Clash/1.18.0 对原地址返回一份
+# 合法的 Clash YAML，proxies 里只有 6 条公告/广告伪节点（剩余流量、套餐到期、
+# 官网地址……），全部命中黑名单 → filter_sub 输出 __HP_FILTER_EMPTY__；
+# 而紧接着的 sing-box/1.14.4 返回 8 个真实节点。旧逻辑拿到 Clash 正文即停，
+# 于是每一轮镜像刷新都「黑名单全过滤 → 保留旧镜像」，镜像从 12-20 起再没更新。
+# 现在逐个 UA 试过滤结果，过滤为空就继续下一个；只有过滤出节点才停。
+# 若所有 UA 都不可用且订阅未显式带 flag=，再按同一顺序抓一次 ?flag=singbox
+# （与 update_subscriptions.uc 的自动探测同一口径）。
+# 通过全局变量返回：
+#   B64_RESULT   filter_sub 的 base64 结果（成功后非空）
+#   LAST_UA      命中的 UA
+#   RAW_UA       过滤助手无输出时的 UA（旧式透传兜底）
+#   PROBE_STATE  0=没有拿到正文 1=拿到过正文但都被过滤空 2=助手无输出 3=成功
 fetch_sub() {
-	local u="$1" FETCH_BODY="$2" FETCH_UI="$3" hdr="$4"
-	rm -f "$FETCH_BODY" "$FETCH_UI" "$hdr"
-	LAST_UA=""
-	# 按 UA 列表逐个试（该机场上次成功的 UA 由调用方排到最前），
-	# 拿到正文即停。与 update_subscriptions.uc 的探测顺序同一口径。
-	# 为什么必须逐个试而不是整串发：整串会被机场判为未知客户端 → 403
-	# （238 实测 LY：整串 403，单个 sing-box/1.14.4 是 200）。
-	local ua_try
-	local _old_ifs="$IFS"
+	local u="$1"
+	local ua_try _old_ifs out
+	_old_ifs="$IFS"
 	IFS='|'
 	for ua_try in $UA_LIST; do
 		IFS="$_old_ifs"
 		[ -n "$ua_try" ] || { IFS='|'; continue; }
-		_fetch_once "$u" "$FETCH_BODY" "$FETCH_UI" "$hdr" "$ua_try"
+		_fetch_once "$u" "$FETCH_BODY" "$FETCH_UI" "$HDR" "$ua_try"
 		if [ -s "$FETCH_BODY" ]; then
-			LAST_UA="$ua_try"
-			break
+			[ "$PROBE_STATE" = "0" ] && PROBE_STATE=1
+			out="$(cd "$HP_DIR/scripts" && ucode -S filter_sub.uc "$FETCH_BODY" "$MODE" "$KW_FILE" 2>/dev/null)"
+			case "$out" in
+				__HP_FILTER_EMPTY__)
+					# 过滤生效但一条不剩：换下一个 UA，别就此认定订阅失效。
+					;;
+				'')
+					# 助手异常：留着这份原文做旧式透传兜底，但继续试后面的 UA。
+					cp -f "$FETCH_BODY" "$FETCH_BODY.raw" 2>/dev/null
+					cp -f "$FETCH_UI" "$FETCH_UI.raw" 2>/dev/null
+					RAW_UA="$ua_try"
+					PROBE_STATE=2
+					;;
+				*)
+					B64_RESULT="$out"
+					LAST_UA="$ua_try"
+					PROBE_STATE=3
+					break
+					;;
+			esac
 		fi
 		IFS='|'
 	done
@@ -186,7 +214,7 @@ fetch_sub() {
 # 用单个 UA 抓一次。
 _fetch_once() {
 	local u="$1" FETCH_BODY="$2" FETCH_UI="$3" hdr="$4" ua_try="$5"
-	rm -f "$hdr" 2>/dev/null
+	rm -f "$FETCH_BODY" "$FETCH_UI" "$hdr" 2>/dev/null
 	# 直连时以 nobody 运行 curl：generate_client.uc 把该 UID 写进 eBPF
 	# local.exclude_uid，从而在内核层绕过 eBPF、真正直连（否则 eBPF 把本机
 	# 所有进程劫持进代理出站，出口变成代理节点 IP，被风控拉黑的机场 403）。
@@ -271,7 +299,9 @@ handle_airport() {
 	cleanup_airport() {
 		rm -f \
 			"/tmp/.hp_mirror_body.$hash" \
+			"/tmp/.hp_mirror_body.$hash.raw" \
 			"/tmp/.hp_mirror_ui.$hash" \
+			"/tmp/.hp_mirror_ui.$hash.raw" \
 			"/tmp/.hp_mirror_hdr.$hash" \
 			"$RUN_DIR/mirror-kw.$hash" \
 			"$RUN_DIR/mirror-subinfo.$hash" \
@@ -310,16 +340,74 @@ handle_airport() {
 		UA_LIST="$remembered_ua|$UA_LIST"
 	fi
 
-	fetch_sub "$url_clean" "$FETCH_BODY" "$FETCH_UI" "$HDR"
+	# 关键词文件先写好：UA 探测阶段就要用 filter_sub.uc 判断「过滤后是否
+	# 还有节点」，不能只看正文非空（SNY 现场：Clash UA 的 YAML 全是公告/
+	# 广告节点，过滤后为 0；同一地址换 sing-box UA 就是 8 个真节点）。
+	printf '%s\n' "$KW_LIST" > "$KW_FILE" 2>/dev/null
+
+	B64_RESULT=""
+	LAST_UA=""
+	RAW_UA=""
+	PROBE_STATE=0
+	fetch_sub "$url_clean"
+
+	# 所有 UA 在原地址上都过滤不出节点时，自动补一次 ?flag=singbox 再试
+	# （与 update_subscriptions.uc 的 choose_subscription_body 同一口径；
+	# 用户自己写了 flag= 就不动它，订阅地址也不会被改写）。
+	local FLAG_USED=0
+	if [ -z "$B64_RESULT" ] && [ "$PROBE_STATE" != "2" ] \
+	   && [ "$AUTO_FLAG" != "0" ] && [ "$AUTO_FLAG" != "false" ] \
+	   && [ "$AUTO_FLAG" != "no" ] && [ "$AUTO_FLAG" != "off" ] \
+	   && [ "$AUTO_FLAG" != "disabled" ]; then
+		case "$url_clean" in
+			*flag=*)
+				;;
+			*)
+				local flag_url
+				case "$url_clean" in
+					*\?*) flag_url="$url_clean&flag=singbox" ;;
+					*) flag_url="$url_clean?flag=singbox" ;;
+				esac
+				fetch_sub "$flag_url"
+				[ "$PROBE_STATE" = "3" ] && FLAG_USED=1
+				;;
+		esac
+	fi
+
+	if [ -z "$B64_RESULT" ] && [ "$PROBE_STATE" != "2" ]; then
+		if [ "$PROBE_STATE" = "1" ]; then
+			if [ -f "$mirror" ]; then
+				log "$hash: 黑名单把该订阅的节点全部过滤掉了（$MODE 模式），保留上一次的有效镜像不动。若这是「订阅已过期」导致的，面板会继续显示旧节点与上次成功时间。"
+			else
+				log "$hash: 黑名单把该订阅的节点全部过滤掉了，且此前没有可用镜像 —— 本次不生成镜像（避免内核 provider 0 节点崩溃）。"
+			fi
+		else
+			# 把「试过哪些 UA」写进日志：否则只看到「拉取失败」，
+			# 无法判断是网络问题还是 UA 被机场拒（238 现场就是后者）。
+			log "$hash: 订阅拉取失败（已按 UA 列表逐个尝试，未取到正文），保留旧镜像（provider 继续用上次的过滤内容）。"
+		fi
+		rm -f "$KW_FILE" 2>/dev/null
+		return 1
+	fi
+
+	# 过滤助手对所有正文都没有输出：恢复旧行为，原样透传不过滤。
+	if [ -z "$B64_RESULT" ] && [ "$PROBE_STATE" = "2" ]; then
+		if [ -s "$FETCH_BODY.raw" ]; then
+			cp -f "$FETCH_BODY.raw" "$FETCH_BODY" 2>/dev/null
+			cp -f "$FETCH_UI.raw" "$FETCH_UI" 2>/dev/null
+		fi
+		[ -n "$RAW_UA" ] && LAST_UA="$RAW_UA"
+	fi
+
 	local body
 	body="$(cat "$FETCH_BODY" 2>/dev/null)"
 	if [ -z "$body" ]; then
-		# 把「试过哪些 UA」写进日志：否则只看到「拉取失败」，
-		# 无法判断是网络问题还是 UA 被机场拒（238 现场就是后者）。
 		log "$hash: 订阅拉取失败（已按 UA 列表逐个尝试，未取到正文），保留旧镜像（provider 继续用上次的过滤内容）。"
+		rm -f "$KW_FILE" 2>/dev/null
 		return 1
 	fi
 	[ -n "$LAST_UA" ] && log "$hash: 用 UA「$LAST_UA」取到正文。"
+	[ "$FLAG_USED" = "1" ] && log "$hash: 原地址各 UA 过滤后均无可用节点，自动附加 ?flag=singbox 后取到可用正文。"
 
 	# 流量/到期（userinfo）优先用 fetch_sub 从订阅 HTTP 响应头抓到的
 	# subscription-userinfo（init.d 启动前会删旧缓存，不能依赖缓存文件）。
@@ -363,32 +451,11 @@ if (j && (j.total || j.download || j.expire))
 		fi
 	fi
 
-	# 解码/过滤/编码交给 ucode helper（busybox 无可用 base64 工具，openssl
-	# 的 base64 在本机亦不可用；ucode 的 b64dec/b64enc + luci.http.urldecode
-	# 才是 update_subscriptions.uc 解析订阅用的同一套实现，中文关键词 URL
-	# 解码后才能真正匹配到节点名）。
-	printf '%s\n' "$KW_LIST" > "$KW_FILE" 2>/dev/null
-
-	local b64
-	b64="$(cd "$HP_DIR/scripts" && ucode -S filter_sub.uc "$FETCH_BODY" "$MODE" "$KW_FILE" 2>/dev/null)"
+	# 解码/过滤/编码已在 fetch_sub 的 UA 探测阶段完成（同一套 ucode helper；
+	# 哨兵 __HP_FILTER_EMPTY__ 表示过滤生效但一条不剩，已在那里决定继续换
+	# UA / 自动 ?flag=singbox / 保留旧镜像）。这里只取结论。
 	rm -f "$KW_FILE" 2>/dev/null
-
-	# 方案 B（2026-12-18 定稿）：黑名单把节点**全部**过滤掉时，保留上一次的有效镜像，
-	# 既不写空（内核 provider 0 节点 → no servers found → 整个内核退出，0.4.40 的坑），
-	# 也不写未过滤的原文（那等于让被拉黑的伪节点回到面板上，238 现场 LX 的
-	# 「订阅已过期，需要续费」就是这样漏出来的）。
-	# filter_sub.uc 现在会用哨兵串明确区分「过滤后全空」与「助手无输出」：
-	# 哨兵 __HP_FILTER_EMPTY__ → 过滤生效但一条不剩 → 保留旧文件，本次不更新
-	# 空字符串               → 助手真没产出（脚本坏了/参数错）→ 仍按旧行为透传兜底
-	# · 其它                   → 正常 base64 结果
-	if [ "$b64" = "__HP_FILTER_EMPTY__" ]; then
-		if [ -f "$mirror" ]; then
-			log "$hash: 黑名单把该订阅的节点全部过滤掉了（$MODE 模式），保留上一次的有效镜像不动。若这是「订阅已过期」导致的，面板会继续显示旧节点与上次成功时间。"
-		else
-			log "$hash: 黑名单把该订阅的节点全部过滤掉了，且此前没有可用镜像 —— 本次不生成镜像（避免内核 provider 0 节点崩溃）。"
-		fi
-		return 1
-	fi
+	local b64="$B64_RESULT"
 
 	if [ -z "$b64" ]; then
 		log "$hash: ucode 过滤助手无输出，原样透传不过滤。"

@@ -6934,6 +6934,32 @@ else
 	bad "a failed config check aborts the start with no fallback, so one bad node takes the whole service down"
 fi
 
+# ── 2026-12-21 238 现场：SNY 镜像永远停在旧内容 ─────────────────────────────
+# 记住的 Clash/1.18.0 对原地址返回一份只有公告/广告伪节点的 Clash YAML
+# （剩余流量/套餐到期/官网地址……），黑名单过滤后为 0；紧接着的
+# sing-box/1.14.4 同一地址返回 8 个真实节点。旧逻辑「拿到正文即停」，
+# 于是每轮都走「黑名单全过滤 → 保留旧镜像」，镜像从 12-20 起没再更新。
+# 修法：UA 探测以「过滤后仍有节点」为判据，过滤为空继续试下一个 UA；
+# 原地址各 UA 都无可用节点时再自动附加一次 ?flag=singbox（与订阅更新同口径）。
+if grep -q 'AUTO_FLAG' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'B64_RESULT' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'ucode -S filter_sub.uc "\$FETCH_BODY" "\$MODE" "\$KW_FILE"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'fetch_sub "\$flag_url"' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q '自动附加 ?flag=singbox 后取到可用正文' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "mirror UA probing requires the filtered body to still have nodes, and falls back to ?flag=singbox"
+else
+	bad "mirror UA probing stops at the first non-empty body: ad-only Clash YAML blocks the real sing-box response and the mirror stays stale"
+fi
+
+# 过滤助手完全无输出时的旧式透传兜底必须保留（否则助手坏掉时镜像不更新），
+# 不能和「过滤后为空」混为一谈。
+if grep -q 'FETCH_BODY.raw' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh" \
+   && grep -q 'ucode 过滤助手无输出，原样透传不过滤' "$PKG/root/etc/homeproxy/scripts/update_provider_mirror.sh"; then
+	ok "a silent filter helper still keeps the raw passthrough fallback (distinct from filtered-empty)"
+else
+	bad "the raw passthrough fallback for a broken filter helper was lost"
+fi
+
 # ----------------------------------------------------------------- summary
 printf '\n----------------------------------------\n'
 if [ "$FAILED" -eq 0 ]; then
