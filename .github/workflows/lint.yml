@@ -17,11 +17,16 @@ on:
     paths:
       - 'luci-app-homeproxy/**'
       - 'tools/tests/**'
+      - 'tools/homeproxy-native/**'
+      - 'tools/topology-collector/**'
       - '.github/workflows/lint.yml'
   pull_request:
     paths:
       - 'luci-app-homeproxy/**'
       - 'tools/tests/**'
+      - 'tools/homeproxy-native/**'
+      - 'tools/topology-collector/**'
+      - '.github/workflows/lint.yml'
   workflow_dispatch:
 
 permissions:
@@ -79,3 +84,16 @@ jobs:
         if: always()
         run: |
           python tools/tests/pocheck.py || true
+
+  rust-tests:
+    name: Rust unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Test native helper and topology collector
+        run: |
+          cargo test --locked --manifest-path tools/homeproxy-native/Cargo.toml
+          cargo test --locked --manifest-path tools/topology-collector/Cargo.toml

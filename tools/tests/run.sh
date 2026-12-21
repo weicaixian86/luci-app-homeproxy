@@ -1707,6 +1707,20 @@ if [ -f "$LINT_YML" ]; then
 	else
 		bad "lint.yml runs Node ${nv:-?}: jsdom >= 27 cannot load there, both DOM tests silently skip"
 	fi
+
+	if grep -q 'cargo test --locked --manifest-path tools/homeproxy-native/Cargo.toml' "$LINT_YML" \
+	   && grep -q 'cargo test --locked --manifest-path tools/topology-collector/Cargo.toml' "$LINT_YML"; then
+		ok "lint.yml runs both Rust unit test suites on Ubuntu"
+	else
+		bad "lint.yml does not run both Rust unit test suites"
+	fi
+
+	if [ "$(grep -c "tools/homeproxy-native/\*\*" "$LINT_YML")" -eq 2 ] \
+	   && [ "$(grep -c "tools/topology-collector/\*\*" "$LINT_YML")" -eq 2 ]; then
+		ok "Rust source changes trigger push and pull-request CI"
+	else
+		bad "Rust source paths are missing from push or pull-request CI triggers"
+	fi
 else
 	skip "lint.yml not present"
 fi
