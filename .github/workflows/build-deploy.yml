@@ -14,7 +14,7 @@ name: Build & Release All-in-One
 #     分别计算校验值，不再用 amd64 文件改名冒充 v3。
 #     0.4.0 起编入 with_ebpf（支持 Linux 内核 eBPF；reF1nd 源码存在 include/ebpf.go
 #     即自动启用，与官方流水线一致）。armv7 / mipsle 不再构建。
-#   - native job（matrix）：把 tools/homeproxy-native 和 topology-collector 编译成静态 musl
+#   - native job（matrix）：把 tools/homeproxy-native 编译成静态 musl
 #     原生程序（amd64 / arm64；amd64v3 复用 amd64），随各架构一体化 zip 一起发布。
 #     独立 luci .apk 仍是 all 架构包，不含这些二进制；缺少计算助手时 ucode 自动回退。
 #   - package job：只发一个 Release，tag 即输入版本号（如 0.4.0），包含：
@@ -546,48 +546,31 @@ jobs:
           cargo build --release --locked \
             --manifest-path tools/homeproxy-native/Cargo.toml \
             --target "$TARGET"
-          cargo build --release --locked \
-            --manifest-path tools/topology-collector/Cargo.toml \
-            --target "$TARGET"
           cp -f "tools/homeproxy-native/target/${TARGET}/release/homeproxy-native" \
             "homeproxy-native-${ARCH}"
-          cp -f "tools/topology-collector/target/${TARGET}/release/homeproxy-topology-collector" \
-            "homeproxy-topology-collector-${ARCH}"
-          file "homeproxy-native-${ARCH}" "homeproxy-topology-collector-${ARCH}"
-          sha256sum "homeproxy-native-${ARCH}" "homeproxy-topology-collector-${ARCH}"
+          file "homeproxy-native-${ARCH}"
+          sha256sum "homeproxy-native-${ARCH}"
 
-      - name: Smoke-test helpers
+      - name: Smoke-test native helper
         run: |
           set -e
           native="homeproxy-native-${{ matrix.arch }}"
-          collector="homeproxy-topology-collector-${{ matrix.arch }}"
-          chmod 0755 "$native" "$collector"
+          chmod 0755 "$native"
           if [ "${{ matrix.arch }}" = "amd64" ]; then
             if ! ./$native 2>&1 | grep -q 'score-eval'; then
               echo "::error::$native failed to run on this runner"
               exit 1
             fi
-            snapshot="$(mktemp)"
-            HP_CLASH_PORT=1 HP_TOPOLOGY_OUT="$snapshot" \
-              ./$collector --once --output "$snapshot"
-            grep -q '"version":1' "$snapshot" || {
-              echo "::error::$collector did not write a version-1 snapshot"
-              exit 1
-            }
-            rm -f "$snapshot"
           else
-            # runner 是 x86_64，无法执行 arm64；至少校验两个 ELF 架构。
+            # runner 是 x86_64，无法执行 arm64；至少校验 ELF 架构。
             file "$native" | grep -q 'ARM aarch64'
-            file "$collector" | grep -q 'ARM aarch64'
           fi
 
       - name: Upload native helper artifacts
         uses: actions/upload-artifact@v4
         with:
           name: native-bin-${{ matrix.arch }}
-          path: |
-            homeproxy-native-${{ matrix.arch }}
-            homeproxy-topology-collector-${{ matrix.arch }}
+          path: homeproxy-native-${{ matrix.arch }}
 
   # ===========================================================================
   # 3) 打包 zip + 独立 APK + 内核 tar.gz，并发布到 Release
@@ -628,18 +611,13 @@ jobs:
               native_arch="amd64"
             fi
             native_src="artifacts/native-bin-${native_arch}/homeproxy-native-${native_arch}"
-            collector_src="artifacts/native-bin-${native_arch}/homeproxy-topology-collector-${native_arch}"
             [ -f "$native_src" ] || { echo "::error::missing native helper: $native_src"; exit 1; }
-            [ -f "$collector_src" ] || { echo "::error::missing topology collector: $collector_src"; exit 1; }
             cp -f "$native_src"                                    "$d/homeproxy-native"
-            cp -f "$collector_src"                                 "$d/homeproxy-topology-collector"
-            cp -f tools/topology-collector/homeproxy-topology-collector.init "$d/"
             cp -f deploy/install.sh                                "$d/"
             cp -f deploy/README.md                                 "$d/"
             # 供 install.sh 在停服务前区分 amd64 与 amd64v3（两者 uname -m 都是 x86_64）
             printf '%s\n' "$arch" > "$d/kernel-variant"
-            chmod 0755 "$d/install.sh" "$d/sing-box" "$d/homeproxy-native" \
-              "$d/homeproxy-topology-collector" "$d/homeproxy-topology-collector.init"
+            chmod 0755 "$d/install.sh" "$d/sing-box" "$d/homeproxy-native"
             ( cd "$d" && zip -r "../$d.zip" . )
             ls -la "$d.zip"
           done

@@ -18,14 +18,12 @@ on:
       - 'luci-app-homeproxy/**'
       - 'tools/tests/**'
       - 'tools/homeproxy-native/**'
-      - 'tools/topology-collector/**'
       - '.github/workflows/lint.yml'
   pull_request:
     paths:
       - 'luci-app-homeproxy/**'
       - 'tools/tests/**'
       - 'tools/homeproxy-native/**'
-      - 'tools/topology-collector/**'
       - '.github/workflows/lint.yml'
   workflow_dispatch:
 
@@ -93,7 +91,5 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test native helper and topology collector
-        run: |
-          cargo test --locked --manifest-path tools/homeproxy-native/Cargo.toml
-          cargo test --locked --manifest-path tools/topology-collector/Cargo.toml
+      - name: Test native helper
+        run: cargo test --locked --manifest-path tools/homeproxy-native/Cargo.toml

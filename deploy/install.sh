@@ -7,7 +7,6 @@
 #     - sing-box                 （打补丁的 reF1nd 内核，版本为 1.14.4-reF1nd_<插件版本>；
 #                                 离线包按 CPU 分为 amd64 / amd64v3 / arm64）
 #     - homeproxy-native         （可选的原生计算助手；缺省时脚本自动回退 ucode）
-#     - homeproxy-topology-collector / .init（可选拓扑采集器；安装后默认不启动）
 #     - install.sh / README.md   （本脚本与说明）
 #     - kernel-variant           （CI 生成的 amd64 / amd64v3 / arm64 标记，老包可缺省）
 #
@@ -108,42 +107,7 @@ if [ -f ./homeproxy-native ]; then
   echo "==> 原生计算助手可执行（filter-sub / parse-nodes / score-eval）"
 fi
 
-# 拓扑采集器同样必须在停服务前预检。它只写临时快照，不覆盖正在使用的历史文件；
-# Clash API 不在线也允许通过，因为采集器会在后台恢复，这里只验证程序和写盘路径。
-install_collector=0
-if [ -f ./homeproxy-topology-collector ] || [ -f ./homeproxy-topology-collector.init ]; then
-  if [ ! -f ./homeproxy-topology-collector ] || [ ! -f ./homeproxy-topology-collector.init ]; then
-    echo ":: 错误：拓扑采集器与 init 脚本必须成对提供。"
-    exit 1
-  fi
-  install_collector=1
-  chmod 0755 ./homeproxy-topology-collector 2>/dev/null || true
-  collector_preflight="/tmp/homeproxy-topology-collector.$$.json"
-  rm -f "$collector_preflight"
-  if ! HP_TOPOLOGY_OUT="$collector_preflight" \
-       ./homeproxy-topology-collector --once --output "$collector_preflight" >/dev/null 2>&1 \
-       || ! grep -q '"version":1' "$collector_preflight" 2>/dev/null; then
-    rm -f "$collector_preflight"
-    echo ":: 错误：当前目录的 ./homeproxy-topology-collector 无法在本机运行或写入快照。"
-    echo "   已中止：现有服务与内核均未改动。"
-    exit 1
-  fi
-  rm -f "$collector_preflight"
-  echo "==> 拓扑采集器可执行（安装后默认不启动）"
-fi
-
 # ---- 3. 停止 homeproxy 服务 --------------------------------------------------
-# 只有包内确实带采集器时才处理已有实例；正在运行的二进制不能直接覆盖。
-collector_was_running=0
-if [ "$install_collector" -eq 1 ] && pgrep -f '[h]omeproxy-topology-collector' >/dev/null 2>&1; then
-  collector_was_running=1
-  /etc/init.d/homeproxy-topology-collector stop 2>/dev/null || true
-  sleep 1
-  if pgrep -f '[h]omeproxy-topology-collector' >/dev/null 2>&1; then
-    echo ":: 错误：无法停止正在运行的拓扑采集器，未覆盖任何文件。"
-    exit 1
-  fi
-fi
 echo "==> [1/5] 停止 homeproxy 服务"
 /etc/init.d/homeproxy stop 2>/dev/null || true
 sleep 1
@@ -206,14 +170,6 @@ if [ -f ./homeproxy-native ]; then
   echo "  原生计算助手已就位：/usr/bin/homeproxy-native"
 fi
 
-if [ "$install_collector" -eq 1 ]; then
-  cp -f ./homeproxy-topology-collector /usr/bin/homeproxy-topology-collector
-  cp -f ./homeproxy-topology-collector.init /etc/init.d/homeproxy-topology-collector
-  chmod 0755 /usr/bin/homeproxy-topology-collector /etc/init.d/homeproxy-topology-collector
-  chown root:root /usr/bin/homeproxy-topology-collector /etc/init.d/homeproxy-topology-collector
-  echo "  拓扑采集器已就位（默认不启用、不启动）"
-fi
-
 # ---- 5. 安装 / 重装 luci-app-homeproxy --------------------------------------
 echo "==> [3/5] 安装 luci-app-homeproxy（自动解决依赖，需联网或已配置软件源）"
 # 只发 .apk（IPK 已随 24.10 一起退场；文件名带版本号）
@@ -249,10 +205,6 @@ echo "==> [4/5] 启用并启动 homeproxy"
 /etc/init.d/homeproxy enable 2>/dev/null || true
 /etc/init.d/homeproxy start
 sleep 2
-# 新安装保持采集器关闭；升级前已经手动运行的实例才恢复运行，enable 状态不变。
-if [ "$collector_was_running" -eq 1 ]; then
-  /etc/init.d/homeproxy-topology-collector start
-fi
 # 让 LuCI 重新扫描到新装的 app
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null || true
 /etc/init.d/uhttpd restart 2>/dev/null || true

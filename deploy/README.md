@@ -7,7 +7,6 @@
 - `sing-box` —— **打过补丁的 reF1nd sing-box 1.14.4-reF1nd** 静态二进制（对应内核变体，含 with_ebpf）
 - `homeproxy-native` —— **可选的原生计算助手**（静态 musl，对应内核变体；`amd64v3` 包复用 `amd64` 版本）。
   解析订阅/节点、过滤和评分由它加速；未安装时自动回退到 ucode 实现（评分/解析在助手执行失败时也会回退）。
-- `homeproxy-topology-collector` / `homeproxy-topology-collector.init` —— 可选拓扑历史采集器及启动脚本；**安装后默认不启用、不启动**，不影响现有拓扑页。
 - `kernel-variant` —— 内核变体标记（`amd64` / `amd64v3` / `arm64`），供 `install.sh` 在停服务前校验 CPU
 - `install.sh` —— 一键部署脚本
 - `README.md` —— 本说明
@@ -37,7 +36,7 @@
 > 一个版本 = 一个 Release 标签（如 `0.1.01`），所有产物都在里面。
 >
 > 独立的 `luci-app-homeproxy_<ver>-all.apk` 仍可单独安装，但不含架构相关的
-> `homeproxy-native` 与 `homeproxy-topology-collector`；缺少计算助手时订阅过滤/解析和评分会自动回退到 ucode 实现。
+> `homeproxy-native`；缺少计算助手时订阅过滤/解析和评分会自动回退到 ucode 实现。
 > 想要原生加速请使用对应架构的一体化 zip，或把匹配架构的 `homeproxy-native`
 > 手动放到 `/usr/bin/homeproxy-native`（`chmod 0755`）。
 
@@ -58,19 +57,10 @@ z=$(ls -t /tmp/homeproxy-deploy_*.zip | head -n1); command -v unzip >/dev/null |
 
 把示例中的 `0.4.71`、`amd64v3` 换成实际发布号和已选变体；安装失败时会停在 `&&` 处并保留临时目录和 ZIP，成功后才清理。不要用 `homeproxy-deploy_*.zip` 通配，多个变体混在一起会装错。多数 OpenWrt 的 busybox 没有 `unzip` applet，命令会先用 `apk` 装 `unzip`（需联网或已配源）。
 
-`install.sh` 会先按 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核；包内的 `homeproxy-native` 和拓扑采集器也会在停服务前验证。不匹配时在停服务前退出。通过后自动：
+`install.sh` 会先按 `kernel-variant` 标记校验架构和 x86-64-v3 指令集，再试运行自带内核；包内的 `homeproxy-native` 也会在停服务前验证。不匹配时在停服务前退出。通过后自动：
 停服务 → 用 apk 安装 luci（自动解决依赖，需联网或已配源）→
 铺设打补丁内核到 `/usr/bin/sing-box`（并部署可选原生程序）→
 启用并启动 homeproxy → 刷新 LuCI 缓存。
-
-拓扑采集器默认保持关闭；升级前已经手动运行的实例会在升级后恢复运行，原启用状态不变。需要采集 `/var/run/homeproxy/topology-history.json` 时手动执行：
-
-```sh
-/etc/init.d/homeproxy-topology-collector enable
-/etc/init.d/homeproxy-topology-collector start
-```
-
-Clash API 地址或 secret 变更后需重启该采集器。
 
 ---
 

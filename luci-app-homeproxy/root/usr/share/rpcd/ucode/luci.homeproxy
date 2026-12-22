@@ -939,49 +939,6 @@ function resourcesUpdateRunning(type) {
 	return (system(`kill -0 ${pid} 2>/dev/null`) === 0);
 }
 
-function topo_history_groups(value) {
-	let rows = [];
-	if (type(value) !== 'array')
-		return rows;
-	for (let i = 0; i < length(value) && length(rows) < 200; i++) {
-		const item = value[i];
-		if (type(item) !== 'object')
-			continue;
-		push(rows, {
-			name: `${item.name ?? ''}`,
-			active: int(item.active ?? 0),
-			retained: int(item.retained ?? 0)
-		});
-	}
-	return rows;
-}
-
-function topo_read_history() {
-	let raw = null;
-	try { raw = readfile('/var/run/homeproxy/topology-history.json'); } catch (e) { raw = null; }
-	if (raw == null || !length(raw))
-		return null;
-	let h = null;
-	try { h = json(raw); } catch (e) { return null; }
-	if (type(h) !== 'object' || int(h.version ?? 0) !== 1)
-		return null;
-	const updated = int(h.updated ?? 0);
-	return {
-		available: true,
-		updated,
-		last_success: h.last_success != null ? int(h.last_success) : null,
-		stale: updated <= 0 || (time() - updated) > 20,
-		api_ok: h.api_ok === true,
-		active: int(h.active ?? 0),
-		retained: int(h.retained ?? 0),
-		closed: int(h.closed ?? 0),
-		window_secs: int(h.window_secs ?? 0),
-		error: h.error != null ? `${h.error}` : null,
-		by_chain: topo_history_groups(h.by_chain),
-		by_rule: topo_history_groups(h.by_rule)
-	};
-}
-
 const methods = {
 	/* 补齐缺失的配置项（用户在「配置管理」上传了精简/残缺的配置文件后，
 	   点「保存并应用」时按默认值补齐 uci，避免生成器/内核因为缺项行为异常）。
@@ -1387,8 +1344,7 @@ const methods = {
 				api_available: api_available,
 				live_error: live_error,
 				connections: connections,
-				dns: dns,
-				history: topo_read_history()
+				dns: dns
 			};
 		}
 	},
