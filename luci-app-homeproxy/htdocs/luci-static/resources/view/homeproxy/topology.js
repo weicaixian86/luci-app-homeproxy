@@ -740,27 +740,12 @@ function arrayOf(v) {
 	return Array.isArray(v) ? v : (v == null || v === '' ? [] : [ v ]);
 }
 
-function sortProxyRowsByGroup(rows, order) {
-	const rank = {};
-
-	arrayOf(order).forEach((tag, index) => {
-		tag = String(tag || '');
-		if (tag && rank[tag] == null)
-			rank[tag] = index;
-	});
+function sortRuleRows(rows) {
+	const rankOf = (row) => row && row.final ? 2 : (row && row.clashGlobal ? 0 : 1);
 
 	return arrayOf(rows).map((row, index) => ({ row, index })).sort((a, b) => {
-		const rankOf = (entry) => {
-			const chain = arrayOf(entry.row && entry.row.chain);
-			for (let i = 0; i < chain.length; i++) {
-				const tag = String(chain[i] || '');
-				if (Object.prototype.hasOwnProperty.call(rank, tag))
-					return rank[tag];
-			}
-			return Infinity;
-		};
-		const ra = rankOf(a);
-		const rb = rankOf(b);
+		const ra = rankOf(a.row);
+		const rb = rankOf(b.row);
 
 		if (ra !== rb)
 			return ra - rb;
@@ -888,7 +873,9 @@ function ruleMapRows(rules, groupMap, apiOk) {
 				chain: [ _('Direct') ],
 				leaf: null,
 				strategy: _('No proxy'),
-				direct: true
+				direct: true,
+				clashGlobal: !!rule.clash_global,
+				final: !!rule.final
 			});
 			return;
 		}
@@ -917,7 +904,9 @@ function ruleMapRows(rules, groupMap, apiOk) {
 			chain,
 			leaf,
 			strategy,
-			direct: false
+			direct: false,
+			clashGlobal: !!rule.clash_global,
+			final: !!rule.final
 		});
 	});
 	return direct.concat(proxy);
@@ -1006,7 +995,6 @@ return view.extend({
 		let data = null;
 		let groups = {};
 		let nodes = {};
-		let groupOrder = [];
 		let apiAvailable = null;
 		let mapScene = null;
 		let dnsScene = null;
@@ -1611,9 +1599,9 @@ return view.extend({
 		}
 
 		function buildMapCard() {
-			const rows = ruleMapRows(data ? data.rules : [], groups, !!apiAvailable);
+			const rows = sortRuleRows(ruleMapRows(data ? data.rules : [], groups, !!apiAvailable));
 			const direct = rows.filter((row) => row.direct);
-			const proxy = sortProxyRowsByGroup(rows.filter((row) => !row.direct), groupOrder);
+			const proxy = rows.filter((row) => !row.direct);
 			const card = E('section', {
 				'class': 'hp-map-card',
 				'aria-labelledby': 'hp-map-rule-title'
@@ -1694,8 +1682,6 @@ return view.extend({
 					return;
 				}
 				data = res;
-				if (Array.isArray(res.group_order))
-					groupOrder = res.group_order;
 				if (res.groups_included) {
 					groups = res.groups || {};
 					nodes = res.nodes || {};
@@ -1708,7 +1694,6 @@ return view.extend({
 					dns: res.dns || null,
 					groups,
 					nodes,
-					groupOrder,
 					api: apiAvailable
 				});
 				if (sig !== signature) {

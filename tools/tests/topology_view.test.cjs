@@ -29,7 +29,7 @@ if (start < 0 || end <= start) {
 
 const code = src.slice(start, end) + `
 return {
-	arrayOf, sortProxyRowsByGroup, clock, resolveChain, groupTypeLabel, leafDisplay,
+	arrayOf, sortRuleRows, clock, resolveChain, groupTypeLabel, leafDisplay,
 	dnsResolverName, dnsResolverMeta, ruleMapRows, proxyGroupKey, makeDnsExit, dnsMapRows
 };`;
 
@@ -194,25 +194,27 @@ ok(directBand.includes('hp-map-direct-target is-static')
 	&& src.includes("closest('[data-paths]:not(.is-static)')"),
 	'the shared direct exit stays highlighted but is not a select-all control');
 
-const groupChains = [
-	{ id: 'a', chain: [ 'Tiktok', '全球自动' ] },
-	{ id: 'b', chain: [ '默认代理', '全球自动' ] },
-	{ id: 'c', chain: [ 'main-out', '电报消息', '全球自动' ] },
-	{ id: 'd', chain: [ '未知组' ] },
-	{ id: 'e', chain: [ '默认代理', '全球自动' ] },
-	{ id: 'f', chain: [ 'Github' ] }
+const anchoredRules = [
+	{ index: 1, label: '普通规则', action: 'route', outbound: 'H', conditions: [ 'domain_suffix(x)' ] },
+	{ index: 2, label: 'Clash 全局模式', action: 'route', outbound: 'H',
+		conditions: [ 'clash_mode(global)' ], clash_global: true },
+	{ index: 3, label: '兜底规则', action: 'route', outbound: 'H',
+		conditions: [ '未命中以上规则' ], final: true }
 ];
-const sortedChains = helpers.sortProxyRowsByGroup(groupChains, [
-	'默认代理', '全球手动', '电报消息', 'Github', 'Tiktok'
-]);
-eq(sortedChains.map((row) => row.id).join(','), 'b,e,c,f,a,d',
-	'proxy rows follow client policy-group order, with shared and unknown groups kept stable');
-eq(helpers.sortProxyRowsByGroup(groupChains, []).map((row) => row.id).join(','), 'a,b,c,d,e,f',
-	'an empty policy-group order leaves the original rule order untouched');
-ok(src.includes('sortProxyRowsByGroup(rows.filter((row) => !row.direct), groupOrder)')
-	&& src.includes('groupOrder = res.group_order')
-	&& src.includes('groupOrder,'),
-	'proxy rows are sorted with the RPC group order and a group-order change triggers a rerender');
+const anchoredRows = helpers.ruleMapRows(anchoredRules, groups, true);
+eq(anchoredRows.map((row) => row.label).join(','), '普通规则,Clash 全局模式,兜底规则',
+	'ruleMapRows keeps the generated rule order');
+eq(anchoredRows[1].clashGlobal, true, 'the Clash global rule is marked');
+eq(anchoredRows[2].final, true, 'the fallback rule is marked final');
+eq(helpers.sortRuleRows(anchoredRows).map((row) => row.label).join(','),
+	'Clash 全局模式,普通规则,兜底规则',
+	'Clash global stays first and the fallback stays last');
+eq(helpers.sortRuleRows([ { id: 'a' }, { id: 'b' }, { id: 'c' } ]).map((row) => row.id).join(','),
+	'a,b,c', 'rows without anchors keep the original order');
+ok(src.includes('sortRuleRows(ruleMapRows(data ? data.rules : [], groups, !!apiAvailable))')
+	&& src.includes('clashGlobal: !!rule.clash_global')
+	&& src.includes('final: !!rule.final'),
+	'the map sorts routing rules with the clash-global and final anchors');
 
 ok(/^\d{2}:\d{2}:\d{2}$/.test(helpers.clock(0)), 'clock formats a Unix timestamp as HH:MM:SS');
 ok(Array.isArray(helpers.arrayOf(null)) && helpers.arrayOf('x').length === 1,

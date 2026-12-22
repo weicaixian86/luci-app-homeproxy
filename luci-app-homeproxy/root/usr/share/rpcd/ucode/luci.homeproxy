@@ -1138,20 +1138,6 @@ const methods = {
 			const final_out = (type(cfg) === 'object' && type(cfg.route) === 'object')
 				? (cfg.route.final ?? null) : null;
 
-			let group_order = [];
-			const group_types = [ 'selector', 'urltest', 'fallback', 'loadbalance', 'relay' ];
-			if (type(cfg) === 'object' && type(cfg.outbounds) === 'array') {
-				for (let o in cfg.outbounds) {
-					if (type(o) !== 'object' || !o.tag || !o.type)
-						continue;
-					if (index(group_types, o.type) < 0)
-						continue;
-					if (o.tag === 'main-out' || o.tag === 'main-udp-out')
-						continue;
-					push(group_order, o.tag);
-				}
-			}
-
 			/* 生成器把 UCI routing_rule 逐条追加在 route.rules 末尾，所以按
 			   尾对齐即可把用户看的规则名放回实际生效顺序里。 */
 			let uci_labels = [];
@@ -1175,7 +1161,8 @@ const methods = {
 					outbound: (r.action === 'route') ? (r.outbound || '') : '',
 					condition: topo_rule_condition(r),
 					conditions: topo_condition_parts(r),
-					builtin: !from_uci
+					builtin: !from_uci,
+					clash_global: (r.clash_mode === 'global')
 				});
 			}
 			if (final_out != null && final_out !== '')
@@ -1394,7 +1381,6 @@ const methods = {
 				routing_mode: routing_mode,
 				rules: rules,
 				final_outbound: final_out,
-				group_order: group_order,
 				nodes: nodes,
 				groups: groups,
 				groups_included: groups_included,

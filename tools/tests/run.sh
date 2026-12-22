@@ -6656,13 +6656,14 @@ else
 	bad "topology_status is missing the generated-rule/Clash-API data path"
 fi
 
-if grep -q 'group_order: group_order' "$TOPO_RPC" \
-   && grep -q 'function sortProxyRowsByGroup' "$TOPOJS" \
-   && grep -q 'sortProxyRowsByGroup(rows.filter((row) => !row.direct), groupOrder)' "$TOPOJS" \
-   && grep -q 'groupOrder = res.group_order' "$TOPOJS"; then
-	ok "topology proxy groups follow the client policy-group order from the RPC"
+if grep -q "clash_global: (r.clash_mode === 'global')" "$TOPO_RPC" \
+   && grep -q 'function sortRuleRows' "$TOPOJS" \
+   && grep -q 'sortRuleRows(ruleMapRows(data ? data.rules : \[\], groups, !!apiAvailable))' "$TOPOJS" \
+   && grep -q 'clashGlobal: !!rule.clash_global' "$TOPOJS" \
+   && grep -q 'final: !!rule.final' "$TOPOJS"; then
+	ok "topology routing rules keep the client order with Clash global first and the fallback last"
 else
-	bad "topology proxy groups are not ordered by the client policy-group order"
+	bad "topology routing rules do not pin Clash global first and the fallback last"
 fi
 
 if grep -q 'function ruleMapRows' "$TOPOJS" \
