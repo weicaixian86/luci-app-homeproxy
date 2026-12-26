@@ -3676,6 +3676,26 @@ else
 	bad "parse_yaml_value references a later-defined helper: inline-map YAML aborts the update"
 fi
 
+# 同一个坑（2026-12-25 现场）：独立 APK 不带 homeproxy-native，格式识别和节点解析
+# 会分别回退到 detect_format_legacy_ucode / parse_nodes_legacy_ucode。这两个函数
+# 如果排在各自包装函数之后，ucode 在调用时直接抛 access to undeclared variable，
+# 整轮订阅更新失败（错误日志就是 Reference error: access to undeclared variable
+# detect_format_legacy_ucode）。legacy 实现必须在包装函数之前定义。
+for pair in \
+	detect_format_legacy_ucode:detect_subscription_format \
+	parse_nodes_legacy_ucode:parse_subscription_nodes
+do
+	legacy=${pair%%:*}
+	wrapper=${pair##*:}
+	legacy_line=$(grep -n "^function $legacy(" "$UPD" | head -1 | cut -d: -f1)
+	wrapper_line=$(grep -n "^function $wrapper(" "$UPD" | head -1 | cut -d: -f1)
+	if [ -n "$legacy_line" ] && [ -n "$wrapper_line" ] && [ "$legacy_line" -lt "$wrapper_line" ]; then
+		ok "$legacy is defined before $wrapper (native fallback survives a missing helper)"
+	else
+		bad "$legacy is defined after $wrapper: subscription update dies with access to undeclared variable when homeproxy-native is missing"
+	fi
+done
+
 if grep -q "type: 'remote'" "$GC" \
    && grep -q 'url: provider_mirror_url(group_hash)' "$GC" \
    && ! grep -q 'url: mirror_ready ? provider_mirror_url(group_hash) : url' "$GC" \

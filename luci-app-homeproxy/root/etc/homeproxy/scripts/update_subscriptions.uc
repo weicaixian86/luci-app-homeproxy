@@ -2110,13 +2110,15 @@ function fetch_with_ua(url, ua) {
 	return direct;
 }
 
-/* ── 前向声明（ucode 在编译期解析标识符，后定义的 function 对先定义的不可见）──
+/* ── 函数定义顺序（ucode 在编译期解析标识符，后定义的 function 对先定义的不可见）──
  *
- * 踩过的坑：fetch_subscription_with_ua_probe() 定义在文件较前位置，它要调用
- * 后面的 detect_subscription_format()。ucode 不会做函数提升，运行到那行直接抛
+ * 踩过的坑：fetch_subscription_with_ua_probe() 曾定义在 detect_subscription_format()
+ * 之前，运行到调用行直接抛
  *   Reference error: access to undeclared variable detect_subscription_format
- * 整个订阅更新脚本中断（2026-12-06 现场，日志里只剩一行报错、一条订阅都没更新）。
- * 这里先声明成变量，函数实体在下面赋值，前面的代码就能安全引用。 */
+ * 整轮订阅更新中断（2026-12-06）。
+ * 回退实现 detect_format_legacy_ucode / parse_nodes_legacy_ucode 也曾被放到各自
+ * 包装函数之后，缺少 homeproxy-native 时回退路径必炸（2026-12-25）。
+ * 规则：被调用者必须排在调用者之前；不要再把这两个 legacy 实现挪到后面。 */
 
 /* ── 订阅 UA 顺序探测 + 记忆（2026-12-06 用户定稿，2026-12-06 二次定稿）──────
  *
@@ -2358,17 +2360,6 @@ function native_body_call(command, body, result_type) {
 	return result;
 }
 
-function detect_subscription_format(body) {
-	if (type(body) === 'string') {
-		const result = native_body_call('detect-format', body, 'object');
-		if (result && type(result.format) === 'string'
-		    && ('ok' in result) && ('nodes' in result))
-			return result;
-		log('订阅格式识别助手不可用，回退 ucode 识别。');
-	}
-	return detect_format_legacy_ucode(body);
-}
-
 function detect_format_legacy_ucode(body) {
 	const empty = { format: 'empty', ok: false, nodes: 0 };
 
@@ -2554,6 +2545,17 @@ function detect_format_legacy_ucode(body) {
 	return { format: 'unknown', ok: false, nodes: 0 };
 }
 
+function detect_subscription_format(body) {
+	if (type(body) === 'string') {
+		const result = native_body_call('detect-format', body, 'object');
+		if (result && type(result.format) === 'string'
+		    && ('ok' in result) && ('nodes' in result))
+			return result;
+		log('订阅格式识别助手不可用，回退 ucode 识别。');
+	}
+	return detect_format_legacy_ucode(body);
+}
+
 
 
 /* 按候选顺序逐个 UA 试，第一个「拿到正文且能解析出节点」的成功即停。
@@ -2647,26 +2649,6 @@ function auto_flag_enabled() {
 	return true;
 }
 
-/*
- * 把一份正文解析成节点数组（JSON / YAML / base64 / 纯 URI 都在里面分派）。
- *
- * ⚠️ 探测比较**必须**走这个函数，不能用「数 `"type"` 出现几次」那种粗活。
- * WS 这家机场的 sing-box 格式是个空壳：outbounds 里只有 selector / urltest /
- * direct，**一个节点都没有**，但字面上有 9 个 `"type"`；而它的默认格式
- * （base64）有 4 个真节点。粗数会得出 9 > 4 的假阳，把 4 个节点换成 0 个
- * —— 2026-10-28 真机上就这么翻过一次车。
- */
-function parse_subscription_nodes(body) {
-	/* 非节点 outbound 的 is_real_outbound_type 过滤已在 Rust parse-subscription 完成。 */
-	if (type(body) === 'string') {
-		const result = native_body_call('parse-subscription', body, 'array');
-		if (result)
-			return result;
-		log('订阅节点解析助手不可用，回退 ucode 解析。');
-	}
-	return parse_nodes_legacy_ucode(body);
-}
-
 function parse_nodes_legacy_ucode(body) {
 	let nodes;
 
@@ -2709,6 +2691,26 @@ function parse_nodes_legacy_ucode(body) {
 	}
 
 	return nodes ?? [];
+}
+
+/*
+ * 把一份正文解析成节点数组（JSON / YAML / base64 / 纯 URI 都在里面分派）。
+ *
+ * ⚠️ 探测比较**必须**走这个函数，不能用「数 `"type"` 出现几次」那种粗活。
+ * WS 这家机场的 sing-box 格式是个空壳：outbounds 里只有 selector / urltest /
+ * direct，**一个节点都没有**，但字面上有 9 个 `"type"`；而它的默认格式
+ * （base64）有 4 个真节点。粗数会得出 9 > 4 的假阳，把 4 个节点换成 0 个
+ * —— 2026-10-28 真机上就这么翻过一次车。
+ */
+function parse_subscription_nodes(body) {
+	/* 非节点 outbound 的 is_real_outbound_type 过滤已在 Rust parse-subscription 完成。 */
+	if (type(body) === 'string') {
+		const result = native_body_call('parse-subscription', body, 'array');
+		if (result)
+			return result;
+		log('订阅节点解析助手不可用，回退 ucode 解析。');
+	}
+	return parse_nodes_legacy_ucode(body);
 }
 
 /*
