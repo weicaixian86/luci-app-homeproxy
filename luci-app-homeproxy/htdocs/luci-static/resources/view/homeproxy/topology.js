@@ -442,15 +442,15 @@ html[class*="dark"] .hp-topo-page,
 }
 .hp-map-mono {
 	display: block;
-	overflow: hidden;
+	overflow: visible;
 	color: var(--tp-ink-soft);
 	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	font-size: 11.5px;
 	font-weight: 500;
 	line-height: 1.35;
 	letter-spacing: -0.01em;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
+	white-space: normal;
 }
 .hp-map-source:focus-visible,
 .hp-map-mid:focus-visible,
