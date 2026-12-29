@@ -52,6 +52,13 @@ function member_speed_score(st, group) {
 
 const HP_DIR = '/etc/homeproxy';
 const RUN_DIR = '/var/run/homeproxy';
+/* RP 临时核心由 rpcd 拉起，主核心进程之外，eBPF local 会把它到节点服务器的
+   连接再次劫持进主代理，表现为临时 Clash API delay 超时。复刻订阅直连抓取
+   的例外身份：`generate_client.uc` 把 SUBSCRIPTION_FETCH_UID（65534）写进
+   `ebpf.local.exclude_uid`，`firewall_post.ut` 给 skgid 9911 的包在 DNS hijack
+   前 `return`。两处取值必须与 homeproxy.uc 的 SUBSCRIPTION_FETCH_UID/GID 一致。 */
+const RP_PROBE_UID = 65534;
+const RP_PROBE_GID = 9911;
 /* 生成器的 RULESET_DIR（generate_client.uc:52），内置规则集与用户规则集
    都落在同一个目录里，路径必须逐字一致。 */
 const RULESET_DIR = HP_DIR + '/ruleset';
@@ -2614,12 +2621,21 @@ const methods = {
 				else
 					push(config.outbounds, rendered_outbound);
 
-				if (system(`/bin/mkdir -p ${shellquote(session_dir)}`) !== 0)
+				if (system(sprintf('/bin/mkdir -p %s && /bin/chmod 0711 %s',
+						shellquote(session_dir), shellquote(runtime_root))) !== 0)
 					return { error: 'failed to prepare temporary runtime directory' };
 
 				if (!writefile(config_path, sprintf('%.J\n', removeBlankAttrs(config)))) {
 					system(`/bin/rm -rf ${shellquote(session_dir)}`);
 					return { error: 'failed to write temporary sing-box config' };
+				}
+
+				/* 临时核心降权到 RP_PROBE_UID/GID 运行（见文件头常量）。它要写
+				   log/cache，目录交给该身份；配置文件含节点凭据，目录只留 0700。 */
+				if (system(sprintf('/bin/chown -R %d:%d %s && /bin/chmod 0700 %s',
+						RP_PROBE_UID, RP_PROBE_GID, shellquote(session_dir), shellquote(session_dir))) !== 0) {
+					system(`/bin/rm -rf ${shellquote(session_dir)}`);
+					return { error: 'failed to prepare temporary runtime permissions' };
 				}
 
 				return {
@@ -2638,11 +2654,49 @@ const methods = {
 				if (!runtime_meta)
 					return false;
 
-				const launch_cmd = sprintf(
-					'/usr/bin/sing-box run --config %s >/dev/null 2>&1 & pid=$!; [ -n "$pid" ] && printf "%%s\\n" "$pid" > %s',
-					shellquote(runtime_meta.config_path),
-					shellquote(runtime_meta.pid_path)
-				);
+				let launcher = null;
+				for (let p in [ '/sbin/start-stop-daemon', '/usr/sbin/start-stop-daemon', '/bin/start-stop-daemon' ])
+					if (!launcher && access(p))
+						launcher = p;
+
+				let launch_cmd;
+				if (launcher) {
+					/* 降权必须发生在 exec sing-box 之前：eBPF local 的 exclude_uid
+					   和 nft 的 skgid 豁免都按进程身份匹配。 */
+					launch_cmd = sprintf(
+						'%s -S -b -m -p %s -c %d:%d -x /usr/bin/sing-box -- run --config %s >/dev/null 2>&1',
+						shellquote(launcher),
+						shellquote(runtime_meta.pid_path),
+						RP_PROBE_UID,
+						RP_PROBE_GID,
+						shellquote(runtime_meta.config_path)
+					);
+				} else {
+					let su = null;
+					for (let p in [ '/bin/su', '/usr/bin/su', '/sbin/su' ])
+						if (!su && access(p))
+							su = p;
+
+					if (su) {
+						const su_cmd = sprintf(
+							'HOME=/tmp %s nobody -s /bin/sh -c %s',
+							shellquote(su),
+							shellquote(sprintf('exec /usr/bin/sing-box run --config %s >/dev/null 2>&1',
+								shellquote(runtime_meta.config_path)))
+						);
+						launch_cmd = sprintf(
+							'%s & pid=$!; [ -n "$pid" ] && printf "%%s\\n" "$pid" > %s',
+							su_cmd,
+							shellquote(runtime_meta.pid_path)
+						);
+					} else {
+						launch_cmd = sprintf(
+							'/usr/bin/sing-box run --config %s >/dev/null 2>&1 & pid=$!; [ -n "$pid" ] && printf "%%s\\n" "$pid" > %s',
+							shellquote(runtime_meta.config_path),
+							shellquote(runtime_meta.pid_path)
+						);
+					}
+				}
 
 				if (system(`/bin/sh -c ${shellquote(launch_cmd)}`) !== 0)
 					return false;

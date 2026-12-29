@@ -1690,6 +1690,27 @@ else
 	sed 's/^/       /' "$WORK/nodelatency.out" | tail -25
 fi
 
+# RP 临时核心是在主核心进程之外拉起的另一个 sing-box。eBPF local 按进程身份
+# 判断是否劫持，不降权就会把「到节点服务器」的连接再次送进主代理，临时 Clash
+# API 的 delay 只见 5 秒超时；现场已用 UID 65534 的同一份最小配置验证成功。
+# 身份必须与订阅直连抓取一致：eBPF `exclude_uid` 的 65534 + nft DNS 豁免的
+# skgid 9911。目录也要交给该身份，否则临时核心无法写 log/cache。
+section "RP latency probe identity (eBPF/nft bypass)"
+RPCD_RP="$PKG/root/usr/share/rpcd/ucode/luci.homeproxy"
+if grep -q 'const RP_PROBE_UID = 65534' "$RPCD_RP" \
+   && grep -q 'const RP_PROBE_GID = 9911' "$RPCD_RP" \
+   && grep -q 'chmod 0711' "$RPCD_RP" \
+   && grep -q 'chown -R %d:%d' "$RPCD_RP" \
+   && grep -q -- '-S -b -m -p' "$RPCD_RP" \
+   && grep -q -- '-c %d:%d' "$RPCD_RP" \
+   && grep -q 'su_cmd' "$RPCD_RP" \
+   && grep -q 'SUBSCRIPTION_FETCH_UID = 65534' "$HP_UC" \
+   && grep -q 'SUBSCRIPTION_FETCH_GID = 9911' "$HP_UC"; then
+	ok "RP probe drops to UID 65534 / GID 9911 before exec (matches eBPF exclude_uid and nft skgid)"
+else
+	bad "RP probe no longer drops privileges to the eBPF/nft exclusion identity"
+fi
+
 # Import share-links modal: 空文本域时「导入」按钮禁用（纯空白也算空），
 # 直接触发也不能静默关掉弹窗，要给出警告提示。
 section "Link import button (disabled when empty)"
