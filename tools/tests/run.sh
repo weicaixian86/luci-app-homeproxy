@@ -3772,14 +3772,15 @@ else
 	bad "a missing provider mirror either hides kept nodes or falls back to the unfiltered original subscription"
 fi
 
-# 三重护栏：cache_file 关 / 机场无节点 —— 任一情况都不下发。
+# 护栏：cache_file 关只跳过 remote 订阅 provider（自建节点是 inline，不读
+# initial_path，照常下发）；机场无节点仍不下发 remote provider。
 # （「镜像文件不存在」不再单独构成跳过条件：镜像缺失但旧种子可用时会兜底下发，
 #   见上一条；镜像与种子都无节点时下面的 content_has_nodes 校验会拦住。）
 if grep -q "if (cache_file_enabled === '0')" "$GC" \
    && grep -q 'if (!has_nodes)' "$GC"; then
-	ok "providers are skipped when cache_file is off or the airport has no nodes"
+	ok "cache_file off skips only remote providers; inline self-built stays"
 else
-	bad "a provider can still be emitted in a state the kernel rejects fatally"
+	bad "a remote provider can still be emitted in a state the kernel rejects fatally"
 fi
 
 # 0.4.40（238 现场根因）：只有「uci 有节点 + 镜像文件存在」还不够——

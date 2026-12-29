@@ -228,6 +228,10 @@ check('native providers collect the same self-built node set',
 	providerBlock.includes('const self_built_nodes = collect_group_nodes([ self_built_group ], null, null, null, null, null)'), true);
 check('self-built nodes become an inline provider named 自建节点',
 	providerBlock.includes("type: 'inline'") && providerBlock.includes("unique_provider_name('自建节点', used_names)"), true);
+check('cache_file off still keeps the inline self-built provider',
+	/if \(cache_file_enabled === '0'\)\s*\n\s*break;/.test(providerBlock)
+	&& providerBlock.slice(0, providerBlock.indexOf('let providers =')).indexOf("if (cache_file_enabled === '0')") < 0
+	&& providerBlock.indexOf('const self_built_nodes =') > providerBlock.indexOf("if (cache_file_enabled === '0')"), true);
 
 /* ── raw is plain TCP, not a sing-box transport ───────────────────────── */
 check('generate_client.uc never emits raw/tcp as a transport type',

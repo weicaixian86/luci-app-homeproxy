@@ -1352,15 +1352,14 @@ function provider_mirror_from_seed(group_hash) {
      `subscriptionInfo`（已用/总量/到期）。
    · provider 的节点会**同时**出现在 `/proxies` 里（名字形如 `机场名/节点名`），
      这是原生设计的固有行为。
-   · 以下三种情况一律**不下发** provider（都会让内核起不来）：
+   · 以下情况不下发 **remote** 订阅 provider（都会让内核起不来）：
      1) `cache_file` 关闭 —— 内核报 `provider initial_path requires cache_file`；
      2) 该机场一个节点都没有 —— 内核报 `no servers found`；
      3) 种子文件还不存在（全新安装尚未成功更新过订阅）—— 会退化成启动时
-        同步拉取，机场不可达即 FATAL。等第一次订阅更新写入种子后自然出现。 */
+        同步拉取，机场不可达即 FATAL。等第一次订阅更新写入种子后自然出现。
+     自建节点是 inline provider，不读 initial_path，也不依赖 cache_file，
+     因此 cache_file 关闭时仍照常下发（见函数末尾）。 */
 function build_native_providers(config) {
-	if (cache_file_enabled === '0')
-		return [];
-
 	let providers = [],
 	    used_names = {},
 	    subscription_names = normalize_list(uci.get(uciconfig, 'subscription', 'subscription_name')),
@@ -1368,6 +1367,8 @@ function build_native_providers(config) {
 	    sub_index = 0;
 
 	for (let suburl in normalize_list(uci.get(uciconfig, 'subscription', 'subscription_url'))) {
+		if (cache_file_enabled === '0')
+			break;
 		const subscription_name = subscription_names[sub_index];
 		sub_index++;
 
@@ -1602,9 +1603,8 @@ clash_api = {
 	   would reject it as an unknown field. */
 	/* 不再下发 `proxy_providers`：它是旧 002 补丁的自定义字段，reF1nd 1.14.4 内核
 	   不认识（`unknown field "proxy_providers"` → 服务拒绝启动）。1.14.4 原生
-	   providers 是顶层字段且会自行拉订阅生成 outbound，与本插件模型重复，故不用。
-	   影响：面板的「代理供应商」页不再有数据（需要旧补丁内核才有该页），
-	   代理/分流/节点测速等功能不受影响。 */
+	   providers 是顶层字段，由下面的 build_native_providers() 生成，面板「代理
+	   供应商」页由此恢复数据。 */
 };
 /* Config helper end */
 
@@ -2589,8 +2589,8 @@ config.experimental = {
 /* Experimental end */
 
 /* Native providers（reF1nd 1.14.4 顶层字段）——面板「代理供应商」页的数据源。
-   方案 C：local provider 从插件过滤后的纯净订阅文件读取，Clash API 全部功能
-   保留（供应商页/节点列表/健康检查），垃圾节点在过滤阶段已被剔除。 */
+   订阅机场走 remote provider（指向本机回环过滤镜像）；自建节点走 inline
+   provider（无需 cache_file 与种子文件），两类卡片都在这里注入。 */
 const native_providers = build_native_providers(config);
 if (length(native_providers) > 0)
 	config.providers = native_providers;
