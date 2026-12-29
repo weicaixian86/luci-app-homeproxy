@@ -228,12 +228,71 @@ const providerBlock = sliceBlock(gen,
 	'generate_client.uc');
 check('native providers collect the same self-built node set',
 	providerBlock.includes('const self_built_nodes = collect_group_nodes([ self_built_group ], null, null, null, null, null)'), true);
-check('self-built nodes become an inline provider named 自建节点',
-	providerBlock.includes("type: 'inline'") && providerBlock.includes("unique_provider_name('自建节点', used_names)"), true);
+check('self-built nodes become an inline provider named [自建]',
+	providerBlock.includes("type: 'inline'") && providerBlock.includes("unique_provider_name(sprintf('[%s]', self_built_airport), used_names)"), true);
+check('subscription providers also carry the [airport] prefix',
+	providerBlock.includes("unique_provider_name(sprintf('[%s]', subscription_provider_name(subscription_name)), used_names)"), true);
+check('the self-built airport label is 自建',
+	gen.includes("const self_built_airport = '自建';"), true);
+check('self-built provider members drop the airport prefix',
+	providerBlock.includes('self_built_provider.outbounds = map(self_built_outbounds, self_built_provider_member)')
+	&& providerBlock.includes('self_built_provider.endpoints = map(self_built_endpoints, self_built_provider_member)'), true);
+
+const providerMemberBlock = sliceBlock(gen,
+	'function self_built_provider_member(item) {',
+	'generate_client.uc');
+const providerMember = new Function(
+	'self_built_airport', 'substr', 'length',
+	providerMemberBlock + '\nreturn self_built_provider_member;'
+)('自建', (s, start, len) => String(s).substr(start, len), (s) => String(s).length);
+const selfBuiltOutbound = { tag: '[自建] end-gfw-sg3-VLESS', type: 'vless' };
+const selfBuiltProviderMember = providerMember(selfBuiltOutbound);
+check('provider member tags strip one airport prefix',
+	selfBuiltProviderMember.tag, 'end-gfw-sg3-VLESS');
+check('provider member copies leave the top-level tag prefixed',
+	selfBuiltOutbound.tag, '[自建] end-gfw-sg3-VLESS');
+check('provider member tags without the prefix stay unchanged',
+	providerMember({ tag: 'plain-out' }).tag, 'plain-out');
 check('cache_file off still keeps the inline self-built provider',
 	/if \(cache_file_enabled === '0'\)\s*\n\s*break;/.test(providerBlock)
 	&& providerBlock.slice(0, providerBlock.indexOf('let providers =')).indexOf("if (cache_file_enabled === '0')") < 0
 	&& providerBlock.indexOf('const self_built_nodes =') > providerBlock.indexOf("if (cache_file_enabled === '0')"), true);
+
+const registerBlock = sliceBlock(gen,
+	'function register_outbound_tag(section_id, display_name) {',
+	'generate_client.uc');
+const sectionTypes = { n_self: 'node', n_sub: 'node', n_orphan: 'node', g_policy: 'routing_node' };
+const groupHashes = { n_sub: 'hash-nb', n_orphan: 'hash-missing' };
+const registerOutboundTag = new Function(
+	'uci', 'uciconfig', 'ucinode', 'normalize_outbound_tag', 'isEmpty',
+	'outbound_tag_map', 'outbound_tag_used', 'reserved_outbound_tags',
+	'subscription_group_names', 'system', 'sprintf', 'shellQuote',
+	'self_built_airport',
+	registerBlock + '\nreturn register_outbound_tag;'
+)(
+	{
+		get_all: function(conf, sid) {
+			if (!sectionTypes[sid])
+				return null;
+
+			return { '.type': sectionTypes[sid], grouphash: groupHashes[sid] || null };
+		}
+	},
+	'homeproxy', 'node', (v) => String(v || '').trim(),
+	(v) => v == null || v === '',
+	{}, {}, {},
+	{ 'hash-nb': 'NB' },
+	() => {}, (fmt) => fmt, (v) => v,
+	'自建'
+);
+check('self-built nodes carry the [自建] airport prefix',
+	registerOutboundTag('n_self', 'end-gfw-sg3-VLESS'), '[自建] end-gfw-sg3-VLESS');
+check('subscription nodes keep their own airport prefix',
+	registerOutboundTag('n_sub', '香港A01'), '[NB] 香港A01');
+check('nodes with a subscription grouphash are not treated as self-built',
+	registerOutboundTag('n_orphan', '香港A02'), '香港A02');
+check('routing groups are not airport-prefixed',
+	registerOutboundTag('g_policy', 'Policy'), 'Policy');
 
 /* ── raw is plain TCP, not a sing-box transport ───────────────────────── */
 check('generate_client.uc never emits raw/tcp as a transport type',

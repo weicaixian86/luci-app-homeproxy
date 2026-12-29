@@ -572,6 +572,7 @@ function filter_group_nodes(nodes, mode, keywords) {
 /* 策略组里「自建节点」伪机场的哨兵值：选中它等于整包纳入所有无 grouphash 的
    节点。与前端 client.js 的 SELF_BUILT_GROUP 必须保持一致。 */
 const self_built_group = 'self-built';
+const self_built_airport = '自建';
 
 function collect_group_nodes(groups, subscription_nodes, nodes, legacy_nodes, filter_mode, filter_keywords) {
 	let result = [];
@@ -745,11 +746,15 @@ function register_outbound_tag(section_id, display_name) {
 		   airport stays visible in Clash dashboards, which can only show
 		   the tag. The LuCI web UI keeps its own "[<airport>] " prefix on
 		   top of the raw label, so users see it exactly once in both UIs. */
-		const group_hash = uci.get(uciconfig, section_id, 'grouphash'),
-		      airport = isEmpty(group_hash) ? null : subscription_group_names[group_hash];
+		const section = uci.get_all(uciconfig, section_id) || {},
+		      group_hash = section.grouphash,
+		      airport = isEmpty(group_hash) ? null : subscription_group_names[group_hash],
+		      self_built_node = section['.type'] === ucinode && isEmpty(group_hash);
 
 		if (!isEmpty(airport))
 			base_tag = `[${airport}] ${base_tag}`;
+		else if (self_built_node)
+			base_tag = `[${self_built_airport}] ${base_tag}`;
 	}
 
 	tag = base_tag;
@@ -1343,6 +1348,18 @@ function provider_mirror_from_seed(group_hash) {
 	return true;
 }
 
+function self_built_provider_member(item) {
+	const prefix = `[${self_built_airport}] `;
+	let member = {};
+	for (let key in item)
+		member[key] = item[key];
+
+	if (member.tag && substr(member.tag, 0, length(prefix)) === prefix)
+		member.tag = substr(member.tag, length(prefix));
+
+	return member;
+}
+
 /* 原生 `providers`（reF1nd 1.14.4 的顶层字段）——恢复面板「代理供应商」页。
    与已归档的 002 补丁（`clash_api.proxy_providers`，tags-only）不同，
    原生 provider 的 outbounds 由内核自己解析订阅正文生成，因此：
@@ -1350,7 +1367,7 @@ function provider_mirror_from_seed(group_hash) {
    · `initial_path` 指向插件写好的种子 → 启动不联网、不会因机场挂掉而
      拖垮整个服务；内核随后按 `update_interval` 后台更新并自行填充
      `subscriptionInfo`（已用/总量/到期）。
-   · provider 的节点会**同时**出现在 `/proxies` 里（名字形如 `机场名/节点名`），
+   · provider 的节点会**同时**出现在 `/proxies` 里（名字形如 `[机场名]/节点名`），
      这是原生设计的固有行为。
    · 以下情况不下发 **remote** 订阅 provider（都会让内核起不来）：
      1) `cache_file` 关闭 —— 内核报 `provider initial_path requires cache_file`；
@@ -1428,7 +1445,7 @@ function build_native_providers(config) {
 			   内核拿到的是过滤后节点 + 完整流量信息，垃圾节点从源头进不来。
 			   镜像缺失时由旧种子补齐，任何情况下都不回退原始订阅。 */
 			type: 'remote',
-			tag: unique_provider_name(subscription_provider_name(subscription_name), used_names),
+			tag: unique_provider_name(sprintf('[%s]', subscription_provider_name(subscription_name)), used_names),
 			url: provider_mirror_url(group_hash),
 			initial_path: provider_seed_path(group_hash),
 			/* provider 更新时要自己解析机场域名；sing-box 1.14 不让 provider
@@ -1466,12 +1483,12 @@ function build_native_providers(config) {
 	if (length(self_built_outbounds) > 0 || length(self_built_endpoints) > 0) {
 		const self_built_provider = {
 			type: 'inline',
-			tag: unique_provider_name('自建节点', used_names)
+			tag: unique_provider_name(sprintf('[%s]', self_built_airport), used_names)
 		};
 		if (length(self_built_outbounds) > 0)
-			self_built_provider.outbounds = self_built_outbounds;
+			self_built_provider.outbounds = map(self_built_outbounds, self_built_provider_member);
 		if (length(self_built_endpoints) > 0)
-			self_built_provider.endpoints = self_built_endpoints;
+			self_built_provider.endpoints = map(self_built_endpoints, self_built_provider_member);
 		push(providers, self_built_provider);
 	}
 
