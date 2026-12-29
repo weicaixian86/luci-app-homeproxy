@@ -220,6 +220,15 @@ check('the sentinel branch collects nodes without a grouphash',
 check('real airports still match by exact grouphash',
 	collectGroupBlock.includes('if (cfg.grouphash === group && !~index(result, cfg[\'.name\']))'), true);
 
+/* ── the pseudo-airport is also exposed as a native proxy provider ────── */
+const providerBlock = sliceBlock(gen,
+	'function build_native_providers(config) {',
+	'generate_client.uc');
+check('native providers collect the same self-built node set',
+	providerBlock.includes('const self_built_nodes = collect_group_nodes([ self_built_group ], null, null, null, null, null)'), true);
+check('self-built nodes become an inline provider named 自建节点',
+	providerBlock.includes("type: 'inline'") && providerBlock.includes("unique_provider_name('自建节点', used_names)"), true);
+
 /* ── raw is plain TCP, not a sing-box transport ───────────────────────── */
 check('generate_client.uc never emits raw/tcp as a transport type',
 	/transport: \(!isEmpty\(node\.transport\) && node\.transport !== 'tcp' && node\.transport !== 'raw'\) \? \{/.test(gen), true);

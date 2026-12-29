@@ -1357,7 +1357,7 @@ function provider_mirror_from_seed(group_hash) {
      2) 该机场一个节点都没有 —— 内核报 `no servers found`；
      3) 种子文件还不存在（全新安装尚未成功更新过订阅）—— 会退化成启动时
         同步拉取，机场不可达即 FATAL。等第一次订阅更新写入种子后自然出现。 */
-function build_native_providers() {
+function build_native_providers(config) {
 	if (cache_file_enabled === '0')
 		return [];
 
@@ -1444,6 +1444,34 @@ function build_native_providers() {
 				timeout: '6s'
 			}
 		});
+	}
+
+	const self_built_nodes = collect_group_nodes([ self_built_group ], null, null, null, null, null),
+	      self_built_tags = {};
+	for (let node in self_built_nodes)
+		self_built_tags[get_section_outbound_tag(node)] = true;
+
+	let self_built_outbounds = [],
+	    self_built_endpoints = [];
+	for (let outbound in config.outbounds ?? []) {
+		const kind = outbound.type;
+		if (kind !== 'selector' && kind !== 'urltest' && (outbound.tag in self_built_tags))
+			push(self_built_outbounds, outbound);
+	}
+	for (let endpoint in config.endpoints ?? [])
+		if (endpoint.tag in self_built_tags)
+			push(self_built_endpoints, endpoint);
+
+	if (length(self_built_outbounds) > 0 || length(self_built_endpoints) > 0) {
+		const self_built_provider = {
+			type: 'inline',
+			tag: unique_provider_name('自建节点', used_names)
+		};
+		if (length(self_built_outbounds) > 0)
+			self_built_provider.outbounds = self_built_outbounds;
+		if (length(self_built_endpoints) > 0)
+			self_built_provider.endpoints = self_built_endpoints;
+		push(providers, self_built_provider);
 	}
 
 	return providers;
@@ -2563,7 +2591,7 @@ config.experimental = {
 /* Native providers（reF1nd 1.14.4 顶层字段）——面板「代理供应商」页的数据源。
    方案 C：local provider 从插件过滤后的纯净订阅文件读取，Clash API 全部功能
    保留（供应商页/节点列表/健康检查），垃圾节点在过滤阶段已被剔除。 */
-const native_providers = build_native_providers();
+const native_providers = build_native_providers(config);
 if (length(native_providers) > 0)
 	config.providers = native_providers;
 /* Native providers end */
