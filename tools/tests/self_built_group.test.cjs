@@ -220,6 +220,16 @@ check('the sentinel branch collects nodes without a grouphash',
 check('real airports still match by exact grouphash',
 	collectGroupBlock.includes('if (cfg.grouphash === group && !~index(result, cfg[\'.name\']))'), true);
 
+/* ── raw is plain TCP, not a sing-box transport ───────────────────────── */
+check('generate_client.uc never emits raw/tcp as a transport type',
+	/transport: \(!isEmpty\(node\.transport\) && node\.transport !== 'tcp' && node\.transport !== 'raw'\) \? \{/.test(gen), true);
+
+const nodeSource = fs.readFileSync(path.join(VIEW, 'node.js'), 'utf8');
+check('node.js share-link parsers treat raw as plain TCP',
+	(nodeSource.match(/(?:params\.get\('type'\)|uri\.net) !== 'tcp' && (?:params\.get\('type'\)|uri\.net) !== 'raw'/g) || []).length, 3);
+check('update_subscriptions.uc parsers treat raw as plain TCP',
+	(usub.match(/(?:params\.type|uri\.net) !== 'tcp' && (?:params\.type|uri\.net) !== 'raw'/g) || []).length, 3);
+
 /* ── ucode side: subscription cleanup must not delete the sentinel ────── */
 const sentinelKeepAt = usub.indexOf("valid_group_hashes['self-built'] = true;");
 const groupCleanAt = usub.indexOf('const kept = filter(groups, (h) => (h in valid_group_hashes));');

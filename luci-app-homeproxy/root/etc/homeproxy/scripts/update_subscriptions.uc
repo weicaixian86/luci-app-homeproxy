@@ -1346,7 +1346,7 @@ function parse_uri(uri) {
 				address: url.hostname,
 				port: url.port,
 				password: urldecode(url.username),
-				transport: (params.type !== 'tcp') ? params.type : null,
+				transport: (params.type !== 'tcp' && params.type !== 'raw') ? params.type : null,
 				tls: '1',
 				tls_insecure: tls_insecure_param(params),
 				tls_sni: params.sni
@@ -1414,7 +1414,7 @@ function parse_uri(uri) {
 				address: url.hostname,
 				port: url.port,
 				uuid: url.username,
-				transport: (params.type !== 'tcp') ? params.type : null,
+				transport: (params.type !== 'tcp' && params.type !== 'raw') ? params.type : null,
 				tls: (params.security in ['tls', 'xtls', 'reality']) ? '1' : '0',
 				tls_insecure: tls_insecure_param(params),
 				tls_sni: params.sni,
@@ -1508,7 +1508,7 @@ function parse_uri(uri) {
 				/* vmess JSON 里的 UDP 编码（v2rayN 写 packetEncoding）；
 				   没写就用全局默认值，见下面统一兜底那段的注释。 */
 				packet_encoding: normalize_packet_encoding(uri.packetEncoding || uri['packet-encoding']),
-				transport: (uri.net !== 'tcp') ? uri.net : null,
+				transport: (uri.net !== 'tcp' && uri.net !== 'raw') ? uri.net : null,
 				tls: (uri.tls === 'tls') ? '1' : '0',
 				tls_sni: uri.sni || uri.host,
 				tls_alpn: uri.alpn ? split(uri.alpn, ',') : null,
