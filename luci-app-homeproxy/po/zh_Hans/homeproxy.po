@@ -3024,6 +3024,10 @@ msgstr "六"
 msgid "Save"
 msgstr "保存"
 
+#: htdocs/luci-static/resources/view/homeproxy/node.js:1129
+msgid "Save & Apply before testing"
+msgstr "请先保存并应用"
+
 #: htdocs/luci-static/resources/view/homeproxy/client.js:3624
 msgid "Save Proxy Selection"
 msgstr "保存代理选择"

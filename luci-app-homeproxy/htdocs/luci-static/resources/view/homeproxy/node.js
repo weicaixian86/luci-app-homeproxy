@@ -1125,6 +1125,8 @@ function getNodeLatencyErrorText(error_code) {
 		return _('Probe failed');
 	case 'rpc_failed':
 		return _('RPC failed');
+	case 'unsaved_node':
+		return _('Save & Apply before testing');
 	default:
 		return _('Error');
 	}
@@ -1420,6 +1422,19 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 		uci.set(data[0], 'subscription', 'latency_test_mode', normalized_mode);
 		return uci.save().then(() => normalized_mode);
 	}
+	s.isNodeLatencyStateDirty = function(section_id) {
+		let conf = data[0];
+		let state = uci.state || {};
+
+		if (state.creates?.[conf]?.[section_id])
+			return true;
+		if (state.changes?.[conf]?.[section_id])
+			return true;
+
+		let saved_mode = normalizeNodeLatencyTestMode(state.values?.[conf]?.subscription?.latency_test_mode);
+
+		return saved_mode !== this.getNodeLatencyTestMode();
+	}
 	s.setNodeLatencyRowState = function(section_id, state, result, mode) {
 		return node_latency_row_state.set(section_id, state, result, mode);
 	}
@@ -1445,10 +1460,31 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 
 	s.handleNodeLatencyTest = function(section_id) {
 		let mode = this.getNodeLatencyTestMode();
+
+		/* rpcd 的节点测试只认已提交（/etc/config）的配置：rpcd 的 uci 会话
+		   增量只存在进程内存里，ucode 的 cursor() 看不见。导入后未「保存并
+		   应用」的节点会被后端判成 invalid_node（「无效节点」）；改过地址
+		   的节点则会悄悄测到旧地址。点到这类节点直接说明原因，不去打 RPC。 */
+		if (this.isNodeLatencyStateDirty(section_id)) {
+			this.setNodeLatencyRowState(section_id, NODE_LATENCY_ROW_STATES.ERROR, {
+				mode: mode,
+				error: {
+					code: 'unsaved_node',
+					message: 'save and apply the configuration before testing'
+				}
+			}, mode);
+			this.refreshNodeLatencyRow(section_id);
+			return Promise.resolve();
+		}
+
 		this.setNodeLatencyRowState(section_id, NODE_LATENCY_ROW_STATES.TESTING, null, mode);
 		this.refreshNodeLatencyRow(section_id);
 
-		return this.syncNodeLatencyTestMode(mode).then((mode) => L.resolveDefault(callNodeLatencyTest(section_id, mode), null).then((result) => {
+		/* 一次点多个「测试」时在浏览器侧排队：ICMP 探测的 system() 会占住
+		   整个 rpcd 进程（服务端串行），并发请求排到后面的很容易超过
+		   rpc.js 的 20 秒超时，被误报成 invalid_response（「无效响应」）。
+		   批量测试按钮本来就是逐行 await 的，这里让单点与它一致。 */
+		let run_test = () => this.syncNodeLatencyTestMode(mode).then((mode) => L.resolveDefault(callNodeLatencyTest(section_id, mode), null).then((result) => {
 			if (result?.node === section_id)
 				this.setNodeLatencyRowStateFromProbeResult(section_id, result, mode);
 			else
@@ -1470,6 +1506,10 @@ function renderNodeSettings(section, data, features, main_node, routing_mode, no
 		}).then(() => {
 			this.refreshNodeLatencyRow(section_id);
 		});
+
+		let queued = (this.node_latency_test_queue || Promise.resolve()).then(run_test, run_test);
+		this.node_latency_test_queue = queued.catch(() => {});
+		return queued;
 	}
 
 	if (routing_mode !== 'custom') {

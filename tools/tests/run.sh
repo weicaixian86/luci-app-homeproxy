@@ -1677,6 +1677,19 @@ case $? in
 		;;
 esac
 
+# Node latency test: 未保存并应用的节点不打 RPC（显示「请先保存并应用」而不是
+# 误报 invalid_node），以及单点多个「测试」时在浏览器侧串行排队，避免 rpcd
+# 被 system() 独占后后面的请求耗过 20 秒 rpc 超时变成 invalid_response。
+section "Node latency test (staged guard / client queue)"
+"$NODE" "$ROOT/tools/tests/node_latency_state.test.cjs" > "$WORK/nodelatency.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "node_latency_state.test.cjs"
+	sed 's/^/       /' "$WORK/nodelatency.out" | tail -3
+else
+	bad "node_latency_state.test.cjs"
+	sed 's/^/       /' "$WORK/nodelatency.out" | tail -25
+fi
+
 section "Traffic topology helpers (frontend)"
 "$NODE" "$ROOT/tools/tests/topology_view.test.cjs" > "$WORK/topologyview.out" 2>&1
 if [ $? -eq 0 ]; then
