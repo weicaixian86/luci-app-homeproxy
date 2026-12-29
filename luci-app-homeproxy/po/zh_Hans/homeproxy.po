@@ -1812,6 +1812,10 @@ msgstr "无效节点"
 msgid "Please select at least one member: Subscription airports / Subscription nodes / Custom nodes / Policy nodes."
 msgstr "请至少选择一个成员：订阅机场 / 订阅节点 / 自建节点 / 策略组。"
 
+#: htdocs/luci-static/resources/view/homeproxy/node.js:2399
+msgid "Please enter at least one share link."
+msgstr "请至少输入一条分享链接。"
+
 #: htdocs/luci-static/resources/homeproxy.js:1789
 msgid "Invalid panel ZIP file."
 msgstr "面板 ZIP 文件无效。"

@@ -1690,6 +1690,18 @@ else
 	sed 's/^/       /' "$WORK/nodelatency.out" | tail -25
 fi
 
+# Import share-links modal: 空文本域时「导入」按钮禁用（纯空白也算空），
+# 直接触发也不能静默关掉弹窗，要给出警告提示。
+section "Link import button (disabled when empty)"
+"$NODE" "$ROOT/tools/tests/link_import_button.test.cjs" > "$WORK/linkimport.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "link_import_button.test.cjs"
+	sed 's/^/       /' "$WORK/linkimport.out" | tail -3
+else
+	bad "link_import_button.test.cjs"
+	sed 's/^/       /' "$WORK/linkimport.out" | tail -25
+fi
+
 section "Traffic topology helpers (frontend)"
 "$NODE" "$ROOT/tools/tests/topology_view.test.cjs" > "$WORK/topologyview.out" 2>&1
 if [ $? -eq 0 ]; then

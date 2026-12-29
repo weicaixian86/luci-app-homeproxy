@@ -2386,85 +2386,99 @@ return view.extend({
 		/* Thanks to luci-app-shadowsocks-libev */
 		ss.handleLinkImport = function() {
 			let textarea = new ui.Textarea();
+			let link_input = textarea.render();
+			/* ui.Textarea.render() 返回的是外包 div，真正的文本域在里面的
+			   textarea 上（getValue() 也是读它）。禁用判断要挂在它上面。 */
+			let link_textarea = link_input.querySelector('textarea');
+			let import_button = E('button', {
+				class: 'btn cbi-button-action',
+				disabled: true,
+				click: ui.createHandlerFn(this, () => {
+					let input_links = textarea.getValue().trim().split('\n');
+					if (!input_links[0]) {
+						ui.addNotification(null, E('p', _('Please enter at least one share link.')), 'warning');
+						link_textarea.focus();
+						return;
+					}
+
+					/* Remove duplicate lines */
+					input_links = input_links.reduce((pre, cur) =>
+						(!pre.includes(cur) && pre.push(cur), pre), []);
+
+					let allow_insecure = uci.get(data[0], 'subscription', 'allow_insecure');
+					let packet_encoding = uci.get(data[0], 'subscription', 'packet_encoding');
+					let imported_node = 0, failed_link = 0;
+					input_links.forEach((l) => {
+						let config = null;
+						try {
+							config = parseShareLink(l, features);
+						} catch(e) {
+							/* 任意一条链接解析抛异常（坏 base64、非法 URL、
+							   非预期 JSON 结构…）都只跳过它自己，
+							   不能让整批导入中断。 */
+							failed_link++;
+							console.warn('Failed to parse share link:', e);
+							return;
+						}
+						if (config) {
+							if (config.tls === '1' && allow_insecure === '1')
+								config.tls_insecure = '1'
+							if (['vless', 'vmess'].includes(config.type))
+								config.packet_encoding = packet_encoding
+
+							/* 段名用 label 的 MD5：同名节点会算出同一个 sid，而
+							   uci.add() 对已存在的段是「复用」，后一条会把前一条
+							   的值覆盖掉——一次导入 20 条「香港 01」最后只剩 1 条。
+							   冲突时追加序号，保证每条都能落地。 */
+							const nameHash = hp.calcStringMD5(config.label);
+							let sid = nameHash,
+							    seq = 1;
+
+							while (uci.get(data[0], sid))
+								sid = '%s_%s'.format(nameHash, ++seq);
+
+							sid = uci.add(data[0], 'node', sid);
+							Object.keys(config).forEach((k) => {
+								uci.set(data[0], sid, k, config[k]);
+							});
+							imported_node++;
+						}
+					});
+
+					if (imported_node === 0)
+						ui.addNotification(null, E('p', _('No valid share link found.')));
+					else
+						ui.addNotification(null, E('p', _('Successfully imported %s nodes of total %s.').format(
+							imported_node, input_links.length)));
+
+					if (failed_link > 0)
+						ui.addNotification(null, E('p', _('%s link(s) could not be parsed and were skipped.').format(failed_link)));
+
+					return uci.save()
+						.then(L.bind(this.map.load, this.map))
+						.then(L.bind(this.map.reset, this.map))
+						.then(L.ui.hideModal)
+						.catch(() => {});
+				})
+			}, [ _('Import') ]);
+
+			/* 空输入时「导入」保持禁用；粘贴/输入后实时切换。 */
+			link_textarea.addEventListener('input', () => {
+				import_button.disabled = (link_textarea.value.trim().length === 0);
+			});
+
 			ui.showModal(_('Import share links'), [
 				/* 这里列出的协议必须与 update_subscriptions.uc 的 parse_uri /
 				   parse_mihomo_proxy / parse_sing_box_outbound 实际能解析的保持一致。 */
 				E('p', _('Supports AnyTLS, HTTP/HTTPS, Hysteria, Hysteria2, Shadowsocks (SIP002, Shadowrocket and SIP008), SOCKS (4 / 4a / 5), Trojan, TUIC, VLESS and VMess share links, as well as Clash (mihomo) proxy lists, sing-box outbound JSON and SIP008 JSON. SSR and KCP transport are not supported.')),
-				textarea.render(),
+				link_input,
 				E('div', { class: 'right' }, [
 					E('button', {
 						class: 'btn',
 						click: ui.hideModal
 					}, [ _('Cancel', 'homeproxy') ]),
 					'',
-					E('button', {
-						class: 'btn cbi-button-action',
-						click: ui.createHandlerFn(this, () => {
-							let input_links = textarea.getValue().trim().split('\n');
-							if (input_links && input_links[0]) {
-								/* Remove duplicate lines */
-								input_links = input_links.reduce((pre, cur) =>
-									(!pre.includes(cur) && pre.push(cur), pre), []);
-
-								let allow_insecure = uci.get(data[0], 'subscription', 'allow_insecure');
-								let packet_encoding = uci.get(data[0], 'subscription', 'packet_encoding');
-								let imported_node = 0, failed_link = 0;
-								input_links.forEach((l) => {
-									let config = null;
-									try {
-										config = parseShareLink(l, features);
-									} catch(e) {
-										/* 任意一条链接解析抛异常（坏 base64、非法 URL、
-										   非预期 JSON 结构…）都只跳过它自己，
-										   不能让整批导入中断。 */
-										failed_link++;
-										console.warn('Failed to parse share link:', e);
-										return;
-									}
-									if (config) {
-										if (config.tls === '1' && allow_insecure === '1')
-											config.tls_insecure = '1'
-										if (['vless', 'vmess'].includes(config.type))
-											config.packet_encoding = packet_encoding
-
-										/* 段名用 label 的 MD5：同名节点会算出同一个 sid，而
-										   uci.add() 对已存在的段是「复用」，后一条会把前一条
-										   的值覆盖掉——一次导入 20 条「香港 01」最后只剩 1 条。
-										   冲突时追加序号，保证每条都能落地。 */
-										const nameHash = hp.calcStringMD5(config.label);
-										let sid = nameHash,
-										    seq = 1;
-
-										while (uci.get(data[0], sid))
-											sid = '%s_%s'.format(nameHash, ++seq);
-
-										sid = uci.add(data[0], 'node', sid);
-										Object.keys(config).forEach((k) => {
-											uci.set(data[0], sid, k, config[k]);
-										});
-										imported_node++;
-									}
-								});
-
-								if (imported_node === 0)
-									ui.addNotification(null, E('p', _('No valid share link found.')));
-								else
-									ui.addNotification(null, E('p', _('Successfully imported %s nodes of total %s.').format(
-										imported_node, input_links.length)));
-
-								if (failed_link > 0)
-									ui.addNotification(null, E('p', _('%s link(s) could not be parsed and were skipped.').format(failed_link)));
-
-								return uci.save()
-									.then(L.bind(this.map.load, this.map))
-									.then(L.bind(this.map.reset, this.map))
-									.then(L.ui.hideModal)
-									.catch(() => {});
-							} else {
-								return ui.hideModal();
-							}
-						})
-					}, [ _('Import') ])
+					import_button
 				])
 			])
 		}
