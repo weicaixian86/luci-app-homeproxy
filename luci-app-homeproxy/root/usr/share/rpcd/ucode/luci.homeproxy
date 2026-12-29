@@ -2656,8 +2656,16 @@ const methods = {
 
 			const monotonicMs = () => {
 				/* /proc/uptime → "12345.67 23456.78"，只取第一个数。
-				   同样避开正则（见 toCentims 注释）。 */
-				const uptime = trim(readfile('/proc/uptime') || '');
+				   同样避开正则（见 toCentims 注释）。内核只给两位小数
+				   （"2072.81 1987.41"），不先按空格切开的话小数部分会
+				   带上第二个字段（"81 1987.41"），int("81 ") = 81 ——
+				   厘秒被当成毫秒，延迟整整缩小 10 倍。 */
+				let uptime = trim(readfile('/proc/uptime') || '');
+				const gap = index(uptime, ' ');
+
+				if (gap > 0)
+					uptime = substr(uptime, 0, gap);
+
 				const dot = index(uptime, '.');
 
 				if (dot < 0) {

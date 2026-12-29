@@ -1638,6 +1638,20 @@ else
 	sed 's/^/       /' "$WORK/rulesetstatus.out" | tail -25
 fi
 
+# ------------------------------------------------------- latency probe clock
+# monotonicMs() 把 /proc/uptime 转毫秒。内核只打两位小数（2072.81 1987.41），
+# 旧代码把小数部分取到行尾连第二个字段一起 int() 掉，厘秒当毫秒用 —— 237 实测
+# 272 ms RTT 显示 28 ms、29 ms 显示 3 ms。这里真跑切出来的函数，避免只靠 grep。
+section "Latency probe clock (/proc/uptime)"
+"$NODE" "$ROOT/tools/tests/latency_clock.test.cjs" > "$WORK/latencyclock.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "latency_clock.test.cjs"
+	sed 's/^/       /' "$WORK/latencyclock.out" | tail -3
+else
+	bad "latency_clock.test.cjs"
+	sed 's/^/       /' "$WORK/latencyclock.out" | tail -25
+fi
+
 # -------------------------------------------------------------- DOM behaviour
 # The four dropdown levels, exercised against a real log slice: the pure part of
 # log.js is sliced out and evaluated (log.js cannot be require'd).
