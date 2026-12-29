@@ -25,6 +25,8 @@ const gen = fs.readFileSync(path.join(SCRIPTS, 'generate_client.uc'), 'utf8');
 const usub = fs.readFileSync(path.join(SCRIPTS, 'update_subscriptions.uc'), 'utf8');
 const po = fs.readFileSync(path.resolve(__dirname, '..', '..', 'luci-app-homeproxy',
 	'po', 'zh_Hans', 'homeproxy.po'), 'utf8');
+const rpcd = fs.readFileSync(path.resolve(__dirname, '..', '..', 'luci-app-homeproxy',
+	'root', 'usr', 'share', 'rpcd', 'ucode', 'luci.homeproxy'), 'utf8');
 
 let failed = 0;
 let passed = 0;
@@ -236,6 +238,15 @@ check('cache_file off still keeps the inline self-built provider',
 /* ── raw is plain TCP, not a sing-box transport ───────────────────────── */
 check('generate_client.uc never emits raw/tcp as a transport type',
 	/transport: \(!isEmpty\(node\.transport\) && node\.transport !== 'tcp' && node\.transport !== 'raw'\) \? \{/.test(gen), true);
+check('node latency probe never emits raw/tcp as a transport type',
+	/transport: \(node_cfg\.transport && node_cfg\.transport !== 'tcp' && node_cfg\.transport !== 'raw'\) \? \{/.test(rpcd), true);
+check('node latency probe keeps the generator uTLS default for anytls/reality',
+	rpcd.includes('const tls_utls_value = node_cfg.tls_utls ? node_cfg.tls_utls') &&
+	rpcd.includes("(node_cfg.type === 'anytls' || (node_cfg.tls === '1' && node_cfg.tls_reality === '1')) ? 'chrome' : null") &&
+	rpcd.includes('utls: tls_utls_value ?'), true);
+check('node latency probe degrades an incomplete reality node like the generator',
+	rpcd.includes("const reality_usable = node_cfg.tls_reality === '1' && node_cfg.tls_reality_public_key") &&
+	rpcd.includes('reality: reality_usable ?'), true);
 
 const nodeSource = fs.readFileSync(path.join(VIEW, 'node.js'), 'utf8');
 check('node.js share-link parsers treat raw as plain TCP',

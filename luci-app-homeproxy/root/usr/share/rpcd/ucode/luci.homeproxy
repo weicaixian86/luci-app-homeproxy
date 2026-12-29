@@ -2275,6 +2275,10 @@ const methods = {
 				if (type(node_cfg) !== 'object' || length(node_cfg) === 0)
 					return null;
 
+				const tls_utls_value = node_cfg.tls_utls ? node_cfg.tls_utls
+					: ((node_cfg.type === 'anytls' || (node_cfg.tls === '1' && node_cfg.tls_reality === '1')) ? 'chrome' : null);
+				const reality_usable = node_cfg.tls_reality === '1' && node_cfg.tls_reality_public_key;
+
 				return {
 					type: node_cfg.type,
 					tag: 'cfg-' + node_cfg['.name'] + '-out',
@@ -2351,17 +2355,17 @@ const methods = {
 							config: node_cfg.tls_ech_config,
 							config_path: node_cfg.tls_ech_config_path
 						} : null,
-						utls: node_cfg.tls_utls ? {
+						utls: tls_utls_value ? {
 							enabled: true,
-							fingerprint: node_cfg.tls_utls
+							fingerprint: tls_utls_value
 						} : null,
-						reality: (node_cfg.tls_reality === '1') ? {
+						reality: reality_usable ? {
 							enabled: true,
 							public_key: node_cfg.tls_reality_public_key,
 							short_id: node_cfg.tls_reality_short_id
 						} : null
 					} : null,
-					transport: node_cfg.transport ? {
+					transport: (node_cfg.transport && node_cfg.transport !== 'tcp' && node_cfg.transport !== 'raw') ? {
 						type: node_cfg.transport,
 						host: node_cfg.http_host || node_cfg.httpupgrade_host,
 						path: node_cfg.http_path || node_cfg.ws_path,
