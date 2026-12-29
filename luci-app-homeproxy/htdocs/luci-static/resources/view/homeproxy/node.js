@@ -1076,7 +1076,7 @@ function remapLegacyNodeLatencyTestMode(mode) {
 
 function normalizeNodeLatencyTestMode(mode) {
 	mode = remapLegacyNodeLatencyTestMode(mode);
-	return NODE_LATENCY_TEST_MODES.includes(mode) ? mode : 'icmp';
+	return NODE_LATENCY_TEST_MODES.includes(mode) ? mode : 'rp';
 }
 
 function resolveNodeLatencyResultByMode(result, mode) {
@@ -1302,10 +1302,10 @@ function createNodeLatencyRowStateModel() {
 
 	const ensure = (section_id) => {
 		if (!section_id)
-			return buildRowState(NODE_LATENCY_ROW_STATES.UNTESTED, null, 'icmp');
+			return buildRowState(NODE_LATENCY_ROW_STATES.UNTESTED, null, 'rp');
 
 		if (!rows[section_id])
-			rows[section_id] = buildRowState(NODE_LATENCY_ROW_STATES.UNTESTED, null, 'icmp');
+			rows[section_id] = buildRowState(NODE_LATENCY_ROW_STATES.UNTESTED, null, 'rp');
 
 		return rows[section_id];
 	};
@@ -2540,7 +2540,7 @@ return view.extend({
 			_('Choose which method node latency tests use.'));
 		o.value('icmp', _('ICMP'));
 		o.value('rp', _('RP'));
-		o.default = 'icmp';
+		o.default = 'rp';
 		o.rmempty = false;
 
 		/* 有些机场按查询参数决定给哪种客户端准备节点：默认地址返回的是

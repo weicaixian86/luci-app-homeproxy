@@ -186,6 +186,12 @@ const committed = (subscription, nodes) => ({
 		h.s.isNodeLatencyStateDirty('n1'), false);
 }
 {
+	const state = committed({}, { n1: { type: 'vless' } });
+	const h = makeHarness({ mode: 'rp', state });
+	check('missing configured latency_test_mode defaults to rp',
+		h.s.isNodeLatencyStateDirty('n1'), false);
+}
+{
 	const state = committed(null, { n1: { type: 'vless' } });
 	state.creates = { homeproxy: { n_new: { type: 'vless' } } };
 

@@ -1030,7 +1030,7 @@ const methods = {
 				subscription: {
 					auto_update: '1',
 					allow_insecure: '0',
-					latency_test_mode: 'icmp',
+					latency_test_mode: 'rp',
 					packet_encoding: 'xudp',
 					update_via_proxy: '0',
 					auto_update_time: '00 03 * * *',
