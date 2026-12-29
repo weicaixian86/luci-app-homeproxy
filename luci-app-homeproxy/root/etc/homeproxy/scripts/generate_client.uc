@@ -569,14 +569,27 @@ function filter_group_nodes(nodes, mode, keywords) {
 	return kept;
 }
 
+/* 策略组里「自建节点」伪机场的哨兵值：选中它等于整包纳入所有无 grouphash 的
+   节点。与前端 client.js 的 SELF_BUILT_GROUP 必须保持一致。 */
+const self_built_group = 'self-built';
+
 function collect_group_nodes(groups, subscription_nodes, nodes, legacy_nodes, filter_mode, filter_keywords) {
 	let result = [];
 
-	for (let group in normalize_list(groups))
+	for (let group in normalize_list(groups)) {
+		if (group === self_built_group) {
+			uci.foreach(uciconfig, ucinode, (cfg) => {
+				if (isEmpty(cfg.grouphash) && !~index(result, cfg['.name']))
+					push(result, cfg['.name']);
+			});
+			continue;
+		}
+
 		uci.foreach(uciconfig, ucinode, (cfg) => {
 			if (cfg.grouphash === group && !~index(result, cfg['.name']))
 				push(result, cfg['.name']);
 		});
+	}
 
 	for (let node in filter_existing_nodes(normalize_list(subscription_nodes)))
 		if (!~index(result, node))

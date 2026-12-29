@@ -116,7 +116,7 @@ const uci1 = makeUci({
 			{ '.name': 'n_other', grouphash: 'someone-else' }
 		],
 		routing_node: [
-			{ '.name': 'g_all', subscription_groups: [ 'someone-else', OLD ] },
+			{ '.name': 'g_all', subscription_groups: [ 'self-built', 'someone-else', OLD ] },
 			{ '.name': 'g_none', subscription_groups: [ 'someone-else' ] }
 		]
 	}
@@ -138,7 +138,7 @@ check('the node section moves to the new hash',
 check('unrelated node groups are left alone',
 	setOf(uci1.calls.sets, 'n_other', 'grouphash') === undefined);
 check('a group that had the old hash is rewritten',
-	JSON.stringify(setOf(uci1.calls.sets, 'g_all', 'subscription_groups')) === JSON.stringify([ 'someone-else', NEW ]));
+	JSON.stringify(setOf(uci1.calls.sets, 'g_all', 'subscription_groups')) === JSON.stringify([ 'self-built', 'someone-else', NEW ]));
 check('a group without the old hash is not touched',
 	setOf(uci1.calls.sets, 'g_none', 'subscription_groups') === undefined);
 check('the userinfo key follows the hash',
@@ -197,7 +197,7 @@ const uci4 = makeUci({
 			{ '.name': 'n_keep', grouphash: KEEP }
 		],
 		routing_node: [
-			{ '.name': 'g_all', subscription_groups: [ OLD, LY, KEEP ], subscription_nodes: [ 'n_ly', 'n_keep' ], selected_nodes: [ 'n_ly' ], urltest_nodes: [ 'n_ly', 'n_old' ] },
+			{ '.name': 'g_all', subscription_groups: [ 'self-built', OLD, LY, KEEP ], subscription_nodes: [ 'n_ly', 'n_keep' ], selected_nodes: [ 'n_ly' ], urltest_nodes: [ 'n_ly', 'n_old' ] },
 			{ '.name': 'g_keep', subscription_groups: [ KEEP ] }
 		]
 	}
@@ -208,7 +208,9 @@ build(uci4).cleanup('subscription', { urls: [ 'https://old.example/sub' ], names
 check('deleting an airport removes its nodes only',
 	uci4.calls.removes.length === 1 && uci4.calls.removes[0] === 'n_ly');
 check('group airport selections drop the deleted hash',
-	JSON.stringify(setOf(uci4.calls.sets, 'g_all', 'subscription_groups')) === JSON.stringify([ OLD, KEEP ]));
+	JSON.stringify(setOf(uci4.calls.sets, 'g_all', 'subscription_groups')) === JSON.stringify([ 'self-built', OLD, KEEP ]));
+check('the self-built pseudo-airport survives airport deletion',
+	(setOf(uci4.calls.sets, 'g_all', 'subscription_groups') || []).includes('self-built'));
 check('group node selections drop the deleted nodes',
 	JSON.stringify(setOf(uci4.calls.sets, 'g_all', 'subscription_nodes')) === JSON.stringify([ 'n_keep' ]));
 check('group custom-node selections drop the deleted nodes',

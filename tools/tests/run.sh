@@ -1702,6 +1702,18 @@ else
 	sed 's/^/       /' "$WORK/linkimport.out" | tail -25
 fi
 
+# 策略组的「订阅机场」多选框里，「自建节点」作为一个伪机场出现：勾选即整包
+# 纳入所有无 grouphash 的节点；生成器按同一哨兵收集，订阅清理不得删掉它。
+section "Self-built nodes as a policy-group airport"
+"$NODE" "$ROOT/tools/tests/self_built_group.test.cjs" > "$WORK/selfbuilt.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "self_built_group.test.cjs"
+	sed 's/^/       /' "$WORK/selfbuilt.out" | tail -3
+else
+	bad "self_built_group.test.cjs"
+	sed 's/^/       /' "$WORK/selfbuilt.out" | tail -25
+fi
+
 section "Traffic topology helpers (frontend)"
 "$NODE" "$ROOT/tools/tests/topology_view.test.cjs" > "$WORK/topologyview.out" 2>&1
 if [ $? -eq 0 ]; then

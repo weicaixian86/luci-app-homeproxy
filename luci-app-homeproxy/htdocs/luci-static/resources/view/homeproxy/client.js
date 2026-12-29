@@ -17,6 +17,10 @@
 'require tools.firewall as fwtool';
 'require tools.widgets as widgets';
 
+/* 自建节点（node 段无 grouphash）在策略组里作为一个伪“机场”整包选择，
+   与 md5(订阅 URL) 形式的真实机场哈希区分开。 */
+const SELF_BUILT_GROUP = 'self-built';
+
 const callServiceList = rpc.declare({
 	object: 'service',
 	method: 'list',
@@ -865,6 +869,10 @@ return view.extend({
 				subscription_groups[hp.calcStringMD5(url.replace(/#.*$/, ''))] = title;
 		}
 
+		/* 让「自建节点」作为一个机场出现在策略组的订阅机场多选里，
+		   选中即整包纳入全部自建节点（生成器与这里同一哨兵值）。 */
+		subscription_groups[SELF_BUILT_GROUP] = _('Self-built nodes');
+
 		uci.sections(data[0], 'node', (res) => {
 			let nodeaddr = ((res.type === 'direct') ? res.override_address : res.address) || '',
 			    nodeport = ((res.type === 'direct') ? res.override_port : res.port) || '',
@@ -919,7 +927,8 @@ return view.extend({
 			policy_nodes = normalizeFormList(policy_nodes);
 
 			uci.sections(data[0], 'node', (res) => {
-				if (res.grouphash && groups.includes(res.grouphash) && !nodes.includes(res['.name']))
+				const selected = res.grouphash ? groups.includes(res.grouphash) : groups.includes(SELF_BUILT_GROUP);
+				if (selected && !nodes.includes(res['.name']))
 					nodes.push(res['.name']);
 			});
 			for (let node of subscription_nodes)

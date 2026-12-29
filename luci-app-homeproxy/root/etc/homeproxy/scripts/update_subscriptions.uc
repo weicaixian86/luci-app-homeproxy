@@ -3564,6 +3564,10 @@ function main() {
 	/* valid_group_hashes 与 live_hashes 是同一个集合（当前所有订阅 URL 的
 	   md5），合并算一次，不再扫两遍。 */
 	const valid_group_hashes = {};
+	/* 策略组里的「自建节点」伪机场（无 grouphash 节点的整包选择）不是订阅哈希，
+	   但必须保留在各组的 subscription_groups 里，不能被下面的过期清理删掉。
+	   取值与 client.js / generate_client.uc 的哨兵逐字一致。 */
+	valid_group_hashes['self-built'] = true;
 	for (let u in all_subscription_urls)
 		valid_group_hashes[md5(replace(u, /#.*$/, ''))] = true;
 
