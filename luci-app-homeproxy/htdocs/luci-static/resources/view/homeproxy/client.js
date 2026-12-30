@@ -121,6 +121,14 @@ const callDnsServerTest = rpc.declare({
 	expect: { '': {} }
 });
 
+/* 「模拟流量」查询：输入 IP 或域名 → 返回命中的流经步骤。 */
+const callSimFlow = rpc.declare({
+	object: 'luci.homeproxy',
+	method: 'sim_flow',
+	params: ['query'],
+	expect: { '': {} }
+});
+
 const statusCss = `
 #homeproxy_status_panel {
 	margin-bottom: 1rem;
@@ -3872,6 +3880,79 @@ return view.extend({
 		so.depends('type', 'remote');
 		/* Rule set settings end */
 
+		/* Simulated traffic flow (模拟流量) start */
+		s.tab('simflow', _('Simulated Traffic'));
+
+		o = s.taboption('simflow', form.DummyValue, '_simflow');
+		o.renderWidget = function() {
+			const wrap = E('div', { 'class': 'hp-simflow' });
+
+			const card = E('div', { 'class': 'hp-simflow-query' });
+			const title = E('div', { 'class': 'hp-simflow-title' }, [ _('Traffic Flow Query') ]);
+			const row = E('div', { 'class': 'hp-simflow-row' });
+			const input = E('input', {
+				'class': 'cbi-input-text hp-simflow-input',
+				'type': 'text',
+				'autocomplete': 'off',
+				'spellcheck': 'false',
+				'placeholder': _('Enter IP or domain')
+			});
+			const btn = E('button', { 'class': 'btn cbi-button cbi-button-action hp-simflow-btn', 'type': 'button' }, [ _('Query') ]);
+			row.appendChild(input);
+			row.appendChild(btn);
+
+			const examples = E('div', { 'class': 'hp-simflow-examples' }, [ _('Examples:') ]);
+			[ 'www.baidu.com', 'google.com', '223.5.5.5' ].forEach(function(ex) {
+				const b = E('button', { 'class': 'hp-simflow-example', 'type': 'button' }, [ ex ]);
+				b.addEventListener('click', function() { input.value = ex; doQuery(); });
+				examples.appendChild(b);
+			});
+
+			card.appendChild(title);
+			card.appendChild(row);
+			card.appendChild(examples);
+			wrap.appendChild(card);
+
+			const head = E('div', { 'class': 'hp-simflow-head' }, [ E('h3', {}, [ _('Simulation Result') ]) ]);
+			const result = E('div', { 'class': 'hp-simflow-result' });
+			wrap.appendChild(head);
+			wrap.appendChild(result);
+
+			const doQuery = function() {
+				const q = (input.value || '').trim();
+				result.innerHTML = '';
+				if (!q) {
+					result.appendChild(E('div', { 'class': 'hp-simflow-empty' }, [ _('Enter an IP or domain to query') ]));
+					return;
+				}
+				result.appendChild(E('div', { 'class': 'hp-simflow-loading' }, [ _('Matching rules...') ]));
+				L.resolveDefault(callSimFlow(q), {}).then(function(res) {
+					result.innerHTML = '';
+					if (!res || !res.result || !Array.isArray(res.steps) || !res.steps.length) {
+						result.appendChild(E('div', { 'class': 'hp-simflow-empty' }, [ _('No result') ]));
+						return;
+					}
+					const ul = E('ul', { 'class': 'hp-simflow-steps' });
+					res.steps.forEach(function(st, i) {
+						ul.appendChild(E('li', { 'class': 'hp-simflow-step' }, [
+							E('span', { 'class': 'hp-simflow-idx' }, [ String(i + 1) ]),
+							E('span', { 'class': 'hp-simflow-label' }, [ st.label || '' ]),
+							E('span', { 'class': 'hp-simflow-value' }, [ st.value || '' ])
+						]));
+					});
+					result.appendChild(ul);
+				});
+			};
+
+			btn.addEventListener('click', doQuery);
+			input.addEventListener('keydown', function(ev) {
+				if (ev.key === 'Enter') { ev.preventDefault(); doQuery(); }
+			});
+
+			return wrap;
+		};
+		/* Simulated traffic flow end */
+
 		s.tab('control', _('Access Control'));
 
 		/* NTP settings start */
@@ -4477,6 +4558,53 @@ return view.extend({
 				.homeproxy-client-form .cbi-section-create .cbi-button:focus-visible {
 					outline: 2px solid var(--hp-focus, #4a7dff);
 					outline-offset: 2px;
+				}
+
+				/* ===== 模拟流量（模拟流量选项卡） ===== */
+				.hp-simflow { max-width: 46rem; }
+				.hp-simflow-query {
+					border: 1px solid var(--hp-line, #e2e6ea);
+					border-radius: 6px;
+					background: var(--hp-wash, #f7f8fa);
+					padding: 14px 16px 12px;
+					margin-bottom: 16px;
+				}
+				.hp-simflow-title { font-size: 14px; font-weight: 700; color: var(--hp-text-strong, #2c3138); margin-bottom: 8px; }
+				.hp-simflow-row { display: flex; gap: 8px; align-items: stretch; }
+				.hp-simflow-input {
+					flex: 1 1 auto;
+					min-width: 0;
+					height: 38px;
+					padding: 0 12px;
+					border: 1px solid #cdd3d8;
+					border-radius: 4px;
+					font-size: 14px;
+				}
+				.hp-simflow-btn { height: 38px; padding: 0 18px; border-radius: 4px; }
+				.hp-simflow-examples { margin-top: 10px; font-size: 12px; color: var(--hp-text-muted, #65727f); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+				.hp-simflow-example {
+					padding: 2px 10px;
+					border: 1px solid var(--hp-line, #e2e6ea);
+					border-radius: 999px;
+					background: #fff;
+					font-size: 12px;
+					cursor: pointer;
+				}
+				.hp-simflow-example:hover { border-color: #4a7dff; color: #2b5bd7; background: #eef3ff; }
+				.hp-simflow-head h3 { margin: 0 0 10px; font-size: 14px; font-weight: 700; }
+				.hp-simflow-steps { list-style: none; margin: 0; padding: 0; border: 1px solid var(--hp-line, #e2e6ea); border-radius: 6px; background: #fff; overflow: hidden; }
+				.hp-simflow-step { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+				.hp-simflow-step + .hp-simflow-step { border-top: 1px solid var(--hp-line-soft, #eef0f2); }
+				.hp-simflow-idx {
+					flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%;
+					background: #eef3ff; border: 1px solid rgba(74,125,255,.28); color: #2b5bd7;
+					display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
+				}
+				.hp-simflow-label { flex: 0 0 88px; font-size: 12.5px; color: var(--hp-text-muted, #65727f); }
+				.hp-simflow-value { flex: 1 1 auto; min-width: 0; font-size: 14px; font-weight: 600; color: var(--hp-text-strong, #2c3138); word-break: break-word; }
+				.hp-simflow-empty, .hp-simflow-loading {
+					padding: 20px; border: 1px dashed var(--hp-line, #e2e6ea); border-radius: 6px;
+					background: var(--hp-wash, #f7f8fa); color: var(--hp-text-muted, #65727f); font-size: 13px; text-align: center;
 				}
 			` ]), node.firstChild);
 		}
