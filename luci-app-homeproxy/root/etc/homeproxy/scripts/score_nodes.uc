@@ -506,7 +506,7 @@ function reuse_window_secs() {
 	uci.load('homeproxy');
 	let interval = int(uci.get('homeproxy', 'config', 'score_update_interval') ?? '');
 	if (interval <= 0)
-		interval = 30;
+		interval = 10;
 	return min(interval * 60, REUSE_MAX_SECS);
 }
 

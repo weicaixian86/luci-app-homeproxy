@@ -88,10 +88,10 @@ fi
 # 老配置里残留的 0（或非法值）一律按默认 30 分钟登记，避免升级后
 # 「基础评分再也没跑过」这种静默失效。
 score_int="$(uci -q get "$CONF.config.score_update_interval")"
-[ -n "$score_int" ] || score_int=30
+[ -n "$score_int" ] || score_int=10
 if [ "$score_int" = "0" ]; then
-	echo "基础评分定时为 0（旧配置的「关闭」）：已按默认 30 分钟登记，基础评分是必做项。"
-	score_int=30
+	echo "基础评分定时为 0（旧配置的「关闭」）：已按默认 10 分钟登记，基础评分是必做项。"
+	score_int=10
 fi
 score_time="$(cron_expr "$score_int")"
 if [ -n "$score_time" ]; then

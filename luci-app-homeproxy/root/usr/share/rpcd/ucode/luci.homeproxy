@@ -3883,11 +3883,11 @@ const methods = {
 			const ok_interval = (n) => (n === 0 || (n >= 1 && n <= 59) ||
 				(n >= 60 && n <= 1440 && n % 60 === 0));
 			/* 基础评分是必做项（2026-12-07 用户定稿）：不允许 0（关闭）。
-			   老配置里残留的 0 一律按 30 分钟处理，UI 也不再提供「关闭」。 */
+			   老配置里残留的 0 一律按默认 10 分钟处理，UI 也不再提供「关闭」。 */
 			const ok_base = (n) => (n >= 1 && n <= 59) ||
 				(n >= 60 && n <= 1440 && n % 60 === 0);
-			let base = int(g('score_update_interval', '30'));
-			if (!ok_base(base)) base = 30;
+			let base = int(g('score_update_interval', '10'));
+			if (!ok_base(base)) base = 10;
 
 			/* 基础评分探测参数（2026-12-08 用户需求）：批大小 / 失败重试 /
 			   单节点超时（毫秒）。与 score_nodes.uc、score.js 的默认值一致：
@@ -3966,11 +3966,11 @@ const methods = {
 
 			const ok_interval = (n) => (n === 0 || (n >= 1 && n <= 59) ||
 				(n >= 60 && n <= 1440 && n % 60 === 0));
-			/* 基础评分必做：0 不再接受，非法值直接回落 30 分钟（见 get 处注释）。 */
+			/* 基础评分必做：0 不再接受，非法值直接回落默认 10 分钟（见 get 处注释）。 */
 			const ok_base = (n) => (n >= 1 && n <= 59) ||
 				(n >= 60 && n <= 1440 && n % 60 === 0);
-			let base = int(s.score_update_interval ?? 30);
-			if (!ok_base(base)) base = 30;
+			let base = int(s.score_update_interval ?? 10);
+			if (!ok_base(base)) base = 10;
 
 			/* 探测参数：批大小 / 重试次数 / 超时（UI 传秒，落库统一毫秒）。
 			   越界一律夹到合法区间，避免手改 UCI 后把全量轮次拖死。 */

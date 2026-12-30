@@ -19,9 +19,9 @@ CHECK=0
 mkdir -p "$RUN" 2>/dev/null
 
 int="$(uci -q get "$CONF.config.score_update_interval")"
-case "$int" in ''|*[!0-9]*) int=30 ;; esac
-[ "$int" -ge 1 ] 2>/dev/null || int=30
-[ "$int" -le 1440 ] 2>/dev/null || int=30
+case "$int" in ''|*[!0-9]*) int=10 ;; esac
+[ "$int" -ge 1 ] 2>/dev/null || int=10
+[ "$int" -le 1440 ] 2>/dev/null || int=10
 
 now="$(date +%s)"
 last=0

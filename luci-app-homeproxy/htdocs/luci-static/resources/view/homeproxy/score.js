@@ -493,14 +493,14 @@ function renderScoreCards() {
 			return _('Speed test off');
 		};
 		const summaryText = (s) => {
-			/* 基础评分没有「关闭」态：值缺失或为 0 时按默认 30 分钟显示。 */
-			const iv = s.score_update_interval || 30;
+			/* 基础评分没有「关闭」态：值缺失或为 0 时按默认 10 分钟显示。 */
+			const iv = s.score_update_interval || 10;
 			return _('Score every %s').format(fmtInterval(iv)) + ' · ' + speedSummary(s);
 		};
 
 		L.resolveDefault(callSettingsGet(), {}).then((ret) => {
 			const s = ret.settings || {
-				score_update_interval: 30,
+				score_update_interval: 10,
 				score_probe_batch: 64,
 				score_probe_retry: 1,
 				score_probe_timeout: 2500,
@@ -675,8 +675,8 @@ function renderScoreCards() {
 			};
 
 			const payload = () => ({
-				/* 基础评分必做：下拉里没有 0，兜底也用 30 而不是 0。 */
-				score_update_interval: parseInt(baseSel.value, 10) || 30,
+				/* 基础评分必做：下拉里没有 0，兜底也用 10 而不是 0。 */
+				score_update_interval: parseInt(baseSel.value, 10) || 10,
 				score_probe_batch: Math.min(500, Math.max(1, parseInt(probeBatch.value, 10) || 64)),
 				score_probe_retry: Math.min(3, Math.max(0, parseInt(probeRetry.value, 10) || 0)),
 				score_probe_timeout: Math.min(10, Math.max(1, parseFloat(probeTimeout.value) || 2.5)),
