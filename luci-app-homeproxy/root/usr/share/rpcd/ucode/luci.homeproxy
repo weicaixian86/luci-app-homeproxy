@@ -503,9 +503,17 @@ function sim_rule_matches(r, domain, ip) {
 	if (r.rule_set != null) {
 		something = true;
 		let ok = false, hit_tag = '';
+		/* 先按域名匹配（geosite-* 类规则集）；域名不命中再按解析出的 IP 匹配（geoip-*） */
 		for (let tag in topo_array(r.rule_set)) {
-			if (sim_rule_set_match(tag, (ip != null && ip !== '') ? ip : domain)) {
+			if (domain !== '' && sim_rule_set_match(tag, domain)) {
 				ok = true; hit_tag = tag; break;
+			}
+		}
+		if (!ok) {
+			for (let tag in topo_array(r.rule_set)) {
+				if (ip != null && ip !== '' && sim_rule_set_match(tag, ip)) {
+					ok = true; hit_tag = tag; break;
+				}
 			}
 		}
 		if (!ok) cond_ok = false;
@@ -1760,6 +1768,7 @@ const methods = {
 
 			const steps = [];
 			let matched = null;   /* 命中的路由规则 index（不含兜底） */
+			let resolved_ip = ''; /* 域名查询时 DNS 解析到的 IP —— 真实流量里 sing-box 也拿它匹配 ip_cidr 类规则 */
 
 			/* ── 1-2. DNS 规则 / DNS 服务器 ──────────────────────────── */
 			if (!is_ip) {
@@ -1806,10 +1815,10 @@ const methods = {
 				}
 
 				/* ── 3. 解析 IP（走 sing-box 自己的 dns-in 解析，= 实际访问用的 IP） ── */
-				const resolved = sim_resolve_ip(domain, sim_dns_in_port(cfg));
+				resolved_ip = sim_resolve_ip(domain, sim_dns_in_port(cfg));
 				push(steps, {
 					label: '解析 IP',
-					value: resolved !== '' ? resolved : '解析失败'
+					value: resolved_ip !== '' ? resolved_ip : '解析失败'
 				});
 			}
 
@@ -1825,7 +1834,8 @@ const methods = {
 				    || r.action === 'sniff-override-destination' || r.action === 'resolve')
 					continue;
 
-				const m = sim_rule_matches(r, domain, ip);
+				/* 域名查询时把 解析 IP 的地址也喂给规则匹配（ip_cidr / ip_is_private） */
+				const m = sim_rule_matches(r, domain, is_ip ? ip : (resolved_ip || ''));
 				if (!m.hit) continue;
 
 				const from_uci = (uci_off >= 0 && i >= uci_off);

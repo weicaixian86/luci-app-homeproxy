@@ -135,6 +135,7 @@ const evalMatch = new Function(
 		/* 简化：tag 为 geosite-cn 时，域名后缀 cn 命中 */
 		if (tag === 'geosite-cn') return /\.cn$/.test(value) || value === 'baidu.com';
 		if (tag === 'geosite-google') return /google/.test(value);
+		if (tag === 'geoip-google') return /^142\./.test(value);
 		return false;
 	},
 	sim_ip_in_cidr, sim_is_private_ip, ucodeLength, ucodeIndex, ucodeSubstr, ucodeMatch,
@@ -165,6 +166,14 @@ eq(evalMatch({ rule_set: 'geosite-google' }, 'www.baidu.com', '').hit, false,
 	'rule_set miss returns hit false');
 eq(evalMatch({ rule_set: 'geosite-google' }, 'www.google.com', '').matched_set, 'geosite-google',
 	'rule_set hit reports the matched set name');
+
+/* 域名查询带解析 IP 时：先按域名匹配 geosite-*，域名不命中再按解析 IP 匹配 geoip-* */
+eq(evalMatch({ rule_set: [ 'geosite-google', 'geoip-google' ] }, 'www.google.com', '142.251.152.119').matched_set,
+	'geosite-google', 'domain match wins over the resolved-IP match (geosite-google shown)');
+eq(evalMatch({ rule_set: [ 'geoip-google' ] }, 'www.google.com', '142.251.152.119').hit, true,
+	'geoip rule_set matches the resolved IP for a domain query');
+eq(evalMatch({ rule_set: [ 'geoip-google' ] }, 'www.google.com', '').hit, false,
+	'geoip rule_set does not match without a resolved IP');
 
 /* invert + logical */
 eq(evalMatch({ domain_suffix: [ 'baidu.com' ], invert: true }, 'www.google.com', '').hit, true,
@@ -312,6 +321,9 @@ ok(src.includes("label: 'DNS 规则'"), 'sim_flow emits a DNS 规则 step');
 ok(src.includes("label: 'DNS 服务器'"), 'sim_flow emits a DNS 服务器 step');
 ok(src.includes("label: '解析 IP'"), 'sim_flow emits a 解析 IP step');
 ok(src.includes('sim_resolve_ip('), 'sim_flow resolves the domain to an IP for the 解析 IP step');
+ok(src.includes('is_ip ? ip : (resolved_ip'), 'route matching also uses the resolved IP for a domain query');
+ok(src.includes("if (domain !== '' && sim_rule_set_match(tag, domain))"),
+	'rule_set matching tries the domain first, then the resolved IP');
 ok(src.includes("label: '路由规则'"), 'sim_flow emits a 路由规则 step');
 ok(src.includes("label: '策略组'"), 'sim_flow emits 策略组 steps');
 ok(src.includes("label: '出口节点'"), 'sim_flow emits a 出口节点 step');
