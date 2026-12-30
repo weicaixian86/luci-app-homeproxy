@@ -5350,3 +5350,38 @@ msgstr "点击固定路径"
 msgid "Proxy"
 msgstr "代理"
 
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Simulated Traffic"
+msgstr "模拟流量"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Traffic Flow Query"
+msgstr "流量走向查询"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Enter IP or domain"
+msgstr "输入 IP、域名"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Query"
+msgstr "查询"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Examples:"
+msgstr "示例："
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Simulation Result"
+msgstr "模拟结果"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Enter an IP or domain to query"
+msgstr "输入要查询的 IP 或域名"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "Matching rules..."
+msgstr "正在匹配规则…"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js
+msgid "No result"
+msgstr "无结果"
