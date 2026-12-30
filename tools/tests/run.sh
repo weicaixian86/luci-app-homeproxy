@@ -1745,6 +1745,16 @@ else
 	sed 's/^/       /' "$WORK/topologyview.out" | tail -25
 fi
 
+section "Simulated traffic flow helpers (sim_flow)"
+"$NODE" "$ROOT/tools/tests/sim_flow.test.cjs" > "$WORK/simflow.out" 2>&1
+if [ $? -eq 0 ]; then
+	ok "sim_flow.test.cjs"
+	sed 's/^/       /' "$WORK/simflow.out" | tail -3
+else
+	bad "sim_flow.test.cjs"
+	sed 's/^/       /' "$WORK/simflow.out" | tail -25
+fi
+
 # ------------------------------------------------------ unified log rendering
 # Renders the real log view under jsdom and fires one poll tick. This is the
 # only check that would have caught a `shift` that fell out of scope between two
