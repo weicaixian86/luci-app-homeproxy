@@ -335,6 +335,293 @@ function topo_dns_builtin_label(r) {
 	return 'DNS 规则';
 }
 
+/* ---------- 模拟流量（客户端设置 → 模拟流量 二级选项卡） ----------
+
+   给定一个 IP 或域名，按 sing-box-c.json 里 route.rules 的实际顺序
+   逐条匹配，返回「流经步骤」：DNS 规则 → DNS 服务器 → 解析 IP →
+   路由规则 → 策略组链 → 出口节点。
+
+   匹配只回放与「IP/域名查询」有关的条件：
+     · domain / domain_suffix / domain_keyword / domain_regex
+     · rule_set（调用 sing-box rule-set match 判是否命中）
+     · ip_cidr / ip_is_private
+     · invert / logical(and|or)
+   其余条件（port / network / protocol / process / user …）查询无法
+   提供，一律视为不命中（跳过这条规则）。 */
+function sim_ip_in_cidr(ip, cidr) {
+	const parts = split(cidr, '/');
+	if (length(parts) !== 2)
+		return false;
+
+	const base = parts[0], bits = int(parts[1]);
+	const isv6 = index(ip, ':') >= 0;
+	if (isv6 !== (index(base, ':') >= 0))
+		return false;
+
+	if (isv6) {
+		/* IPv6：不展开后完全一致的整段前缀只做前缀字面比较 */
+		return substr(ip, 0, length(base)) === base;
+	}
+
+	const a = split(ip, '.'), b = split(base, '.');
+	if (length(a) !== 4 || length(b) !== 4)
+		return false;
+
+	let v = 0, vb = 0;
+	for (let i = 0; i < 4; i++) {
+		v = v * 256 + (int(a[i]) % 256);
+		vb = vb * 256 + (int(b[i]) % 256);
+	}
+
+	/* 无符号 32 位前缀比较：按位 bitand 没有 >>>，这里用「整除」做：
+	   两边同除 2^(32-bits) 取整后相等即可（bits 0 时恒等）。 */
+	if (bits <= 0)
+		return true;
+	if (bits >= 32)
+		return v === vb;
+
+	const shift = 32 - bits, div = 256 * 256 * 256 * 256 / (1 << shift);
+	return int(v / div) === int(vb / div);
+}
+
+function sim_is_private_ip(ip) {
+	/* 与 sing-box ip_is_private 的大致口径：RFC1918 / loopback / link-local */
+	if (index(ip, ':') >= 0)
+		return ip === '::1' || substr(ip, 0, 2) === 'fe' || substr(ip, 0, 2) === 'fc' || substr(ip, 0, 2) === 'fd';
+
+	if (sim_ip_in_cidr(ip, '10.0.0.0/8') || sim_ip_in_cidr(ip, '172.16.0.0/12')
+	    || sim_ip_in_cidr(ip, '192.168.0.0/16') || sim_ip_in_cidr(ip, '127.0.0.0/8')
+	    || sim_ip_in_cidr(ip, '169.254.0.0/16'))
+		return true;
+
+	return false;
+}
+
+/* 调 sing-box rule-set match 判值是否命中给定规则集。
+   ⚠ 命中时输出在 **stderr**（"match rules.[0]: ..."），退出码两种情况都是 0，
+   所以不能靠 rc 判断，必须捕获 2>&1 的输出看有没有 "match " 前缀。
+   规则集文件缺失时返回 false（不命中）。 */
+function sim_rule_set_match(tag, value) {
+	if (tag == null || tag === '' || value == null || value === '')
+		return false;
+
+	const name = replace(tag, /[^A-Za-z0-9_.-]/g, '_') || 'ruleset';
+	const path = RULESET_DIR + '/' + name + '.srs';
+	if (!access(path))
+		return false;
+
+	const isip = index(value, ':') >= 0 || match(value, /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) !== null;
+	const argv = sprintf('/usr/bin/sing-box rule-set match --format %s %s %s 2>&1',
+		'binary', shellquote(path), shellquote(value));
+
+	let fd = popen(argv);
+	let out = fd ? (fd.read('all') || '') : '';
+	if (fd) fd.close();
+
+	return index(out, 'match ') >= 0;
+}
+
+/* 判断单条 route rule 对 (domain, ip) 是否命中。
+   返回 { hit: bool, matched_set: 命中的规则集名（如果有） }。
+   只有「与 IP/域名有关」的条件参与匹配；其它条件存在则本条无法命中。 */
+function sim_rule_matches(r, domain, ip) {
+	if (type(r) !== 'object')
+		return { hit: false, matched_set: '' };
+
+	/* 与查询无关的条件 —— 存在即视为不命中（跳过） */
+	for (let k in ['port', 'port_range', 'source_port', 'source_port_range',
+	               'network', 'protocol', 'inbound', 'user', 'process_name',
+	               'process_path', 'process_path_regex', 'clash_mode',
+	               'query_type', 'source_ip_cidr', 'source_ip_is_private',
+	               'rule_set_ip_cidr_match_source', 'rule_set_ip_cidr_accept_empty'])
+		if (r[k] != null)
+			return { hit: false, matched_set: '' };
+
+	/* logical 规则：递归 */
+	if (r.type === 'logical') {
+		const kids = type(r.rules) === 'array' ? r.rules : [];
+		const mode = r.mode || 'and';
+		let any = false, all = true, one = '';
+		for (let c in kids) {
+			const sub = sim_rule_matches(c, domain, ip);
+			if (sub.hit) { any = true; if (!one) one = sub.matched_set; }
+			else all = false;
+		}
+		let ok = (mode === 'or') ? any : all;
+		if (r.invert) ok = !ok;
+		return { hit: ok, matched_set: ok ? one : '' };
+	}
+
+	let cond_ok = true, something = false, matched_set = '';
+
+	if (r.domain != null) {
+		something = true;
+		let ok = false;
+		for (let d in topo_array(r.domain))
+			if (domain === d) { ok = true; break; }
+		if (!ok) cond_ok = false;
+	}
+
+	if (r.domain_suffix != null) {
+		something = true;
+		let ok = false;
+		for (let s in topo_array(r.domain_suffix)) {
+			let d = s, dot_only = false;
+			if (length(d) > 0 && substr(d, 0, 1) === '.') { dot_only = true; d = substr(d, 1); }
+			if (dot_only) {
+				/* sing-box: `.example.com` 只匹配子域，不匹配 example.com 本身 */
+				if (length(domain) > length(d) + 1
+				    && substr(domain, length(domain) - length(d)) === d
+				    && substr(domain, length(domain) - length(d) - 1, 1) === '.')
+					ok = true;
+			} else if (domain === d || (length(domain) > length(d) + 1
+			    && substr(domain, length(domain) - length(d)) === d
+			    && substr(domain, length(domain) - length(d) - 1, 1) === '.')) {
+				ok = true;
+			}
+		}
+		if (!ok) cond_ok = false;
+	}
+
+	if (r.domain_keyword != null) {
+		something = true;
+		let ok = false;
+		for (let k in topo_array(r.domain_keyword))
+			if (index(domain, k) >= 0) ok = true;
+		if (!ok) cond_ok = false;
+	}
+
+	if (r.domain_regex != null) {
+		something = true;
+		let ok = false;
+		for (let e in topo_array(r.domain_regex)) {
+			try { if (match(domain, regexp(e))) ok = true; } catch (err) {}
+		}
+		if (!ok) cond_ok = false;
+	}
+
+	if (r.rule_set != null) {
+		something = true;
+		let ok = false, hit_tag = '';
+		for (let tag in topo_array(r.rule_set)) {
+			if (sim_rule_set_match(tag, (ip != null && ip !== '') ? ip : domain)) {
+				ok = true; hit_tag = tag; break;
+			}
+		}
+		if (!ok) cond_ok = false;
+		else matched_set = hit_tag;
+	}
+
+	if (r.ip_cidr != null) {
+		something = true;
+		if (ip == null || ip === '') { cond_ok = false; }
+		else {
+			let ok = false;
+			for (let c in topo_array(r.ip_cidr))
+				if (sim_ip_in_cidr(ip, c)) ok = true;
+			if (!ok) cond_ok = false;
+		}
+	}
+
+	if (r.ip_is_private != null) {
+		something = true;
+		if (ip == null || ip === '' || !sim_is_private_ip(ip))
+			cond_ok = false;
+	}
+
+	if (!something)
+		return { hit: false, matched_set: '' };
+
+	if (r.invert) cond_ok = !cond_ok;
+	return { hit: cond_ok, matched_set: cond_ok ? matched_set : '' };
+}
+
+/* 给 DNS 服务器名加上地址（与设计稿的「alidns（https://.../dns-query）」同形）。 */
+function dns_url_suffix(dns, srv_tag) {
+	const servers = (type(dns) === 'object' && type(dns.servers) === 'array') ? dns.servers : [];
+	let s = null;
+	for (let x in servers)
+		if (x.tag === srv_tag) { s = x; break; }
+	if (!s)
+		return '';
+
+	const t = `${s.type || ''}`;
+	let addr = `${s.server || ''}`;
+	if (addr === '')
+		return '';
+
+	if (t === 'https')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（https://' + addr + '/dns-query）';
+	if (t === 'h3')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（h3://' + addr + '/dns-query）';
+	if (t === 'tls')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（tls://' + addr + '）';
+	if (t === 'quic')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（quic://' + addr + '）';
+	if (t === 'tcp')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（tcp://' + addr + '）';
+	if (t === 'udp')
+		return index(addr, '://') >= 0 ? '（' + addr + '）' : '（udp://' + addr + '）';
+
+	return '';
+}
+
+/* 把 outbound（一个 tag 或策略组名）展开成「策略组 → … → 出口节点」步骤。
+   策略组链的来源：sing-box-c.json 的 outbounds 数组（type selector/urltest，
+   `outbounds` 是成员 tag 数组；`default` 是 selector 默认项）。
+   → 找到组成员后递归；直到叶子出站（节点 / direct-out / block-out）。
+   direct-out → 「direct（直连）」；block-out → 「block（拦截）」。 */
+function push_outbound_chain(steps, outbound, cfg, depth, seen, now_map) {
+	if (outbound == null || outbound === '')
+		return;
+	depth = depth || 0;
+	seen = seen || {};
+	if (depth > 12 || seen[outbound])
+		return;
+	seen[outbound] = true;
+
+	if (outbound === 'direct-out') {
+		push(steps, { label: '出口节点', value: 'direct（直连）' });
+		return;
+	}
+	if (outbound === 'block-out') {
+		push(steps, { label: '干预', value: 'block（拦截）' });
+		return;
+	}
+
+	const outs = (type(cfg) === 'object' && type(cfg.outbounds) === 'array') ? cfg.outbounds : [];
+	let ob = null;
+	for (let x in outs)
+		if (x.tag === outbound) { ob = x; break; }
+
+	if (!ob) {
+		push(steps, { label: '出口节点', value: outbound });
+		return;
+	}
+
+	const typ = `${ob.type || ''}`;
+	if (typ === 'selector' || typ === 'urltest' || typ === 'score') {
+		push(steps, { label: '策略组', value: outbound });
+		/* 选下一跳：优先 Clash API 的 now（用户当前选中的成员），
+		   取不到时退到 default，再退到第一个成员。 */
+		let next = '';
+		const members = topo_array(ob.outbounds);
+		if (now_map != null && now_map[outbound] != null && now_map[outbound] !== '')
+			next = `${now_map[outbound]}`;
+		else if (typ === 'selector' && ob.default != null && ob.default !== '')
+			next = `${ob.default}`;
+		else if (length(members) > 0)
+			next = `${members[0]}`;
+
+		if (next !== '')
+			push_outbound_chain(steps, next, cfg, depth + 1, seen, now_map);
+		return;
+	}
+
+	/* 叶子：普通节点出站 */
+	push(steps, { label: '出口节点', value: outbound });
+}
+
 /* Clash API 请求统一走这两个包装：curl 是包的硬依赖（Makefile 的
    LUCI_DEPENDS 里有 +curl），wget 只是精简镜像里可能存在的替代品。
    原来这里把 /usr/bin/wget 写死，镜像里没有 wget 时面板下载、延迟测试
@@ -1353,6 +1640,174 @@ const methods = {
 				connections: connections,
 				dns: dns
 			};
+		}
+	},
+
+	/* 「模拟流量」查询：输入一个 IP 或域名，按当前生成的 sing-box 配置
+	   回放「流经步骤」，只列出命中的步骤：
+	       1 DNS 规则 → 2 DNS 服务器 → 3 解析 IP → 4 路由规则 →
+	       5 策略组（可多层） → 6 出口节点
+	   没命中任何路由规则时给出 兜底规则 → 策略组链 → 出口节点。 */
+	sim_flow: {
+		args: { query: 'string' },
+		call: function(req) {
+			const q = trim(req.args?.query ?? '');
+			if (q === '')
+				return { result: false, error: 'empty_query' };
+
+			const is_ip = index(q, ':') >= 0 || match(q, /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) !== null;
+			const domain = is_ip ? '' : q;
+			const ip = is_ip ? q : '';
+
+			let cfg = null;
+			try {
+				const raw = readfile(RUN_DIR + '/sing-box-c.json');
+				if (raw != null && length(raw))
+					cfg = json(raw);
+			} catch (e) { cfg = null; }
+
+			if (type(cfg) !== 'object')
+				return { result: false, error: 'config_unavailable' };
+
+			const uci = cursor();
+			uci.load('homeproxy');
+
+			/* Clash API 的 /proxies now：策略组当前选中的成员（拿不到就返回空对象，
+			   下面 push_outbound_chain 退到 default / 第一个成员）。 */
+			let now_map = {};
+			try {
+				const api = getClashAPIConfig(uci);
+				const payload = clashAPIRequest(api, 'GET', '/proxies', 3);
+				if (payload) {
+					const jd = json(payload);
+					if (type(jd) === 'object' && type(jd.proxies) === 'object') {
+						for (let tag in jd.proxies) {
+							const p = jd.proxies[tag];
+							if (type(p) === 'object' && p.now != null && p.now !== '')
+								now_map[tag] = `${p.now}`;
+						}
+					}
+				}
+			} catch (e) { now_map = {}; }
+
+			/* 用户可见名称映射（与 topology_status 同一口径） */
+			let dns_labels = {};
+			uci.foreach('homeproxy', 'dns_server', (c) => {
+				if (!c || !c['.name']) return;
+				dns_labels['cfg-' + c['.name'] + '-dns'] = (c.label != null && c.label !== '')
+					? c.label : c['.name'];
+			});
+			let dns_rule_labels = [];
+			uci.foreach('homeproxy', 'dns_rule', (c) => {
+				if (!c || c.enabled === '0') return;
+				push(dns_rule_labels, (c.label != null && c.label !== '')
+					? c.label : (c['.name'] || '自定义 DNS 规则'));
+			});
+			let routing_rule_labels = [];
+			uci.foreach('homeproxy', 'routing_rule', (c) => {
+				if (c.enabled === '0') return;
+				push(routing_rule_labels, (c.label != null && c.label !== '')
+					? c.label : (c['.name'] || '自定义规则'));
+			});
+
+			const steps = [];
+			let matched = null;   /* 命中的路由规则 index（不含兜底） */
+
+			/* ── 1-2. DNS 规则 / DNS 服务器 ──────────────────────────── */
+			if (!is_ip) {
+				const dns = (type(cfg.dns) === 'object') ? cfg.dns : {};
+				const dns_rules = topo_array(dns.rules);
+
+				let dns_hit = null, dns_hit_rule = null;
+				for (let r in dns_rules) {
+					if (type(r) !== 'object' || r.action === 'hijack-dns')
+						continue;
+					const m = sim_rule_matches(r, domain, ip);
+					if (m.hit) { dns_hit = r; dns_hit_rule = m; break; }
+				}
+
+				if (dns_hit) {
+					const srv = dns_hit.server || dns.final || '';
+					const label = (dns_hit.label != null && dns_hit.label !== '')
+						? dns_hit.label : '';
+					/* 用户 DNS 规则（UCI 里的）→ 用其显示名 */
+					const user_dns_off = length(dns_rules) - length(dns_rule_labels);
+					let rlabel = '';
+					const ridx = index(dns_rules, dns_hit);
+					if (user_dns_off >= 0 && ridx >= user_dns_off)
+						rlabel = dns_rule_labels[ridx - user_dns_off] || '';
+
+					push(steps, {
+						label: 'DNS 规则',
+						value: (rlabel !== '' ? rlabel : topo_dns_builtin_label(dns_hit))
+							+ (dns_hit_rule.matched_set !== '' ? '（' + dns_hit_rule.matched_set + '）' : '')
+					});
+					push(steps, {
+						label: 'DNS 服务器',
+						value: topo_dns_server_label(srv, dns_labels) + dns_url_suffix(dns, srv)
+					});
+				} else {
+					/* 未命中任何 DNS 规则 → 走 dns.final */
+					const srv = dns.final || '';
+					push(steps, { label: 'DNS 规则', value: '默认 DNS 规则' });
+					if (srv !== '')
+						push(steps, {
+							label: 'DNS 服务器',
+							value: topo_dns_server_label(srv, dns_labels) + dns_url_suffix(dns, srv)
+						});
+				}
+
+				/* ── 3. 解析 IP（DNS 回复地址，这里只列一个示意） ── */
+				/* 不在这里伪造「解析 IP」的数值：真实解析结果取决于 DNS 服务器，
+				   UI 层可留空/略过；此字段前端可选展示。 */
+			}
+
+			/* ── 4. 路由规则 ───────────────────────────────────────── */
+			const route_rules = (type(cfg.route) === 'object'
+				&& type(cfg.route.rules) === 'array') ? cfg.route.rules : [];
+			const uci_off = length(route_rules) - length(routing_rule_labels);
+
+			for (let i = 0; i < length(route_rules); i++) {
+				const r = route_rules[i];
+				if (type(r) !== 'object') continue;
+				if (r.action === 'hijack-dns' || r.action === 'sniff'
+				    || r.action === 'sniff-override-destination' || r.action === 'resolve')
+					continue;
+
+				const m = sim_rule_matches(r, domain, ip);
+				if (!m.hit) continue;
+
+				const from_uci = (uci_off >= 0 && i >= uci_off);
+				const ulabel = from_uci ? (routing_rule_labels[i - uci_off] || '自定义规则') : '';
+
+				if (r.action === 'reject') {
+					push(steps, { label: '路由规则', value: ulabel !== '' ? ulabel : topo_rule_builtin_label(r) });
+					push(steps, { label: '拦截', value: 'reject' });
+					matched = i;
+					break;
+				}
+
+				if (r.action === 'route') {
+					const outbound = r.outbound || '';
+					push(steps, {
+						label: '路由规则',
+						value: (ulabel !== '' ? ulabel : topo_rule_builtin_label(r))
+							+ (m.matched_set !== '' ? '（' + m.matched_set + '）' : '')
+					});
+					push_outbound_chain(steps, outbound, cfg, 0, null, now_map);
+					matched = i;
+					break;
+				}
+			}
+
+			/* ── 5. 兜底（未命中任何路由规则） ──────────────────────── */
+			if (matched === null) {
+				const fin = (type(cfg.route) === 'object') ? (cfg.route.final ?? '') : '';
+				push(steps, { label: '兜底规则', value: 'route.final' });
+				push_outbound_chain(steps, fin, cfg, 0, null, now_map);
+			}
+
+			return { result: true, query: q, is_ip: is_ip, steps: steps };
 		}
 	},
 
