@@ -262,11 +262,53 @@ eq(evalDns(dnsCfg, 'china-dns'), '（https://223.5.5.5/dns-query）', 'HTTPS DNS
 eq(evalDns(dnsCfg, 'default-dns'), '（udp://223.5.5.5）', 'UDP DNS server shows udp:// in brackets');
 eq(evalDns(dnsCfg, 'nonexistent'), '', 'unknown DNS server has no suffix');
 
+/* ── sim_resolve_ip（解析 IP 步骤的取值） ────────────────────────────── */
+const resolveCode = sliceBlock('function sim_resolve_ip(', '\n/* 把 outbound（一个 tag 或策略组名）展开')
+	.replace(/for \(let (\w+) in /g, 'for (let $1 of ');
+
+function makeResolve(nslookupOut) {
+	let lastCmd = null;
+	const fn = new Function('popen', 'shellquote', 'sprintf', 'trim', 'substr', 'index',
+		'match', 'split', 'length',
+		resolveCode + '\nreturn sim_resolve_ip;')(
+		(cmd) => { lastCmd = cmd; return { read: () => nslookupOut, close: () => {} }; },
+		(s) => "'" + s + "'",
+		(fmt) => fmt,
+		(s) => String(s).trim(),
+		(s, a, l) => String(s).substr(a, l),
+		(s, n) => String(s).indexOf(n),
+		(s, re) => re.test(String(s)) ? [s] : null,
+		(s, d) => String(s).split(d),
+		(s) => s == null ? 0 : (Array.isArray(s) ? s.length : String(s).length));
+	return { fn, cmd: () => lastCmd };
+}
+
+const nslookupOut = [
+	'Server:\t\t127.0.0.1',
+	'Address:\t127.0.0.1:53',
+	'',
+	'Non-authoritative answer:',
+	'www.baidu.com\tcanonical name = www.a.shifen.com',
+	'Name:\twww.a.shifen.com',
+	'Address: 111.45.11.5',
+	'Name:\twww.a.shifen.com',
+	'Address: 183.240.99.224'
+].join('\n');
+
+const r1 = makeResolve(nslookupOut);
+eq(r1.fn('www.baidu.com'), '111.45.11.5', 'sim_resolve_ip returns the first Address: value from nslookup');
+eq(r1.fn(''), '', 'sim_resolve_ip rejects an empty domain');
+eq(r1.fn('bad domain!'), '', 'sim_resolve_ip rejects a domain with unsafe chars');
+const r2 = makeResolve('** server can\'t find nx.example: NXDOMAIN\n');
+eq(r2.fn('nx.example'), '', 'sim_resolve_ip returns empty on NXDOMAIN');
+
 /* ── 静态断言：RPC 与 client.js 的接线 ─────────────────────────────── ── */
 ok(src.includes('sim_flow: {'), 'luci.homeproxy exposes a sim_flow rpc');
 ok(src.includes("args: { query: 'string' }"), 'sim_flow takes a query argument');
 ok(src.includes("label: 'DNS 规则'"), 'sim_flow emits a DNS 规则 step');
 ok(src.includes("label: 'DNS 服务器'"), 'sim_flow emits a DNS 服务器 step');
+ok(src.includes("label: '解析 IP'"), 'sim_flow emits a 解析 IP step');
+ok(src.includes('sim_resolve_ip('), 'sim_flow resolves the domain to an IP for the 解析 IP step');
 ok(src.includes("label: '路由规则'"), 'sim_flow emits a 路由规则 step');
 ok(src.includes("label: '策略组'"), 'sim_flow emits 策略组 steps');
 ok(src.includes("label: '出口节点'"), 'sim_flow emits a 出口节点 step');

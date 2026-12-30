@@ -566,6 +566,37 @@ function dns_url_suffix(dns, srv_tag) {
 	return '';
 }
 
+/* 用本机 nslookup 把域名解析成 IP，给「解析 IP」这一步用。
+   取得的第一个 A 记录（nslookup 输出里的 `Address: 1.2.3.4` 行）返回；
+   解析失败返回 '' （前端那一步就显示「解析失败」）。 */
+function sim_resolve_ip(domain) {
+	if (domain == null || domain === '' ||
+	    !match(domain, /^[A-Za-z0-9.-]+$/))
+		return '';
+
+	let fd = popen(sprintf('/usr/bin/nslookup -type=a %s 2>/dev/null',
+		shellquote(domain)));
+	let out = fd ? (fd.read('all') || '') : '';
+	if (fd) fd.close();
+	if (out === '')
+		return '';
+
+	for (let line in split(out, '\n')) {
+		const t = trim(line);
+		if (substr(t, 0, 8) !== 'Address:')
+			continue;
+		const addr = trim(substr(t, 8));
+		/* 跳过 nslookup 自己打头的 `Address: 127.0.0.1:53`（带端口、属于 Server 段） */
+		if (index(addr, ':') >= 0 || index(addr, '#') >= 0)
+			continue;
+		if (substr(addr, 0, 7) === '127.0.0')
+			continue;
+		return addr;
+	}
+
+	return '';
+}
+
 /* 把 outbound（一个 tag 或策略组名）展开成「策略组 → … → 出口节点」步骤。
    策略组链的来源：sing-box-c.json 的 outbounds 数组（type selector/urltest，
    `outbounds` 是成员 tag 数组；`default` 是 selector 默认项）。
@@ -1757,9 +1788,12 @@ const methods = {
 						});
 				}
 
-				/* ── 3. 解析 IP（DNS 回复地址，这里只列一个示意） ── */
-				/* 不在这里伪造「解析 IP」的数值：真实解析结果取决于 DNS 服务器，
-				   UI 层可留空/略过；此字段前端可选展示。 */
+				/* ── 3. 解析 IP（用本机 nslookup 实际解析域名） ── */
+				const resolved = sim_resolve_ip(domain);
+				push(steps, {
+					label: '解析 IP',
+					value: resolved !== '' ? resolved : '解析失败'
+				});
 			}
 
 			/* ── 4. 路由规则 ───────────────────────────────────────── */
