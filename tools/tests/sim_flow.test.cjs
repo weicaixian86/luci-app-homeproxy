@@ -269,17 +269,18 @@ const resolveCode = sliceBlock('function sim_resolve_ip(', '\n/* 把 outbound（
 function makeResolve(nslookupOut) {
 	let lastCmd = null;
 	const fn = new Function('popen', 'shellquote', 'sprintf', 'trim', 'substr', 'index',
-		'match', 'split', 'length',
+		'match', 'split', 'length', 'int',
 		resolveCode + '\nreturn sim_resolve_ip;')(
 		(cmd) => { lastCmd = cmd; return { read: () => nslookupOut, close: () => {} }; },
 		(s) => "'" + s + "'",
-		(fmt) => fmt,
+		(fmt, ...a) => { let i = 0; return String(fmt).replace(/%d|%s/g, () => String(a[i++])); },
 		(s) => String(s).trim(),
 		(s, a, l) => String(s).substr(a, l),
 		(s, n) => String(s).indexOf(n),
 		(s, re) => re.test(String(s)) ? [s] : null,
 		(s, d) => String(s).split(d),
-		(s) => s == null ? 0 : (Array.isArray(s) ? s.length : String(s).length));
+		(s) => s == null ? 0 : (Array.isArray(s) ? s.length : String(s).length),
+		(v) => { const n = parseInt(v, 10); return isNaN(n) ? 0 : n; });
 	return { fn, cmd: () => lastCmd };
 }
 
@@ -296,11 +297,13 @@ const nslookupOut = [
 ].join('\n');
 
 const r1 = makeResolve(nslookupOut);
-eq(r1.fn('www.baidu.com'), '111.45.11.5', 'sim_resolve_ip returns the first Address: value from nslookup');
+eq(r1.fn('www.baidu.com', 5333), '111.45.11.5', 'sim_resolve_ip returns the first Address: value from nslookup');
 eq(r1.fn(''), '', 'sim_resolve_ip rejects an empty domain');
-eq(r1.fn('bad domain!'), '', 'sim_resolve_ip rejects a domain with unsafe chars');
+eq(r1.fn('bad domain!', 5333), '', 'sim_resolve_ip rejects a domain with unsafe chars');
+eq(r1.fn('www.baidu.com', 0), '', 'sim_resolve_ip needs a dns-in port');
+ok(r1.cmd().includes('127.0.0.1:5333'), 'sim_resolve_ip queries the sing-box dns-in port (not system dnsmasq)');
 const r2 = makeResolve('** server can\'t find nx.example: NXDOMAIN\n');
-eq(r2.fn('nx.example'), '', 'sim_resolve_ip returns empty on NXDOMAIN');
+eq(r2.fn('nx.example', 5333), '', 'sim_resolve_ip returns empty on NXDOMAIN');
 
 /* ── 静态断言：RPC 与 client.js 的接线 ─────────────────────────────── ── */
 ok(src.includes('sim_flow: {'), 'luci.homeproxy exposes a sim_flow rpc');
